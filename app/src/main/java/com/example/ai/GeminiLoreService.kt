@@ -19,6 +19,7 @@ import com.example.model.ForgeGenerationTarget
 import com.example.model.ForgeModule
 import com.example.model.LumiverseModulesConfig
 import com.example.model.PremiseWizardState
+import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.UniverseProject
 import com.example.model.WorldDnaAnalysis
@@ -1174,15 +1175,22 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 appendLine("Lorebook Entries (${project.lorebook.entries.size} total):\n$entrySummary")
                 appendLine("Character Cards (${project.characterCards.size} total):\n$cardSummary")
                 if (activeEntry != null) {
-                    appendLine("\nCurrently Selected Lorebook Entry (UID #${activeEntry.uid}): ${activeEntry.comment}\nKeys: ${activeEntry.key.joinToString(", ")}\nContent:\n${activeEntry.content}")
+                    appendLine("\nCurrently Selected Lorebook Entry (UID #${activeEntry.uid}): ${activeEntry.comment}")
+                    appendLine("- Keys: ${activeEntry.key.joinToString(", ")} | Secondary Keys: ${activeEntry.keysecondary.joinToString(", ")} (selective=${activeEntry.selective}, selectiveLogic=${activeEntry.selectiveLogic})")
+                    appendLine("- Injection: constant=${activeEntry.constant}, disable=${activeEntry.disable}, position=${activeEntry.position}, order=${activeEntry.order}, depth=${activeEntry.depth}, role=${activeEntry.role}")
+                    appendLine("- Mechanics: sticky=${activeEntry.sticky}, cooldown=${activeEntry.cooldown}, delay=${activeEntry.delay}, probability=${activeEntry.probability} (useProbability=${activeEntry.useProbability})")
+                    appendLine("- Group & Recursion: group='${activeEntry.group}', groupOverride=${activeEntry.groupOverride}, groupWeight=${activeEntry.groupWeight}, preventRecursion=${activeEntry.preventRecursion}, excludeRecursion=${activeEntry.excludeRecursion}, excludeGreeting=${activeEntry.excludeGreeting}, ignoreBudget=${activeEntry.ignoreBudget}")
+                    appendLine("- Content:\n${activeEntry.content}")
                 }
                 if (targetCard != null) {
                     appendLine("\nActive Character Card (${targetCard.name} — ID: ${targetCard.id}):")
-                    appendLine("- Role: ${targetCard.roleTitle} | Faction: ${targetCard.factionAffiliation}")
+                    appendLine("- Nickname: ${targetCard.nickname} | Role: ${targetCard.roleTitle} | Faction: ${targetCard.factionAffiliation} | Creator: ${targetCard.creator} | Version: ${targetCard.characterVersion}")
                     appendLine("- Description: ${targetCard.description.take(300)}")
                     appendLine("- Personality: ${targetCard.personality.take(240)}")
                     appendLine("- Scenario: ${targetCard.scenario.take(240)}")
                     appendLine("- Opening Greeting (first_mes): ${targetCard.firstMes.take(350)}")
+                    appendLine("- Archetype: ${targetCard.archetype} | Voice Cadence: ${targetCard.voiceCadence} | Hidden Agenda: ${targetCard.hiddenAgenda}")
+                    appendLine("- Lumiverse Module: ${targetCard.lumiverseModules.moduleName} (HUD: ${targetCard.lumiverseModules.stateTrackerFields.joinToString(", ")}; Quick Replies: ${targetCard.lumiverseModules.customActions.joinToString(", ") { it.label }})")
                     appendLine("- Existing Alternate Greetings (${targetCard.alternateGreetings.size}):")
                     targetCard.alternateGreetings.forEachIndexed { i, g ->
                         appendLine("  [${i + 1}] ${g.take(180)}")
@@ -1193,7 +1201,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     """
                     INSTRUCTIONS FOR LIVE WORLD ARCHITECT:
                     1. Answer the user's request directly and helpfully in Markdown.
-                    2. You have FULL POWER to edit anything in the Character Card (adding/updating alternate_greetings, first_mes, description, personality, scenario, mes_example, system_prompt, post_history_instructions, roleTitle, factionAffiliation, tags) AND anything in the Lorebook (creating entries, updating existing entries by UID, deleting entries, or formatting titles).
+                    2. You have FULL POWER to inspect and propose edits to any field in the Character Card (alternate_greetings, groupOnlyGreetings, first_mes, description, personality, scenario, mes_example, creatorNotes, system_prompt, post_history_instructions, roleTitle, factionAffiliation, nickname, creator, characterVersion, archetype, voiceCadence, hiddenAgenda, tags, lumiversePresetName, customQuickReplies, statusHudTemplate) AND any of the 39 fields in the Lorebook Entry (creating entries, updating existing entries by UID, deleting entries, or formatting titles).
                     3. At the VERY END of your response, emit a `<<<ARCHITECT_ACTIONS>>>` JSON array containing ONLY the exact actions that fulfill the user's request (NEVER include unrelated suggestions!):
                     <<<ARCHITECT_ACTIONS>>>
                     [
@@ -1205,6 +1213,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         "alternateGreetings": ["Full text of new alternate greeting 1...", "Full text of new alternate greeting 2..."],
                         "cardUpdates": {
                           "name": "...",
+                          "nickname": "...",
                           "roleTitle": "...",
                           "factionAffiliation": "...",
                           "description": "...",
@@ -1212,26 +1221,44 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                           "scenario": "...",
                           "firstMes": "...",
                           "mesExample": "...",
+                          "creatorNotes": "...",
                           "systemPrompt": "...",
                           "postHistoryInstructions": "...",
-                          "tags": "tag1, tag2"
+                          "archetype": "...",
+                          "voiceCadence": "...",
+                          "hiddenAgenda": "...",
+                          "tags": "tag1, tag2",
+                          "customQuickReplies": "Action 1, Action 2",
+                          "statusHudTemplate": "HP, Sanity, Standing"
                         },
                         "entry": {
                           "uid": 101,
                           "comment": "[NPC] Name — 1. Identity",
                           "key": ["key1", "key2"],
                           "keysecondary": ["sec1"],
+                          "selective": true,
+                          "selectiveLogic": 0,
                           "content": "----\n[Entity: Name (Character)]\n...",
                           "constant": false,
+                          "disable": false,
                           "position": 1,
                           "order": 78,
                           "depth": 4,
+                          "role": "system",
                           "sticky": 0,
                           "cooldown": 0,
                           "delay": 0,
                           "probability": 100,
+                          "useProbability": true,
                           "group": "characters",
-                          "preventRecursion": true
+                          "groupOverride": false,
+                          "groupWeight": 100,
+                          "useGroupScoring": false,
+                          "preventRecursion": true,
+                          "excludeRecursion": false,
+                          "delayUntilRecursion": false,
+                          "excludeGreeting": false,
+                          "ignoreBudget": false
                         }
                       }
                     ]
@@ -1364,12 +1391,33 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                             }
                         }
                         if (map.isNotEmpty() && targetCard != null) {
+                            val beforeSummary = map.keys.joinToString("\n") { k ->
+                                val oldVal = when (k) {
+                                    "name" -> targetCard.name
+                                    "nickname" -> targetCard.nickname
+                                    "roleTitle" -> targetCard.roleTitle
+                                    "factionAffiliation" -> targetCard.factionAffiliation
+                                    "description" -> targetCard.description.take(120)
+                                    "personality" -> targetCard.personality.take(120)
+                                    "scenario" -> targetCard.scenario.take(120)
+                                    "firstMes", "first_mes" -> targetCard.firstMes.take(120)
+                                    "mesExample", "mes_example" -> targetCard.mesExample.take(120)
+                                    "creatorNotes", "creator_notes" -> targetCard.creatorNotes.take(120)
+                                    "systemPrompt", "system_prompt" -> targetCard.systemPrompt.take(120)
+                                    "postHistoryInstructions", "post_history_instructions" -> targetCard.postHistoryInstructions.take(120)
+                                    "archetype" -> targetCard.archetype
+                                    "voiceCadence" -> targetCard.voiceCadence
+                                    "hiddenAgenda" -> targetCard.hiddenAgenda
+                                    else -> "(current)"
+                                }
+                                "• $k: $oldVal"
+                            }
                             proposals.add(
                                 ArchitectProposal(
                                     actionType = ArchitectActionType.UPDATE_CHARACTER_CARD,
                                     title = title.ifBlank { "Update '${targetCard.name}' Card Fields (${map.keys.joinToString(", ")})" },
                                     summary = summary,
-                                    beforePreview = "Card: ${targetCard.name}",
+                                    beforePreview = beforeSummary,
                                     afterPreview = map.entries.joinToString("\n") { (k, v) -> "• $k: ${v.take(160)}" },
                                     targetCardId = targetCard.id,
                                     cardFieldUpdates = map
@@ -1382,7 +1430,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         val newName = updatesObj?.safeStr("name")?.ifBlank { "New Character" } ?: "New Character"
                         val card = CharacterCardV2(
                             name = newName,
-                            nickname = newName.substringBefore(" "),
+                            nickname = updatesObj?.safeStr("nickname")?.ifBlank { newName.substringBefore(" ") } ?: newName.substringBefore(" "),
                             roleTitle = updatesObj?.safeStr("roleTitle").orEmpty().ifBlank { "Key Figure of ${project.name}" },
                             factionAffiliation = updatesObj?.safeStr("factionAffiliation").orEmpty(),
                             description = updatesObj?.safeStr("description").orEmpty(),
@@ -1390,7 +1438,9 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                             scenario = updatesObj?.safeStr("scenario").orEmpty(),
                             firstMes = updatesObj?.safeStr("firstMes").orEmpty(),
                             mesExample = updatesObj?.safeStr("mesExample").orEmpty(),
-                            systemPrompt = updatesObj?.safeStr("systemPrompt").orEmpty()
+                            creatorNotes = updatesObj?.safeStr("creatorNotes").orEmpty(),
+                            systemPrompt = updatesObj?.safeStr("systemPrompt").orEmpty(),
+                            postHistoryInstructions = updatesObj?.safeStr("postHistoryInstructions").orEmpty()
                         )
                         proposals.add(
                             ArchitectProposal(
@@ -1414,22 +1464,46 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                             val rawContent = entryObj.safeStr("content").ifBlank { existing?.content ?: "" }
                             val keys = arrToList(entryObj.optJSONArray("key")).ifEmpty { existing?.key ?: listOf(rawComment.substringBefore("—").trim()) }
                             val secKeys = arrToList(entryObj.optJSONArray("keysecondary")).ifEmpty { existing?.keysecondary ?: emptyList() }
+                            val triggersList = arrToList(entryObj.optJSONArray("triggers")).ifEmpty { existing?.triggers ?: emptyList() }
+                            val charNames = arrToList(entryObj.optJSONArray("characterFilterNames")).ifEmpty { existing?.characterFilter?.names ?: emptyList() }
+                            val charTags = arrToList(entryObj.optJSONArray("characterFilterTags")).ifEmpty { existing?.characterFilter?.tags ?: emptyList() }
+                            val charIsExclude = entryObj.optBoolean("characterFilterIsExclude", existing?.characterFilter?.isExclude ?: false)
 
                             val draftEntry = (existing ?: STEntry(uid = if (actionStr == "CREATE_ENTRY") nextUid + i else targetUid)).copy(
                                 comment = rawComment,
                                 key = keys,
                                 keysecondary = secKeys,
+                                selective = entryObj.optBoolean("selective", secKeys.isNotEmpty() || (existing?.selective ?: true)),
+                                selectiveLogic = entryObj.optInt("selectiveLogic", existing?.selectiveLogic ?: 0).coerceIn(0, 3),
                                 content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent",
                                 constant = entryObj.optBoolean("constant", existing?.constant ?: false),
-                                position = entryObj.optInt("position", existing?.position ?: 0),
-                                order = entryObj.optInt("order", existing?.order ?: 75),
-                                depth = entryObj.optInt("depth", existing?.depth ?: 4),
-                                sticky = entryObj.optInt("sticky", existing?.sticky ?: 0),
-                                cooldown = entryObj.optInt("cooldown", existing?.cooldown ?: 0),
-                                delay = entryObj.optInt("delay", existing?.delay ?: 0),
-                                probability = entryObj.optInt("probability", existing?.probability ?: 100),
+                                disable = entryObj.optBoolean("disable", existing?.disable ?: false),
+                                position = entryObj.optInt("position", existing?.position ?: 0).coerceIn(0, 7),
+                                order = entryObj.optInt("order", existing?.order ?: 75).coerceIn(0, 1000),
+                                depth = entryObj.optInt("depth", existing?.depth ?: 4).coerceIn(0, 999),
+                                role = entryObj.safeStr("role").ifBlank { existing?.role ?: "" },
+                                sticky = entryObj.optInt("sticky", existing?.sticky ?: 0).coerceAtLeast(0),
+                                cooldown = entryObj.optInt("cooldown", existing?.cooldown ?: 0).coerceAtLeast(0),
+                                delay = entryObj.optInt("delay", existing?.delay ?: 0).coerceAtLeast(0),
+                                probability = entryObj.optInt("probability", existing?.probability ?: 100).coerceIn(1, 100),
+                                useProbability = entryObj.optBoolean("useProbability", existing?.useProbability ?: true),
                                 group = entryObj.safeStr("group").ifBlank { existing?.group ?: "lore" },
-                                preventRecursion = entryObj.optBoolean("preventRecursion", existing?.preventRecursion ?: true)
+                                groupOverride = entryObj.optBoolean("groupOverride", existing?.groupOverride ?: false),
+                                groupWeight = entryObj.optInt("groupWeight", existing?.groupWeight ?: 100).coerceIn(1, 1000),
+                                useGroupScoring = entryObj.optBoolean("useGroupScoring", existing?.useGroupScoring ?: false),
+                                preventRecursion = entryObj.optBoolean("preventRecursion", existing?.preventRecursion ?: true),
+                                excludeRecursion = entryObj.optBoolean("excludeRecursion", existing?.excludeRecursion ?: false),
+                                delayUntilRecursion = entryObj.optBoolean("delayUntilRecursion", existing?.delayUntilRecursion ?: false),
+                                vectorized = entryObj.optBoolean("vectorized", existing?.vectorized ?: false),
+                                triggers = triggersList,
+                                addMemo = entryObj.optBoolean("addMemo", existing?.addMemo ?: true),
+                                characterFilter = STCharacterFilter(
+                                    isExclude = charIsExclude,
+                                    names = charNames,
+                                    tags = charTags
+                                ),
+                                ignoreBudget = entryObj.optBoolean("ignoreBudget", existing?.ignoreBudget ?: false),
+                                excludeGreeting = entryObj.optBoolean("excludeGreeting", existing?.excludeGreeting ?: false)
                             )
                             val formattedEntry = draftEntry.copy(
                                 comment = draftEntry.formatTitleWithTaxonomy(smartNaming, namingStyle),
@@ -1444,8 +1518,10 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                                         else "Create Entry: ${formattedEntry.comment}"
                                     },
                                     summary = summary,
-                                    beforePreview = existing?.content?.take(120) ?: "(New Entry UID #${formattedEntry.uid})",
-                                    afterPreview = "Title: ${formattedEntry.comment}\nKeys: ${formattedEntry.key.joinToString(", ")}\n${formattedEntry.content.take(200)}",
+                                    beforePreview = existing?.let {
+                                        "Title: ${it.comment}\nKeys: ${it.key.joinToString(", ")} | Pos ${it.position} • Ord ${it.order}\n${it.content.take(140)}"
+                                    } ?: "(New Entry UID #${formattedEntry.uid})",
+                                    afterPreview = "Title: ${formattedEntry.comment}\nKeys: ${formattedEntry.key.joinToString(", ")} | Pos ${formattedEntry.position} • Ord ${formattedEntry.order}\n${formattedEntry.content.take(200)}",
                                     targetEntryUid = formattedEntry.uid,
                                     proposedEntry = formattedEntry
                                 )

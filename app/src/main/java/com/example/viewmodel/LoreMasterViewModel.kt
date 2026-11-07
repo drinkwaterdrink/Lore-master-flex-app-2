@@ -20,6 +20,7 @@ import com.example.model.BlueprintEntryPlan
 import com.example.model.CanonIssue
 import com.example.model.CanonProfile
 import com.example.model.CharacterCardV2
+import com.example.model.LumiverseCustomAction
 import com.example.model.ConnectionProfile
 import com.example.model.CrossRefMention
 import com.example.model.EntryTemplateType
@@ -65,22 +66,38 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class MainWorkspaceTab(val label: String) {
+    DESK("Workbench"),
     STUDIO("Codex"),
+    CREATE("Create"),
     FORGE("AI Forge"),
-    EXPANDER("Expander"),
-    CANON_GRAPH("Graph & Audit"),
-    SIMULATOR("Simulator")
+    EXPANDER("Canon Expander"),
+    ARCHITECT("Architect"),
+    CANON_GRAPH("Trace"),
+    SIMULATOR("Test lab"),
+    SETTINGS("Settings");
+
+    companion object {
+        val primaryStations: List<MainWorkspaceTab> = listOf(
+            DESK,
+            STUDIO,
+            FORGE,
+            ARCHITECT,
+            CANON_GRAPH
+        )
+    }
 }
 
 enum class StudioSubMode(val label: String) {
-    LOREBOOK_ENTRIES("Lorebook V2"),
-    CHARACTER_CARDS("CHARX & Cards V3")
+    LOREBOOK_ENTRIES("Entries"),
+    CHARACTER_CARDS("Cards")
 }
 
 data class LoreMasterUiState(
     val projects: List<UniverseProject> = emptyList(),
     val activeProjectId: String = "universe-vaelis-synod",
-    val activeTab: MainWorkspaceTab = MainWorkspaceTab.STUDIO,
+    val activeTab: MainWorkspaceTab = MainWorkspaceTab.DESK,
+    val isDarkTheme: Boolean = true,
+    val hasEmergencyBackup: Boolean = false,
     val studioSubMode: StudioSubMode = StudioSubMode.LOREBOOK_ENTRIES,
     val selectedEntryUid: Int? = null,
     val selectedCardId: String? = null,
@@ -97,7 +114,8 @@ data class LoreMasterUiState(
     val selectedCategoryFilter: LoreCategoryTag? = null,
     val lorebookSortOption: LorebookSortOption = LorebookSortOption.CATEGORY_AND_PRIORITY,
     val lorebookStatusFilter: LorebookStatusFilter = LorebookStatusFilter.ALL,
-    val studioEntryViewMode: String = "CARDS", // "CARDS" or "COMPACT"
+    val studioEntryViewMode: String = "CARDS", // "CARDS", "COMPACT", or "DETAILED"
+    val codexDensity: String = "DETAILED",     // "DETAILED", "DENSE", or "COMPACT" (persisted U05)
     // Semantic / Keyword Blind-Spot Tester
     val blindSpotSuggestions: Map<Int, List<String>> = emptyMap(),
     // Chat History to Delta Lorebook Updater
@@ -192,6 +210,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var lastLocalMutationEpochMs: Long = 0L
 
     init {
+        val savedDarkTheme = prefs.getBoolean("is_dark_theme", true)
+        val savedDensity = prefs.getString("codex_density", "DETAILED") ?: "DETAILED"
+        val emergencyFile = java.io.File(application.cacheDir, "emergency_active_universe.json")
+        _uiState.update {
+            it.copy(
+                isDarkTheme = savedDarkTheme,
+                codexDensity = savedDensity,
+                enableColorCards = savedDensity != "COMPACT",
+                studioEntryViewMode = if (savedDensity == "COMPACT") "COMPACT" else "CARDS",
+                hasEmergencyBackup = emergencyFile.exists() && emergencyFile.length() > 32L
+            )
+        }
         loadSavedConnectionProfiles()
 
         // Forward live reasoning telemetry from GeminiLoreService to UI state
@@ -285,11 +315,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        // 2. Debounced background Room write
+        // 2. Debounced background Room write + Emergency Cache Backup (P09)
         debouncedSaveJob?.cancel()
         debouncedSaveJob = viewModelScope.launch {
             if (!immediatePersist) {
                 delay(180L)
+            }
+            runCatching {
+                val emergencyFile = java.io.File(getApplication<Application>().cacheDir, "emergency_active_universe.json")
+                emergencyFile.writeText(LorebookAndCardCodec.serializeProject(mutated))
             }
             repository.saveProject(mutated)
         }
@@ -617,8 +651,43 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun toggleThemeMode() {
+        val nextDark = !_uiState.value.isDarkTheme
+        prefs.edit().putBoolean("is_dark_theme", nextDark).apply()
+        _uiState.update {
+            it.copy(
+                isDarkTheme = nextDark,
+                statusBannerMessage = if (nextDark) "Theme: Smoked Indigo & Porcelain (Dark)" else "Theme: Warm Archive Studio (Light)"
+            )
+        }
+    }
+
+    fun recoverEmergencyBackup() {
+        val emergencyFile = java.io.File(getApplication<Application>().cacheDir, "emergency_active_universe.json")
+        if (!emergencyFile.exists()) return
+        runCatching {
+            val restored = LorebookAndCardCodec.deserializeProject(emergencyFile.readText())
+            commitProjectMutation(
+                restored,
+                toastMessage = "Recovered snapshot for '${restored.name}' from emergency cache",
+                immediatePersist = true
+            )
+            _uiState.update { it.copy(activeProjectId = restored.id, hasEmergencyBackup = false) }
+        }.onFailure {
+            _uiState.update { it.copy(errorBannerMessage = "Emergency backup could not be parsed.") }
+        }
+    }
+
+    fun dismissEmergencyBackup() {
+        _uiState.update { it.copy(hasEmergencyBackup = false) }
+    }
+
     fun setArchitectOpen(open: Boolean) {
-        _uiState.update { it.copy(isArchitectOpen = open) }
+        if (open) {
+            _uiState.update { it.copy(activeTab = MainWorkspaceTab.ARCHITECT, isArchitectOpen = false) }
+        } else {
+            _uiState.update { it.copy(isArchitectOpen = false) }
+        }
     }
 
     // --- Universe Project Management ---
@@ -840,18 +909,57 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         createBlankUniverse("New Blank World", customGenre ?: "Custom Universe")
     }
 
-    fun renameActiveProject(newName: String, newGenre: String, newTone: String) {
+    fun renameActiveProject(
+        newName: String,
+        newGenre: String,
+        newTone: String,
+        newDescription: String = _uiState.value.activeProject?.description.orEmpty()
+    ) {
         val active = _uiState.value.activeProject ?: return
         if (newName.isBlank()) return
+        val cleanName = newName.trim()
+        val cleanDesc = newDescription.trim().ifBlank { active.description }
         commitProjectMutation(
             active.copy(
-                name = newName.trim(),
+                name = cleanName,
                 genre = newGenre.trim().ifBlank { active.genre },
-                tone = newTone.trim().ifBlank { active.tone }
+                tone = newTone.trim().ifBlank { active.tone },
+                description = cleanDesc,
+                lorebook = active.lorebook.copy(
+                    name = cleanName,
+                    description = cleanDesc
+                )
             ),
             "Updated Universe Metadata",
             immediatePersist = true
         )
+    }
+
+    /**
+     * P05: Clones an existing UniverseProject with a fresh UUID and selects the copy.
+     */
+    fun duplicateProject(projectId: String = _uiState.value.activeProjectId) {
+        val source = _uiState.value.projects.find { it.id == projectId } ?: _uiState.value.activeProject ?: return
+        val copyName = "${source.name} (Copy)"
+        val duplicated = source.copy(
+            id = "universe-${java.util.UUID.randomUUID().toString().take(8)}",
+            name = copyName,
+            updatedAt = System.currentTimeMillis(),
+            lorebook = source.lorebook.copy(name = copyName)
+        )
+        commitProjectMutation(
+            duplicated,
+            toastMessage = "Duplicated '${source.name}' as '$copyName'",
+            recordUndo = false,
+            immediatePersist = true
+        )
+        _uiState.update {
+            it.copy(
+                activeProjectId = duplicated.id,
+                selectedEntryUid = duplicated.lorebook.entries.firstOrNull()?.uid,
+                selectedCardId = duplicated.characterCards.firstOrNull()?.id
+            )
+        }
     }
 
     fun deleteProject(projectId: String) {
@@ -881,6 +989,22 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             active.copy(lorebook = updatedLorebook),
             toastMessage = "Updated Per-Turn Trigger Token Budget to $clamped tokens",
             recordUndo = false
+        )
+    }
+
+    fun updateLorebookSettings(updatedSettings: com.example.model.STSettings) {
+        val active = _uiState.value.activeProject ?: return
+        val updatedLorebook = active.lorebook.copy(
+            scanDepth = updatedSettings.scanDepth,
+            tokenBudget = updatedSettings.tokenBudget,
+            recursiveScanning = updatedSettings.recursiveScanning,
+            settings = updatedSettings
+        )
+        commitProjectMutation(
+            active.copy(lorebook = updatedLorebook),
+            toastMessage = "Updated technical Lorebook configuration",
+            recordUndo = false,
+            immediatePersist = true
         )
     }
 
@@ -1157,6 +1281,61 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 selectedEntryUid = remaining.firstOrNull()?.uid
             )
         }
+    }
+
+    fun batchSetDisabledSelectedEntries(disable: Boolean) {
+        val active = _uiState.value.activeProject ?: return
+        val selected = _uiState.value.multiSelectedEntryUids
+        if (selected.isEmpty()) return
+        val updated = active.lorebook.entries.map { entry ->
+            if (entry.uid in selected) entry.copy(disable = disable) else entry
+        }
+        val verb = if (disable) "Paused/disabled" else "Enabled"
+        commitProjectMutation(
+            active.copy(lorebook = active.lorebook.copy(entries = updated)),
+            "$verb ${selected.size} selected entries",
+            immediatePersist = true
+        )
+    }
+
+    fun batchAssignGroupAndCategory(group: String?, category: LoreCategoryTag?) {
+        val active = _uiState.value.activeProject ?: return
+        val selected = _uiState.value.multiSelectedEntryUids
+        if (selected.isEmpty()) return
+        val updated = active.lorebook.entries.map { entry ->
+            if (entry.uid in selected) {
+                val nextGroup = group?.trim() ?: entry.group
+                val nextComment = if (category != null) {
+                    val coreName = entry.extractCoreEntityName()
+                    "[${category.code}] $coreName"
+                } else {
+                    entry.comment
+                }
+                entry.copy(group = nextGroup, comment = nextComment)
+            } else entry
+        }
+        commitProjectMutation(
+            active.copy(lorebook = active.lorebook.copy(entries = updated)),
+            "Updated group/category on ${selected.size} entries",
+            immediatePersist = true
+        )
+    }
+
+    fun batchAdjustOrderSelected(delta: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val selected = _uiState.value.multiSelectedEntryUids
+        if (selected.isEmpty()) return
+        val updated = active.lorebook.entries.map { entry ->
+            if (entry.uid in selected) {
+                entry.copy(order = (entry.order + delta).coerceIn(0, 999))
+            } else entry
+        }
+        val sign = if (delta >= 0) "+$delta" else "$delta"
+        commitProjectMutation(
+            active.copy(lorebook = active.lorebook.copy(entries = updated)),
+            "Adjusted priority order ($sign) on ${selected.size} entries",
+            immediatePersist = true
+        )
     }
 
     fun createWeightedEventGroup(
@@ -1758,6 +1937,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         if (prompt.isBlank()) return
         val active = _uiState.value.activeProject ?: return
         val userMsg = ArchitectMessage(isUser = true, text = prompt.trim())
+        val isMockMode = _uiState.value.useMockAiMode
         _uiState.update {
             it.copy(
                 architectMessages = it.architectMessages + userMsg,
@@ -1773,7 +1953,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 activeEntry = _uiState.value.activeEntry,
                 activeCard = _uiState.value.activeCard,
                 userPrompt = prompt,
-                useMockMode = _uiState.value.useMockAiMode
+                useMockMode = isMockMode
             )
             res.fold(
                 onSuccess = { replyMsg ->
@@ -1786,30 +1966,132 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 },
                 onFailure = { err ->
                     if (err is CancellationException) return@fold
-                    val fallback = GeminiLoreService.askArchitectCoPilot(
-                        project = active,
-                        activeEntry = _uiState.value.activeEntry,
-                        activeCard = _uiState.value.activeCard,
-                        userPrompt = prompt,
-                        useMockMode = true
-                    ).getOrNull()
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            architectMessages = if (fallback != null) it.architectMessages + fallback else it.architectMessages,
-                            errorBannerMessage = err.localizedMessage
+                    if (isMockMode) {
+                        val fallback = GeminiLoreService.askArchitectCoPilot(
+                            project = active,
+                            activeEntry = _uiState.value.activeEntry,
+                            activeCard = _uiState.value.activeCard,
+                            userPrompt = prompt,
+                            useMockMode = true
+                        ).getOrNull()
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                architectMessages = if (fallback != null) it.architectMessages + fallback else it.architectMessages,
+                                errorBannerMessage = err.localizedMessage
+                            )
+                        }
+                    } else {
+                        // Honest live provider error reporting (never silently substitute mock data in Live AI mode)
+                        val errMsg = err.localizedMessage ?: "Live AI provider request failed."
+                        val errorReply = ArchitectMessage(
+                            isUser = false,
+                            text = "⚠️ **Live AI Provider Error**: $errMsg\n\nNo changes were proposed or applied. Check your API key/model in **Connection Profiles**, retry your prompt, or toggle **Synth** mode if you want offline deterministic proposals.",
+                            reasoningText = "Provider call failed in Live AI mode; preserved user prompt without substituting synthetic mock output."
                         )
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                architectMessages = it.architectMessages + errorReply,
+                                errorBannerMessage = errMsg
+                            )
+                        }
                     }
                 }
             )
         }
     }
 
+    fun rejectArchitectProposal(messageId: String, proposalId: String) {
+        _uiState.update { state ->
+            val updatedMsgs = state.architectMessages.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(
+                        proposals = msg.proposals.map { p ->
+                            if (p.id == proposalId) p.copy(isRejected = true) else p
+                        }
+                    )
+                } else msg
+            }
+            state.copy(
+                architectMessages = updatedMsgs,
+                statusBannerMessage = "Proposal rejected — canon unchanged."
+            )
+        }
+    }
+
+    fun undoLastMutation() = undo()
+
+    private fun applyEntryFieldUpdatesToEntry(base: STEntry, updates: Map<String, String>): STEntry {
+        var mutated = base
+        fun parseCsv(raw: String): List<String> =
+            raw.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+        updates.forEach { (k, v) ->
+            mutated = when (k) {
+                "comment", "title" -> mutated.copy(comment = v)
+                "content" -> mutated.copy(content = v)
+                "key", "keys" -> mutated.copy(key = parseCsv(v))
+                "keysecondary", "secondaryKeys" -> mutated.copy(keysecondary = parseCsv(v))
+                "constant" -> mutated.copy(constant = v.toBooleanStrictOrNull() ?: mutated.constant)
+                "disable" -> mutated.copy(disable = v.toBooleanStrictOrNull() ?: mutated.disable)
+                "selective" -> mutated.copy(selective = v.toBooleanStrictOrNull() ?: mutated.selective)
+                "selectiveLogic" -> mutated.copy(selectiveLogic = v.toIntOrNull()?.coerceIn(0, 3) ?: mutated.selectiveLogic)
+                "order", "insertion_order" -> mutated.copy(order = v.toIntOrNull()?.coerceIn(0, 1000) ?: mutated.order)
+                "position" -> mutated.copy(position = v.toIntOrNull()?.coerceIn(0, 7) ?: mutated.position)
+                "depth" -> mutated.copy(depth = v.toIntOrNull()?.coerceIn(0, 999) ?: mutated.depth)
+                "role" -> mutated.copy(role = v)
+                "probability" -> mutated.copy(probability = v.toIntOrNull()?.coerceIn(1, 100) ?: mutated.probability)
+                "useProbability" -> mutated.copy(useProbability = v.toBooleanStrictOrNull() ?: mutated.useProbability)
+                "sticky" -> mutated.copy(sticky = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.sticky)
+                "cooldown" -> mutated.copy(cooldown = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.cooldown)
+                "delay" -> mutated.copy(delay = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.delay)
+                "group" -> mutated.copy(group = v)
+                "groupOverride" -> mutated.copy(groupOverride = v.toBooleanStrictOrNull() ?: mutated.groupOverride)
+                "groupWeight" -> mutated.copy(groupWeight = v.toIntOrNull()?.coerceIn(1, 1000) ?: mutated.groupWeight)
+                "useGroupScoring" -> mutated.copy(useGroupScoring = v.toBooleanStrictOrNull() ?: mutated.useGroupScoring)
+                "preventRecursion" -> mutated.copy(preventRecursion = v.toBooleanStrictOrNull() ?: mutated.preventRecursion)
+                "excludeRecursion" -> mutated.copy(excludeRecursion = v.toBooleanStrictOrNull() ?: mutated.excludeRecursion)
+                "delayUntilRecursion" -> mutated.copy(delayUntilRecursion = v.toBooleanStrictOrNull() ?: mutated.delayUntilRecursion)
+                "scanDepth" -> mutated.copy(scanDepth = v.toIntOrNull())
+                "caseSensitive" -> mutated.copy(caseSensitive = v.toBooleanStrictOrNull() ?: mutated.caseSensitive)
+                "matchWholeWords" -> mutated.copy(matchWholeWords = v.toBooleanStrictOrNull())
+                "outletName" -> mutated.copy(outletName = v)
+                "vectorized" -> mutated.copy(vectorized = v.toBooleanStrictOrNull() ?: mutated.vectorized)
+                "triggers" -> mutated.copy(triggers = parseCsv(v))
+                "addMemo" -> mutated.copy(addMemo = v.toBooleanStrictOrNull() ?: mutated.addMemo)
+                "characterFilterNames" -> mutated.copy(
+                    characterFilter = mutated.characterFilter.copy(names = parseCsv(v))
+                )
+                "characterFilterTags" -> mutated.copy(
+                    characterFilter = mutated.characterFilter.copy(tags = parseCsv(v))
+                )
+                "characterFilterIsExclude" -> mutated.copy(
+                    characterFilter = mutated.characterFilter.copy(
+                        isExclude = v.toBooleanStrictOrNull() ?: mutated.characterFilter.isExclude
+                    )
+                )
+                "sceneEventType" -> mutated.copy(sceneEventType = v)
+                "sceneSeverity" -> mutated.copy(sceneSeverity = v)
+                "activeInstructionEnabled" -> mutated.copy(
+                    activeInstructionEnabled = v.toBooleanStrictOrNull() ?: mutated.activeInstructionEnabled
+                )
+                "ignoreBudget" -> mutated.copy(ignoreBudget = v.toBooleanStrictOrNull() ?: mutated.ignoreBudget)
+                "excludeGreeting" -> mutated.copy(excludeGreeting = v.toBooleanStrictOrNull() ?: mutated.excludeGreeting)
+                else -> mutated
+            }
+        }
+        return mutated
+    }
+
     fun applyArchitectProposal(messageId: String, proposal: ArchitectProposal) {
         val active = _uiState.value.activeProject ?: return
         when (proposal.actionType) {
             ArchitectActionType.UPDATE_ENTRY -> {
-                proposal.proposedEntry?.let { updated ->
+                val baseEntry = proposal.proposedEntry
+                    ?: active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
+                    ?: _uiState.value.activeEntry
+                if (baseEntry != null) {
+                    val updated = applyEntryFieldUpdatesToEntry(baseEntry, proposal.entryFieldUpdates)
                     val newList = active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
                     commitProjectMutation(
                         active.copy(lorebook = active.lorebook.copy(entries = newList)),
@@ -1820,9 +2102,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
             ArchitectActionType.CREATE_ENTRY -> {
                 proposal.proposedEntry?.let { newEntry ->
+                    val updated = applyEntryFieldUpdatesToEntry(newEntry, proposal.entryFieldUpdates)
                     commitProjectMutation(
-                        active.copy(lorebook = active.lorebook.copy(entries = active.lorebook.entries + newEntry)),
-                        "Architect created entry '${newEntry.comment}'",
+                        active.copy(lorebook = active.lorebook.copy(entries = active.lorebook.entries + updated)),
+                        "Architect created entry '${updated.comment}'",
                         immediatePersist = true
                     )
                 }
@@ -1839,21 +2122,69 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             ArchitectActionType.CREATE_CHARACTER_CARD, ArchitectActionType.UPDATE_CHARACTER_CARD -> {
-                val targetCard: CharacterCardV2? = proposal.proposedCard ?: _uiState.value.activeCard ?: active.characterCards.firstOrNull()
+                val targetCard: CharacterCardV2? = proposal.proposedCard
+                    ?: active.characterCards.find { it.id == proposal.targetCardId }
+                    ?: _uiState.value.activeCard
+                    ?: active.characterCards.firstOrNull()
                 if (targetCard != null) {
                     var mutatedCard: CharacterCardV2 = targetCard
+                    fun parseCsv(raw: String): List<String> =
+                        raw.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
                     proposal.cardFieldUpdates.forEach { (k, v) ->
                         mutatedCard = when (k) {
                             "name" -> mutatedCard.copy(name = v)
+                            "nickname" -> mutatedCard.copy(nickname = v)
                             "description" -> mutatedCard.copy(description = v)
                             "personality" -> mutatedCard.copy(personality = v)
                             "scenario" -> mutatedCard.copy(scenario = v)
                             "firstMes", "first_mes" -> mutatedCard.copy(firstMes = v)
                             "mesExample", "mes_example" -> mutatedCard.copy(mesExample = v)
+                            "creatorNotes", "creator_notes" -> mutatedCard.copy(creatorNotes = v)
                             "systemPrompt", "system_prompt" -> mutatedCard.copy(systemPrompt = v)
                             "postHistoryInstructions", "post_history_instructions" -> mutatedCard.copy(postHistoryInstructions = v)
                             "roleTitle" -> mutatedCard.copy(roleTitle = v)
                             "factionAffiliation" -> mutatedCard.copy(factionAffiliation = v)
+                            "creator" -> mutatedCard.copy(creator = v)
+                            "characterVersion", "character_version" -> mutatedCard.copy(characterVersion = v)
+                            "specVersion" -> mutatedCard.copy(specVersion = v)
+                            "avatarColorHex" -> mutatedCard.copy(avatarColorHex = v)
+                            "archetype" -> mutatedCard.copy(archetype = v)
+                            "voiceCadence" -> mutatedCard.copy(voiceCadence = v)
+                            "hiddenAgenda" -> mutatedCard.copy(hiddenAgenda = v)
+                            "tags" -> mutatedCard.copy(tags = parseCsv(v))
+                            "groupOnlyGreetings", "group_only_greetings" -> mutatedCard.copy(
+                                groupOnlyGreetings = v.split("\n---\n", "\n\n").map { it.trim() }.filter { it.isNotEmpty() }
+                            )
+                            "lumiversePresetName", "moduleName" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(moduleName = v)
+                            )
+                            "enableEmotionPack", "expressionPackEnabled" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(
+                                    expressionPackEnabled = v.toBooleanStrictOrNull() ?: mutatedCard.lumiverseModules.expressionPackEnabled
+                                )
+                            )
+                            "enableStatusHud", "immersiveHudEnabled" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(
+                                    immersiveHudEnabled = v.toBooleanStrictOrNull() ?: mutatedCard.lumiverseModules.immersiveHudEnabled
+                                )
+                            )
+                            "customQuickReplies", "quickReplies" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(
+                                    customActions = parseCsv(v).map { label ->
+                                        LumiverseCustomAction(label = label, macroCommand = "*{{user}} performs $label.*")
+                                    }
+                                )
+                            )
+                            "statusHudTemplate", "hudFields", "stateTrackerFields" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(
+                                    stateTrackerFields = parseCsv(v)
+                                )
+                            )
+                            "systemExtensionScript" -> mutatedCard.copy(
+                                lumiverseModules = mutatedCard.lumiverseModules.copy(
+                                    systemExtensionScript = v
+                                )
+                            )
                             else -> mutatedCard
                         }
                     }
@@ -1942,7 +2273,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 if (msg.id == messageId) {
                     msg.copy(
                         proposals = msg.proposals.map { p ->
-                            if (p.id == proposal.id) p.copy(isApplied = true) else p
+                            if (p.id == proposal.id) p.copy(isApplied = true, isRejected = false) else p
                         }
                     )
                 } else msg
@@ -2258,10 +2589,34 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setStudioEntryViewMode(mode: String) {
+        val density = when (mode.uppercase()) {
+            "DETAILED", "SPECIMEN" -> "DETAILED"
+            "COMPACT" -> "COMPACT"
+            else -> "DENSE"
+        }
+        prefs.edit().putString("codex_density", density).apply()
         _uiState.update {
             it.copy(
-                studioEntryViewMode = mode,
-                enableColorCards = mode != "COMPACT"
+                codexDensity = density,
+                studioEntryViewMode = if (density == "COMPACT") "COMPACT" else "CARDS",
+                enableColorCards = density != "COMPACT"
+            )
+        }
+    }
+
+    fun setCodexDensity(density: String) {
+        val normalized = when (density.uppercase()) {
+            "DETAILED" -> "DETAILED"
+            "DENSE" -> "DENSE"
+            "COMPACT" -> "COMPACT"
+            else -> "DETAILED"
+        }
+        prefs.edit().putString("codex_density", normalized).apply()
+        _uiState.update {
+            it.copy(
+                codexDensity = normalized,
+                studioEntryViewMode = if (normalized == "COMPACT") "COMPACT" else "CARDS",
+                enableColorCards = normalized != "COMPACT"
             )
         }
     }

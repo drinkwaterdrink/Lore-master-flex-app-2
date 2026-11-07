@@ -785,6 +785,16 @@ enum class KanbanPriorityTier(
 
     val label: String get() = title
     val orderRangeLabel: String get() = badgeRange
+    val shortBadge: String get() = "T$tierNumber: $badgeRange"
+    val orderRange: IntRange
+        get() = when (this) {
+            TIER_1_FLAVOR -> 0..27
+            TIER_2_MINOR_LORE -> 28..47
+            TIER_3_FACTIONS_PLACES -> 48..67
+            TIER_4_ACTIVE_CAST -> 68..87
+            TIER_5_SCENE_COMBAT -> 88..99
+            TIER_6_NUCLEAR_CORE_RULES -> 100..1000
+        }
     val subtitle: String get() = description
     val borderColorHex: Long get() = hexColor
     val bgTintHex: Long get() = (0x1F000000L or (hexColor and 0x00FFFFFFL))
@@ -822,6 +832,11 @@ data class STLorebookRoot(
     val settings: STSettings = STSettings()
 )
 
+data class KeywordValidationWarning(
+    val keyword: String,
+    val reason: String
+)
+
 object LoreKeywordValidator {
     val BROAD_KEYS = setOf(
         "the", "a", "an", "he", "she", "they", "it", "man", "woman", "person",
@@ -835,6 +850,18 @@ object LoreKeywordValidator {
         return keys.filter { k ->
             val trimmed = k.trim().lowercase()
             trimmed.length <= 2 || trimmed in BROAD_KEYS
+        }
+    }
+
+    fun validateKeywords(keys: List<String>): List<KeywordValidationWarning> {
+        return findBroadKeywords(keys).map { k ->
+            val trimmed = k.trim()
+            val reason = if (trimmed.length <= 2) {
+                "2 chars or fewer — triggers almost every turn"
+            } else {
+                "Common noun/pronoun — may cause false-positive context bloat"
+            }
+            KeywordValidationWarning(keyword = trimmed, reason = reason)
         }
     }
 }

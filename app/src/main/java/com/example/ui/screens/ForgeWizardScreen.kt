@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
@@ -34,9 +37,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -52,9 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.CardConceptType
 import com.example.model.CharacterCardV2
 import com.example.model.ForgeBlueprint
@@ -71,23 +76,14 @@ import com.example.model.SpeculativeIntensity
 import com.example.model.SpeculativeMode
 import com.example.model.TargetPlatform
 import com.example.model.WorldDnaAnalysis
-import com.example.ui.components.ArcaneSectionCard
 import com.example.ui.components.EntityTypeBadge
-import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.ArcaneViolet
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.IrisLight
-import com.example.ui.theme.IrisPrimary
-import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LuminaCyan
-import com.example.ui.theme.LuminaGold
-import com.example.ui.theme.ObsidianAbyss
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.ObsidianGlass
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.components.InstrumentSurfaceCard
+import com.example.ui.components.PorcelainManuscriptCard
+import com.example.ui.components.ProgressiveDisclosureAccordion
+import com.example.ui.components.StateSemanticsBadge
+import com.example.ui.components.StateSemanticsKind
+import com.example.ui.theme.InstrumentTypeScale
+import com.example.ui.theme.LoreMasterThemeTokens
 import com.example.viewmodel.LoreMasterUiState
 import com.example.viewmodel.LoreMasterViewModel
 
@@ -97,66 +93,91 @@ fun ForgeWizardScreen(
     viewModel: LoreMasterViewModel,
     modifier: Modifier = Modifier
 ) {
+    val c = LoreMasterThemeTokens.colors
     val project = uiState.activeProject ?: return
-    val stageLabels = listOf(
-        "1. Seed & DNA",
-        "2. Blueprint",
-        "3. Batch Forge",
-        "4. Compile"
+    val stageNames = listOf("Seed & DNA", "Blueprint", "Batch Forge", "Compile")
+    val stageSubtitles = listOf(
+        "01 / PREMISE",
+        "02 / CONFIGURE",
+        "03 / GENERATE",
+        "04 / EXPORT"
     )
+    val currentStage = uiState.forgeStage.coerceIn(0, 3)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 4-Stage Visual Stepper Bar
-        Surface(
-            color = ObsidianElevated,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, ObsidianBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // ====================================================================
+        // PROTOTYPE HEADER: CREATE / AI FORGE ("A guided build.")
+        // ====================================================================
+        PrototypeSectionCut(
+            kicker = "CREATE / AI FORGE",
+            title = "A guided build.",
+            subtitle = "A four-stage flow. No need to face every form field at once."
+        )
+
+        // ====================================================================
+        // PROTOTYPE STAGE HEADER + 4-SEGMENT .step-track
+        // ====================================================================
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                stageLabels.forEachIndexed { idx, label ->
-                    val active = uiState.forgeStage == idx
-                    val completed = uiState.forgeStage > idx
-                    Surface(
-                        color = when {
-                            active -> IrisPrimary
-                            completed -> EmeraldSuccess.copy(alpha = 0.2f)
-                            else -> ObsidianGlass
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                active -> IrisLight
-                                completed -> EmeraldSuccess.copy(alpha = 0.6f)
-                                else -> ObsidianBorder
-                            }
-                        ),
+                Text(
+                    text = "STAGE 0${currentStage + 1} / 04",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.accentCopper
+                )
+                Text(
+                    text = stageNames[currentStage].uppercase(),
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.textMuted
+                )
+            }
+
+            // 4-Bar Step Track (.step-track) with active 1.7x width & 11dp circular copper dot
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                stageNames.forEachIndexed { idx, _ ->
+                    val active = currentStage == idx
+                    val completed = currentStage > idx
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(if (active) 1.7f else 1f)
+                            .height(14.dp)
                             .clickable { viewModel.setForgeStage(idx) }
-                            .testTag("forge_stage_tab_$idx")
+                            .testTag("forge_stage_tab_$idx"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (active) TextPrimary else if (completed) EmeraldSuccess else TextSecondary,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    when {
+                                        active -> c.accentCopper
+                                        completed -> c.accentSage
+                                        else -> c.surface2
+                                    }
+                                )
+                        )
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(c.accentCopper)
                             )
                         }
                     }
@@ -164,7 +185,10 @@ fun ForgeWizardScreen(
             }
         }
 
-        when (uiState.forgeStage) {
+        // ====================================================================
+        // STAGE BODY (.forge-panel)
+        // ====================================================================
+        when (currentStage) {
             0 -> ForgeStageOneSeedAndDna(
                 rawIdeaInput = uiState.rawIdeaInput,
                 onUpdateRawIdea = viewModel::updateRawIdeaInput,
@@ -177,6 +201,7 @@ fun ForgeWizardScreen(
                 onSynthesizeSeed = viewModel::generateScenarioSeedFromWizard,
                 onAnalyzeDna = viewModel::runWorldDnaAnalysis,
                 onApplyRecommendations = viewModel::applyDnaRecommendations,
+                onBackStage = { if (currentStage > 0) viewModel.setForgeStage(currentStage - 1) },
                 onNextStage = { viewModel.setForgeStage(1) }
             )
             1 -> ForgeStageTwoConfigAndBlueprint(
@@ -202,6 +227,69 @@ fun ForgeWizardScreen(
                 onBackToBatchForge = { viewModel.setForgeStage(2) }
             )
         }
+
+        if (currentStage > 0) {
+            // ====================================================================
+            // PROTOTYPE BOTTOM STAGE NAVIGATION ROW (.between: Back | Continue)
+            // ====================================================================
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+            ) {
+                Surface(
+                    color = c.surface1,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clickable { if (currentStage > 0) viewModel.setForgeStage(currentStage - 1) }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        Text("←", style = InstrumentTypeScale.CaptionLabel, color = c.textPrimary)
+                        Text(
+                            text = "Back",
+                            style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                            color = c.textPrimary
+                        )
+                    }
+                }
+
+                Surface(
+                    color = c.accentCopper,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, c.accentCopper),
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clickable {
+                            if (currentStage < 3) {
+                                viewModel.setForgeStage(currentStage + 1)
+                            } else {
+                                viewModel.compileForgedBlueprintIntoUniverse()
+                            }
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        Text(
+                            text = if (currentStage == 3) "Compile into Universe" else "Continue",
+                            style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF201B1D)
+                        )
+                        Text("→", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = Color(0xFF201B1D))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -219,13 +307,158 @@ private fun ForgeStageOneSeedAndDna(
     onSynthesizeSeed: () -> Unit,
     onAnalyzeDna: () -> Unit,
     onApplyRecommendations: () -> Unit,
+    onBackStage: () -> Unit,
     onNextStage: () -> Unit
 ) {
-    // Top Quick AI Idea Flesher Card
-    ArcaneSectionCard(
-        title = "Idea Spark → AI World Flesher",
-        subtitle = "Drop in a raw idea or tap an ideation spark—AI will flesh out all 8 Premise Pillars & World DNA",
-        accentColor = LuminaCyan
+    val c = LoreMasterThemeTokens.colors
+
+    // Primary Stage 01 Panel (.forge-panel — exact Prototype match)
+    Surface(
+        color = c.surface1,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, c.borderStrong),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "01 / PREMISE",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.accentCopper
+                )
+                Text(
+                    text = "Seed & DNA",
+                    style = InstrumentTypeScale.SectionHeader.copy(
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.55).sp
+                    ),
+                    color = c.textPrimary
+                )
+                Text(
+                    text = "Describe the setting, constraints, and its central tension. Keep it raw; the next step shapes structure.",
+                    style = InstrumentTypeScale.BodyCopy.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                    color = c.textSecondary
+                )
+            }
+
+            // .field 1: WORLD SEED / RAW IDEA
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(
+                    text = "WORLD SEED / RAW IDEA",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.textSecondary
+                )
+                OutlinedTextField(
+                    value = rawIdeaInput,
+                    onValueChange = onUpdateRawIdea,
+                    placeholder = {
+                        Text(
+                            text = "A coastal city-state built around an underground tram network where every tunnel crosses an older ritual boundary...",
+                            style = InstrumentTypeScale.BodyStandard,
+                            color = c.textMuted
+                        )
+                    },
+                    minLines = 4,
+                    maxLines = 7,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("forge_raw_idea_input")
+                )
+            }
+
+            // .field 2: TONE / GENRE (Full width so long text is never cut off)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text(
+                    text = "TONE / GENRE",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.textSecondary
+                )
+                OutlinedTextField(
+                    value = wizard.genre,
+                    onValueChange = { onUpdateWizard(wizard.copy(genre = it)) },
+                    placeholder = {
+                        Text(
+                            text = "Gilded Industrial / Occult Tramway",
+                            style = InstrumentTypeScale.BodyStandard,
+                            color = c.textMuted
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+
+    // Prototype Stage 01 Bottom Navigation Row (.between: Back | Continue) right below .forge-panel
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Surface(
+            color = c.surface1,
+            shape = RoundedCornerShape(9.dp),
+            border = BorderStroke(1.dp, c.borderStrong),
+            modifier = Modifier
+                .height(42.dp)
+                .clickable(onClick = onBackStage)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp)
+            ) {
+                Text("←", style = InstrumentTypeScale.CaptionLabel, color = c.textMuted)
+                Text(
+                    text = "Back",
+                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                    color = c.textMuted
+                )
+            }
+        }
+
+        Surface(
+            color = c.accentCopper,
+            shape = RoundedCornerShape(9.dp),
+            border = BorderStroke(1.dp, c.accentCopper),
+            modifier = Modifier
+                .height(42.dp)
+                .clickable(onClick = onNextStage)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = "Continue",
+                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFF201B1D)
+                )
+                Text(
+                    text = "→",
+                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFF201B1D)
+                )
+            }
+        }
+    }
+
+    // Collapsible AI Premise & DNA Tools + 8 Premise Pillars
+    ProgressiveDisclosureAccordion(
+        title = "AI Premise Tools, 8 Pillars & Speculative Realism Gate",
+        summary = "${wizard.speculativeMode.label} · ${if (wizard.isDetailedMode) "Detailed" else "Scenario"}",
+        initiallyExpanded = false,
+        testTag = "forge_premise_pillars_accordion"
     ) {
         val quickSparks = listOf(
             "Arcane Noir" to "A rain-slicked clockwork metropolis where memories are bottled as legal tender and private investigators hunt memory-forgers.",
@@ -241,76 +474,116 @@ private fun ForgeStageOneSeedAndDna(
                 FilterChip(
                     selected = rawIdeaInput == sparkText,
                     onClick = { onUpdateRawIdea(sparkText) },
-                    label = { Text("✨ $label") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = LuminaCyan.copy(alpha = 0.22f),
-                        selectedLabelColor = LuminaCyan
-                    )
+                    label = { Text(label, style = InstrumentTypeScale.CaptionLabel) }
                 )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+
         OutlinedTextField(
-            value = rawIdeaInput,
-            onValueChange = onUpdateRawIdea,
-            label = { Text("Your Raw World Idea or Plot Hook") },
-            placeholder = {
-                Text("e.g., A subterranean railway connecting last surviving sanctuary cities where conductors bargain with tunnel leviathans...")
-            },
-            minLines = 2,
-            maxLines = 5,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("forge_raw_idea_input")
+            value = wizard.vibes,
+            onValueChange = { onUpdateWizard(wizard.copy(vibes = it)) },
+            label = { Text("ATMOSPHERE / VIBES") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
-        Spacer(modifier = Modifier.height(8.dp))
+
         Button(
             onClick = onFleshOutIdea,
             enabled = rawIdeaInput.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = LuminaCyan),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = c.copperPrimary,
+                contentColor = Color(0xFF17120E)
+            ),
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("flesh_out_idea_button")
         ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ObsidianAbyss, modifier = Modifier.size(17.dp))
+            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = "Flesh Out Idea into Full World Premise & DNA",
-                color = ObsidianAbyss,
                 fontWeight = FontWeight.Bold
             )
         }
-    }
 
-    ArcaneSectionCard(
-        title = "Stage 1: Premise Pillars & Realism Gate",
-        subtitle = "Customize every world pillar or switch between Detailed & Scenario mode",
-        accentColor = IrisPrimary,
-        trailingHeader = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (wizard.isDetailedMode) "Detailed" else "Scenario",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IrisLight
-                )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onSynthesizeSeed,
+                border = BorderStroke(1.dp, c.eucalyptusReady),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("synthesize_seed_button")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = "Synthesize Seed", tint = c.eucalyptusReady, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Switch(
-                    checked = wizard.isDetailedMode,
-                    onCheckedChange = { onUpdateWizard(wizard.copy(isDetailedMode = it)) }
+                Text("AI Scenario Seed", color = c.eucalyptusReady)
+            }
+            OutlinedButton(
+                onClick = onAnalyzeDna,
+                border = BorderStroke(1.dp, c.copperPrimary),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("extract_world_dna_button")
+            ) {
+                Icon(Icons.Default.Science, contentDescription = "Analyze DNA", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Extract World DNA", color = c.copperPrimary)
+            }
+        }
+
+        if (premiseHistory.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                Icon(Icons.Default.History, contentDescription = "History", tint = c.textMuted, modifier = Modifier.size(16.dp))
+                premiseHistory.forEach { snap ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onUpdateWizard(snap.wizardState) },
+                        label = { Text(snap.title) }
+                    )
+                }
+            }
+        }
+
+        if (seedMarkdown.isNotBlank()) {
+            PorcelainManuscriptCard {
+                Text(
+                    text = "SYNTHESIZED SCENARIO SEED",
+                    style = InstrumentTypeScale.KickerLabel,
+                    color = c.paperSub
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = seedMarkdown,
+                    style = InstrumentTypeScale.BodyProse,
+                    color = c.paperInk
                 )
             }
         }
-    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (wizard.isDetailedMode) "Mode: Detailed 8-Pillar Matrix" else "Mode: Freeform Scenario",
+                style = InstrumentTypeScale.SubsectionTitle,
+                color = c.textPrimary
+            )
+            Switch(
+                checked = wizard.isDetailedMode,
+                onCheckedChange = { onUpdateWizard(wizard.copy(isDetailedMode = it)) }
+            )
+        }
+
         if (wizard.isDetailedMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = wizard.genre,
-                    onValueChange = { onUpdateWizard(wizard.copy(genre = it)) },
-                    label = { Text("Primary Genre") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
                 OutlinedTextField(
                     value = wizard.subgenre,
                     onValueChange = { onUpdateWizard(wizard.copy(subgenre = it)) },
@@ -318,9 +591,6 @@ private fun ForgeStageOneSeedAndDna(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = wizard.era,
                     onValueChange = { onUpdateWizard(wizard.copy(era = it)) },
@@ -328,15 +598,7 @@ private fun ForgeStageOneSeedAndDna(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
-                    value = wizard.vibes,
-                    onValueChange = { onUpdateWizard(wizard.copy(vibes = it)) },
-                    label = { Text("Atmosphere & Vibes") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
             }
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = wizard.conflict,
                 onValueChange = { onUpdateWizard(wizard.copy(conflict = it)) },
@@ -345,7 +607,6 @@ private fun ForgeStageOneSeedAndDna(
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = wizard.strangeFactor,
                 onValueChange = { onUpdateWizard(wizard.copy(strangeFactor = it)) },
@@ -354,7 +615,6 @@ private fun ForgeStageOneSeedAndDna(
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = wizard.protagonist,
                 onValueChange = { onUpdateWizard(wizard.copy(protagonist = it)) },
@@ -362,7 +622,6 @@ private fun ForgeStageOneSeedAndDna(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = wizard.hardRules,
                 onValueChange = { onUpdateWizard(wizard.copy(hardRules = it)) },
@@ -371,7 +630,6 @@ private fun ForgeStageOneSeedAndDna(
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = wizard.mustInclude,
@@ -400,16 +658,13 @@ private fun ForgeStageOneSeedAndDna(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = c.borderStroke)
 
-        // Speculative Realism Gate (FlowRow so chips never conflict with horizontal scroll)
         Text(
             text = "Speculative Realism Gate (${wizard.speculativeMode.label}):",
-            style = MaterialTheme.typography.labelLarge,
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold
+            style = InstrumentTypeScale.SubsectionTitle,
+            color = c.textPrimary
         )
-        Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -418,9 +673,9 @@ private fun ForgeStageOneSeedAndDna(
             SpeculativeMode.entries.forEach { mode ->
                 val isSelected = wizard.speculativeMode == mode
                 Surface(
-                    color = if (isSelected) IrisPrimary.copy(alpha = 0.25f) else ObsidianElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.5.dp, if (isSelected) IrisLight else ObsidianBorder),
+                    color = if (isSelected) c.copperPrimary.copy(alpha = 0.18f) else c.bgSecondary,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, if (isSelected) c.copperPrimary else c.borderStroke),
                     modifier = Modifier
                         .clickable { onUpdateWizard(wizard.copy(speculativeMode = mode)) }
                         .testTag("speculative_mode_${mode.name}")
@@ -433,15 +688,15 @@ private fun ForgeStageOneSeedAndDna(
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = null,
-                                tint = IrisLight,
+                                tint = c.copperPrimary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                         }
                         Text(
                             text = mode.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSelected) TextPrimary else TextSecondary,
+                            style = InstrumentTypeScale.CaptionLabel,
+                            color = if (isSelected) c.textPrimary else c.textSecondary,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                         )
                     }
@@ -450,13 +705,11 @@ private fun ForgeStageOneSeedAndDna(
         }
 
         if (wizard.speculativeMode == SpeculativeMode.SPECULATIVE) {
-            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = "Speculative Intensity (${wizard.speculativeIntensity.label}):",
-                style = MaterialTheme.typography.labelMedium,
-                color = LuminaCyan
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.eucalyptusReady
             )
-            Spacer(modifier = Modifier.height(6.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -465,9 +718,9 @@ private fun ForgeStageOneSeedAndDna(
                 SpeculativeIntensity.entries.forEach { intensity ->
                     val isSelected = wizard.speculativeIntensity == intensity
                     Surface(
-                        color = if (isSelected) LuminaCyan.copy(alpha = 0.22f) else ObsidianElevated,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.5.dp, if (isSelected) LuminaCyan else ObsidianBorder),
+                        color = if (isSelected) c.eucalyptusReady.copy(alpha = 0.18f) else c.bgSecondary,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (isSelected) c.eucalyptusReady else c.borderStroke),
                         modifier = Modifier
                             .clickable { onUpdateWizard(wizard.copy(speculativeIntensity = intensity)) }
                             .testTag("speculative_intensity_${intensity.name}")
@@ -480,15 +733,15 @@ private fun ForgeStageOneSeedAndDna(
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = null,
-                                    tint = LuminaCyan,
+                                    tint = c.eucalyptusReady,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             Text(
                                 text = intensity.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) LuminaCyan else TextSecondary,
+                                style = InstrumentTypeScale.CaptionLabel,
+                                color = if (isSelected) c.eucalyptusReady else c.textSecondary,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
                         }
@@ -496,75 +749,27 @@ private fun ForgeStageOneSeedAndDna(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                onClick = onSynthesizeSeed,
-                colors = ButtonDefaults.buttonColors(containerColor = ArcaneViolet),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f).testTag("synthesize_seed_button")
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = "Synthesize Seed", modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("AI Scenario Seed")
-            }
-            Button(
-                onClick = onAnalyzeDna,
-                colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f).testTag("extract_world_dna_button")
-            ) {
-                Icon(Icons.Default.Science, contentDescription = "Analyze DNA", modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Extract World DNA")
-            }
-        }
-
-        if (premiseHistory.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                Icon(Icons.Default.History, contentDescription = "History", tint = TextMuted, modifier = Modifier.size(16.dp))
-                premiseHistory.forEach { snap ->
-                    FilterChip(
-                        selected = false,
-                        onClick = { onUpdateWizard(snap.wizardState) },
-                        label = { Text(snap.title) }
-                    )
-                }
-            }
-        }
-
-        if (seedMarkdown.isNotBlank()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                color = ObsidianElevated,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ArcaneViolet.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = seedMarkdown,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                    color = TextPrimary,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
     }
 
     // World DNA Analysis Card
     if (dna != null) {
-        ArcaneSectionCard(
-            title = "World DNA & Vibe Matrix",
-            subtitle = dna.logline,
-            accentColor = LuminaGold
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentStripeColor = c.brassConstant
         ) {
+            Text(
+                text = "WORLD DNA & VIBE MATRIX",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.brassConstant
+            )
+            Text(
+                text = dna.logline,
+                style = InstrumentTypeScale.BodyCopy,
+                color = c.textPrimary
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             val metrics = listOf(
                 "Darkness" to dna.darkness,
                 "Complexity" to dna.complexity,
@@ -576,7 +781,9 @@ private fun ForgeStageOneSeedAndDna(
             metrics.chunked(2).forEach { pair ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
                 ) {
                     pair.forEach { (name, score) ->
                         Column(modifier = Modifier.weight(1f)) {
@@ -584,15 +791,18 @@ private fun ForgeStageOneSeedAndDna(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(name, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                                Text("$score%", style = MaterialTheme.typography.labelSmall, color = LuminaGold)
+                                Text(name, style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
+                                Text("$score%", style = InstrumentTypeScale.MonoCode, color = c.brassConstant)
                             }
                             Spacer(modifier = Modifier.height(3.dp))
                             LinearProgressIndicator(
                                 progress = { score / 100f },
-                                color = if (score >= 75) IrisPrimary else LuminaCyan,
-                                trackColor = ObsidianElevated,
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)
+                                color = if (score >= 75) c.copperPrimary else c.eucalyptusReady,
+                                trackColor = c.surface2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
                             )
                         }
                     }
@@ -601,14 +811,20 @@ private fun ForgeStageOneSeedAndDna(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text("Extracted Core Entities (${dna.extractedEntities.size}):", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+            Text(
+                "Extracted Core Entities (${dna.extractedEntities.size}):",
+                style = InstrumentTypeScale.SubsectionTitle,
+                color = c.textPrimary
+            )
             Spacer(modifier = Modifier.height(6.dp))
             dna.extractedEntities.forEach { ent ->
                 Surface(
-                    color = ObsidianElevated,
+                    color = c.bgSecondary,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, ObsidianBorder),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    border = BorderStroke(1.dp, c.borderStroke),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -619,13 +835,13 @@ private fun ForgeStageOneSeedAndDna(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${ent.name} (${ent.importance})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
+                                style = InstrumentTypeScale.SubsectionTitle,
+                                color = c.textPrimary
                             )
                             Text(
                                 text = ent.summary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
+                                style = InstrumentTypeScale.CaptionMeta,
+                                color = c.textMuted
                             )
                         }
                     }
@@ -634,9 +850,9 @@ private fun ForgeStageOneSeedAndDna(
 
             if (dna.missingPillars.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Detected World-Building Gaps:", style = MaterialTheme.typography.labelLarge, color = AmberWarning)
+                Text("Detected World-Building Gaps:", style = InstrumentTypeScale.KickerLabel, color = c.amberWarn)
                 dna.missingPillars.forEach { gap ->
-                    Text("• $gap", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(top = 2.dp))
+                    Text("• $gap", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
                 }
             }
 
@@ -644,11 +860,17 @@ private fun ForgeStageOneSeedAndDna(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = onApplyRecommendations,
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.eucalyptusReady),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f).testTag("apply_dna_recommendations_button")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("apply_dna_recommendations_button")
                 ) {
-                    Text("Apply AI Recommendations & Continue →")
+                    Text(
+                        "Apply AI Recommendations & Continue →",
+                        color = Color(0xFF0F1915),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 OutlinedButton(
                     onClick = onNextStage,
@@ -670,55 +892,68 @@ private fun ForgeStageTwoConfigAndBlueprint(
     onGenerateBlueprint: () -> Unit,
     onProceedToBatchForge: () -> Unit
 ) {
-    ArcaneSectionCard(
-        title = "Stage 2: Target Mode, Concept Type & World Scale",
-        subtitle = "Choose Lorebook, Character Card, or Card + Lorebook, pick your Roleplay Concept (Types A–E), and set 10–250 entries & NPC count",
-        accentColor = LuminaCyan
+    val c = LoreMasterThemeTokens.colors
+
+    // Primary Stage 02 Panel (.forge-panel + .choice-stack)
+    InstrumentSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        accentStripeColor = c.copperPrimary
     ) {
-        // 1. Generation Target Mode
         Text(
-            text = "What are we forging?",
-            style = MaterialTheme.typography.labelLarge,
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold
+            text = "02 / CONFIGURE",
+            style = InstrumentTypeScale.KickerLabel,
+            color = c.copperPrimary
         )
-        Spacer(modifier = Modifier.height(6.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Blueprint",
+            style = InstrumentTypeScale.SectionHeader,
+            color = c.textPrimary
+        )
+        Text(
+            text = "Choose what to generate and the scope of the blueprint. Advanced modules, tone axes, and naming taxonomy remain accessible below.",
+            style = InstrumentTypeScale.BodyCopy,
+            color = c.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Prototype .choice-stack for Generation Target Mode
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ForgeGenerationTarget.entries.forEach { target ->
                 val selected = config.generationTarget == target
                 Surface(
-                    color = if (selected) IrisPrimary.copy(alpha = 0.24f) else ObsidianElevated,
+                    color = if (selected) c.copperPrimary.copy(alpha = 0.16f) else c.bgSecondary,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.5.dp, if (selected) IrisLight else ObsidianBorder),
+                    border = BorderStroke(1.dp, if (selected) c.copperPrimary else c.borderStroke),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            onUpdateConfig(config.copy(generationTarget = target))
-                        }
+                        .clickable { onUpdateConfig(config.copy(generationTarget = target)) }
                         .testTag("gen_target_${target.name}")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                     ) {
-                        Icon(
-                            imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.Hub,
-                            contentDescription = null,
-                            tint = if (selected) IrisLight else TextMuted,
-                            modifier = Modifier.size(18.dp)
+                        // Prototype .radio-dot
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) c.copperPrimary else Color.Transparent)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = target.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (selected) TextPrimary else TextSecondary,
+                                style = InstrumentTypeScale.SubsectionTitle,
+                                color = if (selected) c.textPrimary else c.textSecondary,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                             )
                             Text(
                                 text = target.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
+                                style = InstrumentTypeScale.CaptionMeta,
+                                color = c.textMuted
                             )
                         }
                     }
@@ -726,28 +961,25 @@ private fun ForgeStageTwoConfigAndBlueprint(
             }
         }
 
-        // 2. Roleplay & Card Concept Types (Types A–E) when generating a Character Card or Card + Lorebook
+        // Roleplay & Card Concept Types (Types A–E) when generating a Character Card or Card + Lorebook
         if (config.generationTarget.includesCard) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Roleplay & Card Concept Type (${config.cardConceptType.shortCode}):",
-                style = MaterialTheme.typography.labelLarge,
-                color = LuminaCyan,
-                fontWeight = FontWeight.SemiBold
+                text = "ROLEPLAY & CARD CONCEPT TYPE (${config.cardConceptType.shortCode})",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.eucalyptusReady
             )
             Spacer(modifier = Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CardConceptType.entries.forEach { concept ->
                     val selected = config.cardConceptType == concept
                     Surface(
-                        color = if (selected) LuminaCyan.copy(alpha = 0.20f) else ObsidianElevated,
+                        color = if (selected) c.eucalyptusReady.copy(alpha = 0.16f) else c.bgSecondary,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.5.dp, if (selected) LuminaCyan else ObsidianBorder),
+                        border = BorderStroke(1.dp, if (selected) c.eucalyptusReady else c.borderStroke),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                onUpdateConfig(config.copy(cardConceptType = concept))
-                            }
+                            .clickable { onUpdateConfig(config.copy(cardConceptType = concept)) }
                             .testTag("card_concept_${concept.name}")
                     ) {
                         Row(
@@ -757,21 +989,20 @@ private fun ForgeStageTwoConfigAndBlueprint(
                             Icon(
                                 imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.AutoAwesome,
                                 contentDescription = null,
-                                tint = if (selected) LuminaCyan else TextMuted,
+                                tint = if (selected) c.eucalyptusReady else c.textMuted,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = concept.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (selected) LuminaCyan else TextPrimary,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    style = InstrumentTypeScale.SubsectionTitle,
+                                    color = if (selected) c.eucalyptusReady else c.textPrimary
                                 )
                                 Text(
                                     text = concept.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = c.textSecondary
                                 )
                             }
                         }
@@ -780,16 +1011,16 @@ private fun ForgeStageTwoConfigAndBlueprint(
             }
         }
 
-        // 3. Lorebook Entry Count (10–250 Entries, No Token Cap) & NPC Count in Lorebook
+        // Entry Count (10–250) & NPC Count
         if (config.generationTarget.includesLorebook) {
             Spacer(modifier = Modifier.height(14.dp))
             val safeEntryCount = config.targetEntryCount.coerceIn(10, 250)
             var entryInputText by remember(safeEntryCount) { mutableStateOf(safeEntryCount.toString()) }
 
             Surface(
-                color = ObsidianElevated,
+                color = c.bgSecondary,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
+                border = BorderStroke(1.dp, c.borderStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -801,14 +1032,13 @@ private fun ForgeStageTwoConfigAndBlueprint(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Lorebook Entry Count (10–250 Entries)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.SemiBold
+                                style = InstrumentTypeScale.SubsectionTitle,
+                                color = c.textPrimary
                             )
                             Text(
                                 text = "No Context Token Cap — entries trigger dynamically via keywords",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldSuccess
+                                style = InstrumentTypeScale.CaptionMeta,
+                                color = c.eucalyptusReady
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -829,10 +1059,7 @@ private fun ForgeStageTwoConfigAndBlueprint(
                             },
                             label = { Text("Entries") },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
+                            textStyle = InstrumentTypeScale.MonoCode,
                             modifier = Modifier
                                 .width(92.dp)
                                 .testTag("lorebook_entry_count_input")
@@ -854,11 +1081,12 @@ private fun ForgeStageTwoConfigAndBlueprint(
                             )
                         },
                         valueRange = 10f..250f,
-                        colors = SliderDefaults.colors(thumbColor = IrisLight, activeTrackColor = IrisPrimary),
-                        modifier = Modifier.fillMaxWidth().testTag("entry_count_slider")
+                        colors = SliderDefaults.colors(thumbColor = c.copperPrimary, activeTrackColor = c.copperPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("entry_count_slider")
                     )
 
-                    // Quick Steppers + Presets for 10..250 entries
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -878,7 +1106,7 @@ private fun ForgeStageTwoConfigAndBlueprint(
                                 },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall)
+                                Text(label, style = InstrumentTypeScale.MonoCode)
                             }
                         }
                         listOf(10, 25, 50, 100, 150, 250).forEach { presetCount ->
@@ -893,18 +1121,13 @@ private fun ForgeStageTwoConfigAndBlueprint(
                                         )
                                     )
                                 },
-                                label = { Text("$presetCount") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = IrisPrimary.copy(alpha = 0.25f),
-                                    selectedLabelColor = TextPrimary
-                                )
+                                label = { Text("$presetCount") }
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // Number of NPCs in the Lorebook
                     val maxNpcs = safeEntryCount.coerceAtMost(120)
                     val safeNpcCount = config.lorebookNpcCount.coerceIn(0, maxNpcs)
                     var npcInputText by remember(safeNpcCount) { mutableStateOf(safeNpcCount.toString()) }
@@ -917,14 +1140,13 @@ private fun ForgeStageTwoConfigAndBlueprint(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "NPCs inside Lorebook ($safeNpcCount NPC entries)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = LuminaGold,
-                                fontWeight = FontWeight.SemiBold
+                                style = InstrumentTypeScale.SubsectionTitle,
+                                color = c.brassConstant
                             )
                             Text(
-                                text = "Generates individual NPC entries inside the Lorebook triggered by character names & roles",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                                text = "Individual NPC entries triggered by character names & roles",
+                                style = InstrumentTypeScale.CaptionMeta,
+                                color = c.textSecondary
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -940,17 +1162,12 @@ private fun ForgeStageTwoConfigAndBlueprint(
                             },
                             label = { Text("NPCs") },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
+                            textStyle = InstrumentTypeScale.MonoCode,
                             modifier = Modifier
                                 .width(92.dp)
                                 .testTag("lorebook_npc_count_input")
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
 
                     Slider(
                         value = safeNpcCount.toFloat(),
@@ -960,8 +1177,10 @@ private fun ForgeStageTwoConfigAndBlueprint(
                             onUpdateConfig(config.copy(lorebookNpcCount = nextNpc))
                         },
                         valueRange = 0f..maxNpcs.coerceAtLeast(1).toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = LuminaGold, activeTrackColor = LuminaGold),
-                        modifier = Modifier.fillMaxWidth().testTag("npc_count_slider")
+                        colors = SliderDefaults.colors(thumbColor = c.brassConstant, activeTrackColor = c.brassConstant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("npc_count_slider")
                     )
 
                     FlowRow(
@@ -978,7 +1197,7 @@ private fun ForgeStageTwoConfigAndBlueprint(
                                 },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall)
+                                Text(label, style = InstrumentTypeScale.MonoCode)
                             }
                         }
                         listOf(0, 4, 8, 12, 20, 35, 50).filter { it <= maxNpcs }.forEach { presetNpc ->
@@ -988,11 +1207,7 @@ private fun ForgeStageTwoConfigAndBlueprint(
                                     npcInputText = presetNpc.toString()
                                     onUpdateConfig(config.copy(lorebookNpcCount = presetNpc))
                                 },
-                                label = { Text("$presetNpc NPCs") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LuminaGold.copy(alpha = 0.22f),
-                                    selectedLabelColor = LuminaGold
-                                )
+                                label = { Text("$presetNpc NPCs") }
                             )
                         }
                     }
@@ -1002,7 +1217,53 @@ private fun ForgeStageTwoConfigAndBlueprint(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // 15 World-Building Modules
+        Button(
+            onClick = onGenerateBlueprint,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = c.copperPrimary,
+                contentColor = Color(0xFF17120E)
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("generate_blueprint_button")
+        ) {
+            Icon(Icons.Default.Hub, contentDescription = "Generate Blueprint")
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = when (config.generationTarget) {
+                    ForgeGenerationTarget.LOREBOOK_ONLY ->
+                        "Architect Lorebook Blueprint (${config.targetEntryCount} Entries, ${config.lorebookNpcCount} NPCs) →"
+                    ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
+                        "Architect ${config.cardConceptType.shortCode} Character Card →"
+                    ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
+                        "Architect ${config.cardConceptType.shortCode} Card + ${config.targetEntryCount}-Entry Lorebook →"
+                },
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (blueprint != null && (blueprint.plannedEntries.isNotEmpty() || blueprint.plannedPrimaryCard != null)) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onProceedToBatchForge,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Proceed to Stage 3 with Existing Blueprint (${blueprint.plannedEntries.size} entries" +
+                        (if (blueprint.plannedPrimaryCard != null) " + 1 Primary Card)" else ")")
+                )
+            }
+        }
+    }
+
+    // Progressive Disclosure Accordions for Advanced Blueprint Settings (per Prototype notice)
+    ProgressiveDisclosureAccordion(
+        title = "Advanced · 15 World-Building Modules & 8 Procedural Systems",
+        summary = "${config.enabledModules.size}/15 modules · ${config.enabledGenerators.size}/8 proc",
+        initiallyExpanded = false,
+        testTag = "forge_modules_procedural_accordion"
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1010,23 +1271,22 @@ private fun ForgeStageTwoConfigAndBlueprint(
         ) {
             Text(
                 text = "15 World-Building Modules (${config.enabledModules.size} active):",
-                style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold
+                style = InstrumentTypeScale.SubsectionTitle,
+                color = c.textPrimary
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "All 15",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IrisLight,
+                    style = InstrumentTypeScale.MonoCode,
+                    color = c.copperPrimary,
                     modifier = Modifier.clickable {
                         onUpdateConfig(config.copy(enabledModules = ForgeModule.entries.toSet()))
                     }
                 )
                 Text(
                     text = "Core 5",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LuminaCyan,
+                    style = InstrumentTypeScale.MonoCode,
+                    color = c.eucalyptusReady,
                     modifier = Modifier.clickable {
                         onUpdateConfig(
                             config.copy(
@@ -1043,7 +1303,6 @@ private fun ForgeStageTwoConfigAndBlueprint(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1061,35 +1320,18 @@ private fun ForgeStageTwoConfigAndBlueprint(
                         }
                         onUpdateConfig(config.copy(enabledModules = next))
                     },
-                    label = { Text(mod.label) },
-                    leadingIcon = if (active) {
-                        {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                tint = IrisLight,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    } else null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = IrisPrimary.copy(alpha = 0.25f),
-                        selectedLabelColor = TextPrimary
-                    )
+                    label = { Text(mod.label) }
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = c.borderStroke)
 
-        // 8 Procedural Event Systems
         Text(
             text = "8 Procedural Event Systems (${config.enabledGenerators.size} active):",
-            style = MaterialTheme.typography.labelLarge,
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold
+            style = InstrumentTypeScale.SubsectionTitle,
+            color = c.textPrimary
         )
-        Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1103,97 +1345,71 @@ private fun ForgeStageTwoConfigAndBlueprint(
                         val next = if (active) config.enabledGenerators - proc else config.enabledGenerators + proc
                         onUpdateConfig(config.copy(enabledGenerators = next))
                     },
-                    label = { Text(proc.title) },
-                    leadingIcon = if (active) {
-                        {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                tint = LuminaCyan,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    } else null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = LuminaCyan.copy(alpha = 0.22f),
-                        selectedLabelColor = LuminaCyan
-                    )
+                    label = { Text(proc.title) }
                 )
             }
         }
 
-        // Procedural System Tuning Controls (Randomness, Content Density, Persistence, Weight Distribution)
-        Spacer(modifier = Modifier.height(10.dp))
-        Surface(
-            color = ObsidianElevated,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, ObsidianBorder),
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Procedural Randomness Level:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                    Text("${config.randomnessLevel}%", style = MaterialTheme.typography.labelMedium, color = LuminaGold, fontWeight = FontWeight.Bold)
-                }
-                Slider(
-                    value = config.randomnessLevel.toFloat(),
-                    onValueChange = { v -> onUpdateConfig(config.copy(randomnessLevel = v.toInt())) },
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(thumbColor = LuminaGold, activeTrackColor = LuminaGold),
-                    modifier = Modifier.fillMaxWidth()
+            Text("Procedural Randomness Level:", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
+            Text("${config.randomnessLevel}%", style = InstrumentTypeScale.MonoCode, color = c.brassConstant)
+        }
+        Slider(
+            value = config.randomnessLevel.toFloat(),
+            onValueChange = { v -> onUpdateConfig(config.copy(randomnessLevel = v.toInt())) },
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(thumbColor = c.brassConstant, activeTrackColor = c.brassConstant),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text("Procedural Content Density:", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ProceduralDensity.entries.forEach { density ->
+                FilterChip(
+                    selected = config.contentDensity == density,
+                    onClick = { onUpdateConfig(config.copy(contentDensity = density)) },
+                    label = { Text(density.label) }
                 )
-
-                Text("Procedural Content Density:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ProceduralDensity.entries.forEach { density ->
-                        FilterChip(
-                            selected = config.contentDensity == density,
-                            onClick = { onUpdateConfig(config.copy(contentDensity = density)) },
-                            label = { Text(density.label) }
-                        )
-                    }
-                }
-
-                Text("Event Persistence Mode:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ProceduralPersistence.entries.forEach { persistence ->
-                        FilterChip(
-                            selected = config.persistenceMode == persistence,
-                            onClick = { onUpdateConfig(config.copy(persistenceMode = persistence)) },
-                            label = { Text(persistence.label) }
-                        )
-                    }
-                }
-
-                Text("Outcome Weight Distribution:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ProceduralWeightMode.entries.forEach { weightMode ->
-                        FilterChip(
-                            selected = config.weightDistribution == weightMode,
-                            onClick = { onUpdateConfig(config.copy(weightDistribution = weightMode)) },
-                            label = { Text(weightMode.label) }
-                        )
-                    }
-                }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Text("Event Persistence Mode:", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ProceduralPersistence.entries.forEach { persistence ->
+                FilterChip(
+                    selected = config.persistenceMode == persistence,
+                    onClick = { onUpdateConfig(config.copy(persistenceMode = persistence)) },
+                    label = { Text(persistence.label) }
+                )
+            }
+        }
 
-        // 9-Axis Tone Sliders
+        Text("Outcome Weight Distribution:", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ProceduralWeightMode.entries.forEach { weightMode ->
+                FilterChip(
+                    selected = config.weightDistribution == weightMode,
+                    onClick = { onUpdateConfig(config.copy(weightDistribution = weightMode)) },
+                    label = { Text(weightMode.label) }
+                )
+            }
+        }
+    }
+
+    ProgressiveDisclosureAccordion(
+        title = "Advanced · 9-Axis Tone Matrix & Naming Taxonomy",
+        summary = "${config.namingStyle.label} · ${config.targetPlatform.label}",
+        initiallyExpanded = false,
+        testTag = "forge_tone_taxonomy_accordion"
+    ) {
         Text(
             text = "9-Axis Tone Matrix:",
-            style = MaterialTheme.typography.labelLarge,
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold
+            style = InstrumentTypeScale.SubsectionTitle,
+            color = c.textPrimary
         )
-        Spacer(modifier = Modifier.height(4.dp))
         config.toneAxes.entries.forEach { (axisName, value) ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1201,9 +1417,9 @@ private fun ForgeStageTwoConfigAndBlueprint(
             ) {
                 Text(
                     text = "$axisName: $value%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    modifier = Modifier.width(115.dp)
+                    style = InstrumentTypeScale.MonoCode,
+                    color = c.textSecondary,
+                    modifier = Modifier.width(120.dp)
                 )
                 Slider(
                     value = value.toFloat(),
@@ -1213,7 +1429,7 @@ private fun ForgeStageTwoConfigAndBlueprint(
                         onUpdateConfig(config.copy(toneAxes = nextMap))
                     },
                     valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(thumbColor = LuminaCyan, activeTrackColor = LuminaCyan),
+                    colors = SliderDefaults.colors(thumbColor = c.copperPrimary, activeTrackColor = c.copperPrimary),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("tone_slider_${axisName.lowercase()}")
@@ -1222,6 +1438,8 @@ private fun ForgeStageTwoConfigAndBlueprint(
         }
 
         if (config.generationTarget.includesLorebook) {
+            HorizontalDivider(color = c.borderStroke)
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1234,326 +1452,162 @@ private fun ForgeStageTwoConfigAndBlueprint(
                 )
                 Text(
                     text = "Also generate standalone CHARX / CCV3 Character Cards for Lorebook NPCs marked as Card Candidates",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    style = InstrumentTypeScale.CaptionMeta,
+                    color = c.textSecondary
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Naming & Visual Organization Settings Group
-            Surface(
-                color = ObsidianElevated,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, IrisLight.copy(alpha = 0.4f)),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Enable Smart Category Naming", style = InstrumentTypeScale.SubsectionTitle, color = c.textPrimary)
                     Text(
-                        text = "Naming & Visual Organization",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = IrisLight,
-                        fontWeight = FontWeight.SemiBold
+                        if (config.enableSmartNaming) "ON: [SYS], [STATE], [NPC], [LOC], [FAC], [ITEM], [LORE], [EVT]"
+                        else "OFF: Clean, natural proper-noun titles",
+                        style = InstrumentTypeScale.CaptionMeta,
+                        color = c.textMuted
                     )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Enable Smart Category Naming", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                if (config.enableSmartNaming) "ON: [SYS], [STATE], [NPC], [LOC], [FAC], [ITEM], [LORE], [EVT] + '>' breadcrumbs"
-                                else "OFF: Clean, natural proper-noun titles (e.g., 'John Doe', 'Area 51')",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableSmartNaming,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableSmartNaming = it)) }
-                        )
-                    }
-
-                    if (config.enableSmartNaming) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            NamingTaxonomyStyle.entries.forEach { style ->
-                                FilterChip(
-                                    selected = config.namingStyle == style,
-                                    onClick = { onUpdateConfig(config.copy(namingStyle = style)) },
-                                    label = { Text("${style.label} (${style.example.take(16)}…)") }
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Insert Visual Folder Dividers", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text("Adds 0-token disabled headers (═══ 01. SYSTEMS & RULES ═══ .. 05) at orders 100..20", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                        }
-                        Switch(
-                            checked = config.insertSectionHeaders,
-                            onCheckedChange = { onUpdateConfig(config.copy(insertSectionHeaders = it)) }
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Color-Coded Card View", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text("Renders entries using the Color-Coded Entry Card Component vs compact rows", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                        }
-                        Switch(
-                            checked = config.enableColorCards,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableColorCards = it)) }
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Contextualize Entries ([Entity: Name])", style = MaterialTheme.typography.labelMedium, color = LuminaGold)
-                            Text(
-                                "Because SillyTavern/Lumiverse NEVER send an entry's Title to the AI, this prepends '----' and '[Entity: Name (Category)]' if the content doesn't name its own subject.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableTokenDiet,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableTokenDiet = it)) }
-                        )
-                    }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Advanced Mechanics & Architecture (Built-in during New Lorebook Creation)
-            Surface(
-                color = ObsidianElevated,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, LuminaCyan.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column {
-                        Text(
-                            text = "Advanced Mechanics & Architecture (Built-In on Creation)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LuminaCyan,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Generated entries are architected with these mechanics from the ground up so triggers, groups & timers work together seamlessly.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
-                    }
-
-                    // Target Platform Selector
-                    Text("Target Platform:", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TargetPlatform.entries.forEach { platform ->
-                            val selected = config.targetPlatform == platform
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onUpdateConfig(config.copy(targetPlatform = platform)) },
-                                label = { Text(platform.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LuminaCyan.copy(alpha = 0.22f),
-                                    selectedLabelColor = LuminaCyan
-                                )
-                            )
-                        }
-                    }
-
-                    // 1. 3-Part NPC Splitter
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("1. 3-Part NPC Architecture (Identity / Presence / Secrets)", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                "Creates major NPCs as 3 linked entries: Identity (~50t, Name trigger), Presence (action triggers + sticky: ${config.defaultPresenceSticky}), and Secrets (AND ANY selective gate).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableNpcSplit,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableNpcSplit = it)) }
-                        )
-                    }
-
-                    // 2. 3-Book "Dream Weaver" Split
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("2. 3-Book 'Dream Weaver' Split", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                "Organizes entries under === BOOK I: WORLD RULES ===, === BOOK II: ATLAS ===, and === BOOK III: CAST ===.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableThreeBookSplit,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableThreeBookSplit = it)) }
-                        )
-                    }
-
-                    // 3. Inclusion Groups & State Machines
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("3. Inclusion Groups & State Machines", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                "Configures mutually exclusive state overrides (group_override: true) and weighted random encounter tables (50/30/20).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableInclusionGroups,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableInclusionGroups = it)) }
-                        )
-                    }
-
-                    // 4. Temporal State Timers
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("4. Temporal State Timers (Sticky & Cooldown)", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                "Assigns sticky=${config.defaultPresenceSticky} turns for NPCs and sticky=${config.defaultCombatSticky} turns for active scenes/hazards.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableTemporalTimers,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableTemporalTimers = it)) }
-                        )
-                    }
-
-                    // 5. Dynamic Macros & Variable Scripting
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("5. Dynamic Macros & Variable Scripting", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                            Text(
-                                if (config.targetPlatform == TargetPlatform.SILLYTAVERN_V2_V3)
-                                    "Embeds SillyTavern {{setvar}}, {{getvar}}, and {{pick::A::B::C}} macros inside dynamic entries."
-                                else
-                                    "Embeds Lumiverse {{@var}}, {{if}}, {{pick::A::B::C}}, and {{roll::1d20}} macros inside dynamic entries.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                        Switch(
-                            checked = config.enableMacros,
-                            onCheckedChange = { onUpdateConfig(config.copy(enableMacros = it)) }
-                        )
-                    }
-
-                    // 6. Advanced Routing & Greeting Scan Exclusion
-                    if (config.targetPlatform != TargetPlatform.SILLYTAVERN_V2_V3) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("6. Greeting Scan Suppression & <wi-exclude> Guard", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
-                                Text(
-                                    "Sets exclude_greeting: true on non-constant entries so long opening greetings don't trigger half the lorebook on Turn 1.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextMuted
-                                )
-                            }
-                            Switch(
-                                checked = config.enableLumiverseRouting,
-                                onCheckedChange = { onUpdateConfig(config.copy(enableLumiverseRouting = it)) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Button(
-            onClick = onGenerateBlueprint,
-            colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("generate_blueprint_button")
-        ) {
-            Icon(Icons.Default.Hub, contentDescription = "Generate Blueprint")
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                when (config.generationTarget) {
-                    ForgeGenerationTarget.LOREBOOK_ONLY ->
-                        "Architect Lorebook Blueprint (${config.targetEntryCount} Entries, ${config.lorebookNpcCount} NPCs) →"
-                    ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
-                        "Architect ${config.cardConceptType.shortCode} Character Card →"
-                    ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
-                        "Architect ${config.cardConceptType.shortCode} Card + ${config.targetEntryCount}-Entry Lorebook →"
-                }
-            )
-        }
-
-        if (blueprint != null && (blueprint.plannedEntries.isNotEmpty() || blueprint.plannedPrimaryCard != null)) {
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onProceedToBatchForge,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "Proceed to Stage 3 with Existing Blueprint (${blueprint.plannedEntries.size} entries" +
-                        (if (blueprint.plannedPrimaryCard != null) " + 1 Primary Card)" else ")")
+                Switch(
+                    checked = config.enableSmartNaming,
+                    onCheckedChange = { onUpdateConfig(config.copy(enableSmartNaming = it)) }
                 )
+            }
+
+            if (config.enableSmartNaming) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    NamingTaxonomyStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = config.namingStyle == style,
+                            onClick = { onUpdateConfig(config.copy(namingStyle = style)) },
+                            label = { Text("${style.label} (${style.example.take(16)}…)") }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Insert Visual Folder Dividers", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary)
+                    Text("Adds 0-token disabled headers (═══ 01. SYSTEMS & RULES ═══ .. 05)", style = InstrumentTypeScale.CaptionMeta, color = c.textMuted)
+                }
+                Switch(
+                    checked = config.insertSectionHeaders,
+                    onCheckedChange = { onUpdateConfig(config.copy(insertSectionHeaders = it)) }
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Color-Coded Card View", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary)
+                }
+                Switch(
+                    checked = config.enableColorCards,
+                    onCheckedChange = { onUpdateConfig(config.copy(enableColorCards = it)) }
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-Contextualize Entries ([Entity: Name])", style = InstrumentTypeScale.BodyCopy, color = c.brassConstant)
+                    Text("Prepends '----' and '[Entity: Name]' if content omits its own subject", style = InstrumentTypeScale.CaptionMeta, color = c.textMuted)
+                }
+                Switch(
+                    checked = config.enableTokenDiet,
+                    onCheckedChange = { onUpdateConfig(config.copy(enableTokenDiet = it)) }
+                )
+            }
+
+            HorizontalDivider(color = c.borderStroke)
+
+            Text("Target Platform:", style = InstrumentTypeScale.KickerLabel, color = c.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TargetPlatform.entries.forEach { platform ->
+                    FilterChip(
+                        selected = config.targetPlatform == platform,
+                        onClick = { onUpdateConfig(config.copy(targetPlatform = platform)) },
+                        label = { Text(platform.label) }
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("1. 3-Part NPC Architecture (Identity / Presence / Secrets)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Switch(checked = config.enableNpcSplit, onCheckedChange = { onUpdateConfig(config.copy(enableNpcSplit = it)) })
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("2. 3-Book 'Dream Weaver' Split", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Switch(checked = config.enableThreeBookSplit, onCheckedChange = { onUpdateConfig(config.copy(enableThreeBookSplit = it)) })
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("3. Inclusion Groups & State Machines", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Switch(checked = config.enableInclusionGroups, onCheckedChange = { onUpdateConfig(config.copy(enableInclusionGroups = it)) })
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("4. Temporal State Timers (Sticky & Cooldown)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Switch(checked = config.enableTemporalTimers, onCheckedChange = { onUpdateConfig(config.copy(enableTemporalTimers = it)) })
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("5. Dynamic Macros & Variable Scripting", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Switch(checked = config.enableMacros, onCheckedChange = { onUpdateConfig(config.copy(enableMacros = it)) })
+            }
+
+            if (config.targetPlatform != TargetPlatform.SILLYTAVERN_V2_V3) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("6. Greeting Scan Suppression & <wi-exclude> Guard", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    Switch(checked = config.enableLumiverseRouting, onCheckedChange = { onUpdateConfig(config.copy(enableLumiverseRouting = it)) })
+                }
             }
         }
     }
@@ -1569,18 +1623,35 @@ private fun ForgeStageThreeBatchForge(
     onGenerateBlueprintFirst: () -> Unit,
     onProceedToReview: () -> Unit
 ) {
+    val c = LoreMasterThemeTokens.colors
+
     if (blueprint == null || (blueprint.plannedEntries.isEmpty() && blueprint.plannedPrimaryCard == null)) {
-        ArcaneSectionCard(
-            title = "Stage 3: Co-Pilot Batch Forge",
-            subtitle = "No active Blueprint yet — generate a structural Blueprint first",
-            accentColor = AmberWarning
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentStripeColor = c.amberWarn
         ) {
+            Text(
+                text = "03 / GENERATE",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.amberWarn
+            )
+            Text(
+                text = "Batch Forge",
+                style = InstrumentTypeScale.SectionHeader,
+                color = c.textPrimary
+            )
+            Text(
+                text = "No active Blueprint yet — generate a structural Blueprint first to review the proposed batch before dispatching.",
+                style = InstrumentTypeScale.BodyCopy,
+                color = c.textSecondary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = onGenerateBlueprintFirst,
-                colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary, contentColor = Color(0xFF17120E)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Generate Blueprint Now")
+                Text("Generate Blueprint Now", fontWeight = FontWeight.Bold)
             }
         }
         return
@@ -1591,11 +1662,13 @@ private fun ForgeStageThreeBatchForge(
 
     // Primary Concept Card Editor when generating a Character Card or Card + Attached Lorebook
     blueprint.plannedPrimaryCard?.let { primaryCard ->
-        ArcaneSectionCard(
-            title = "Forged Primary Card: ${primaryCard.name} (${blueprint.cardConceptType.title})",
-            subtitle = blueprint.cardConceptType.description,
-            accentColor = LuminaCyan
-        ) {
+        PorcelainManuscriptCard {
+            Text(
+                text = "FORGED PRIMARY CARD · ${blueprint.cardConceptType.title.uppercase()}",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.paperSub
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             OutlinedTextField(
                 value = primaryCard.name,
                 onValueChange = { onUpdatePrimaryCard(primaryCard.copy(name = it)) },
@@ -1610,7 +1683,7 @@ private fun ForgeStageThreeBatchForge(
                 label = { Text("Description & Bracketed World/Character Rules") },
                 minLines = 3,
                 maxLines = 7,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                textStyle = InstrumentTypeScale.MonoCode,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -1634,21 +1707,48 @@ private fun ForgeStageThreeBatchForge(
         }
     }
 
-    ArcaneSectionCard(
-        title = if (blueprint.plannedEntries.isNotEmpty()) {
-            "Stage 3: Co-Pilot Batch Forge ($forgedCount/${blueprint.plannedEntries.size} Lore Entries Forged)"
-        } else {
-            "Stage 3: Character Card Review & Refinement"
-        },
-        subtitle = blueprint.linkingStrategySummary,
-        accentColor = ArcaneViolet
+    InstrumentSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        accentStripeColor = c.copperPrimary
     ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "03 / GENERATE · BATCH PREVIEW",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.copperPrimary
+            )
+            StateSemanticsBadge(
+                label = if (forgedCount == blueprint.plannedEntries.size && forgedCount > 0) "FORGED" else "$forgedCount / ${blueprint.plannedEntries.size} READY",
+                kind = if (forgedCount > 0) StateSemanticsKind.READY else StateSemanticsKind.ATTENTION
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Batch Forge (${blueprint.generationTarget.title})",
+            style = InstrumentTypeScale.SectionHeader,
+            color = c.textPrimary
+        )
+        Text(
+            text = blueprint.linkingStrategySummary,
+            style = InstrumentTypeScale.BodyCopy,
+            color = c.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         if (progressFraction > 0f && progressFraction < 1f) {
             LinearProgressIndicator(
                 progress = { progressFraction },
-                color = ArcaneViolet,
-                trackColor = ObsidianElevated,
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                color = c.copperPrimary,
+                trackColor = c.surface2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -1657,23 +1757,31 @@ private fun ForgeStageThreeBatchForge(
             if (blueprint.plannedEntries.isNotEmpty()) {
                 Button(
                     onClick = onForgeAllBatches,
-                    colors = ButtonDefaults.buttonColors(containerColor = ArcaneViolet),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.copperPrimary,
+                        contentColor = Color(0xFF17120E)
+                    ),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f).testTag("forge_all_batches_button")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("forge_all_batches_button")
                 ) {
                     Icon(Icons.Default.Build, contentDescription = "Forge All")
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Forge All ${blueprint.plannedEntries.size} Entries")
+                    Text("Forge All ${blueprint.plannedEntries.size} Entries", fontWeight = FontWeight.Bold)
                 }
             }
             if (readyToProceed) {
                 Button(
                     onClick = onProceedToReview,
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = c.eucalyptusReady,
+                        contentColor = Color(0xFF0F1915)
+                    ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("proceed_to_compile_button")
                 ) {
-                    Text("Stage 4 →")
+                    Text("Stage 4 →", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1683,13 +1791,15 @@ private fun ForgeStageThreeBatchForge(
 
             blueprint.plannedEntries.forEach { plan ->
                 Surface(
-                    color = ObsidianElevated,
+                    color = c.bgSecondary,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (plan.isForged) EmeraldSuccess.copy(alpha = 0.5f) else ObsidianBorder
+                        if (plan.isForged) c.eucalyptusReady.copy(alpha = 0.6f) else c.borderStroke
                     ),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(
@@ -1702,40 +1812,35 @@ private fun ForgeStageThreeBatchForge(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = plan.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = TextPrimary
+                                    style = InstrumentTypeScale.SubsectionTitle,
+                                    color = c.textPrimary
                                 )
                             }
                             if (plan.isCharacterCardCandidate) {
-                                Surface(
-                                    color = LuminaCyan.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = "NPC Lore",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LuminaCyan,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
+                                StateSemanticsBadge(label = "NPC LORE", kind = StateSemanticsKind.SELECTIVE)
                             }
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Keys: ${plan.primaryKeys.joinToString(", ")} • Cross-Links: ${plan.shouldMentionEntities.joinToString(", ")}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = IrisLight
+                            text = "Keys: ${plan.primaryKeys.joinToString(", ")} · Cross-Links: ${plan.shouldMentionEntities.joinToString(", ")}",
+                            style = InstrumentTypeScale.MonoCode,
+                            color = c.copperPrimary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
 
                         OutlinedTextField(
                             value = plan.forgedContent.ifBlank { plan.briefDirective },
                             onValueChange = { onUpdateDraftContent(plan.id, it) },
-                            label = { Text(if (plan.isForged) "Forged Bracketed Content (Editable)" else "Blueprint Directive (Click 'Forge All Entries')") },
+                            label = {
+                                Text(
+                                    if (plan.isForged) "Forged Content (Editable)"
+                                    else "Blueprint Directive (Tap 'Forge All Entries')"
+                                )
+                            },
                             minLines = 3,
                             maxLines = 6,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            textStyle = InstrumentTypeScale.MonoCode,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1752,12 +1857,29 @@ private fun ForgeStageFourReviewAndCompile(
     onCompileIntoUniverse: () -> Unit,
     onBackToBatchForge: () -> Unit
 ) {
+    val c = LoreMasterThemeTokens.colors
+
     if (blueprint == null) {
-        ArcaneSectionCard(
-            title = "Stage 4: Canon Review & Compile",
-            subtitle = "No forged drafts available yet",
-            accentColor = AmberWarning
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentStripeColor = c.amberWarn
         ) {
+            Text(
+                text = "04 / EXPORT",
+                style = InstrumentTypeScale.KickerLabel,
+                color = c.amberWarn
+            )
+            Text(
+                text = "Compile",
+                style = InstrumentTypeScale.SectionHeader,
+                color = c.textPrimary
+            )
+            Text(
+                text = "No forged drafts available yet.",
+                style = InstrumentTypeScale.BodyCopy,
+                color = c.textSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(onClick = onBackToBatchForge) { Text("Return to Stage 3") }
         }
         return
@@ -1769,62 +1891,84 @@ private fun ForgeStageFourReviewAndCompile(
     } else 0
     val totalCardCount = primaryCardCount + npcCardCount
 
-    ArcaneSectionCard(
-        title = "Stage 4: Ready to Compile into Active Universe",
-        subtitle = "Mode: ${blueprint.generationTarget.title} • Concept: ${blueprint.cardConceptType.title}",
-        accentColor = EmeraldSuccess
+    InstrumentSurfaceCard(
+        modifier = Modifier.fillMaxWidth(),
+        accentStripeColor = c.eucalyptusReady
     ) {
+        Text(
+            text = "04 / EXPORT · SCHEMA VALIDATED",
+            style = InstrumentTypeScale.KickerLabel,
+            color = c.eucalyptusReady
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Compile",
+            style = InstrumentTypeScale.SectionHeader,
+            color = c.textPrimary
+        )
+        Text(
+            text = "Mode: ${blueprint.generationTarget.title} · Concept: ${blueprint.cardConceptType.title}",
+            style = InstrumentTypeScale.BodyCopy,
+            color = c.textSecondary
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Surface(
-                color = ObsidianElevated,
+                color = c.bgSecondary,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
+                border = BorderStroke(1.dp, c.borderStroke),
                 modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("${blueprint.plannedEntries.size}", style = MaterialTheme.typography.headlineMedium, color = IrisLight)
-                    Text("Lorebook V2/V3 Entries", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("${blueprint.plannedEntries.size}", style = InstrumentTypeScale.MonoMetricLarge, color = c.copperPrimary)
+                    Text("Lorebook V2/V3 Entries", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
                 }
             }
             Surface(
-                color = ObsidianElevated,
+                color = c.bgSecondary,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
+                border = BorderStroke(1.dp, c.borderStroke),
                 modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text("$totalCardCount", style = MaterialTheme.typography.headlineMedium, color = LuminaCyan)
-                    Text("CHARX / CCV3 Cards", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("$totalCardCount", style = InstrumentTypeScale.MonoMetricLarge, color = c.eucalyptusReady)
+                    Text("CHARX / CCV3 Cards", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.CheckCircle, contentDescription = "Verified", tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "NENS v3.0 naming verified • Keyword-triggered Lorebook (no token cap) • Bidirectional CHARX ↔ Lorebook links ready.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
-        }
+        Text(
+            text = "Compiling will populate your Universe Codex with all forged SillyTavern V2/V3 entries, wire recursive cross-references, and generate linked CHARX / CCV3 Character Cards.",
+            style = InstrumentTypeScale.BodyCopy,
+            color = c.textSecondary
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
         Button(
             onClick = onCompileIntoUniverse,
-            colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().testTag("compile_blueprint_into_universe_button")
+            colors = ButtonDefaults.buttonColors(
+                containerColor = c.eucalyptusReady,
+                contentColor = Color(0xFF0F1915)
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("compile_into_universe_button")
         ) {
             Icon(Icons.Default.RocketLaunch, contentDescription = "Compile")
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Compile ${blueprint.plannedEntries.size} Lore Entries & $totalCardCount CHARX Cards into Studio")
+            Text(
+                text = "Compile into Active Universe & Open Codex",
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }

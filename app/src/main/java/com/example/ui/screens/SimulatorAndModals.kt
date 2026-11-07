@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,13 +80,18 @@ import com.example.model.ConnectionProfile
 import com.example.model.DeltaUpdateType
 import com.example.ui.components.ArcaneSectionCard
 import com.example.ui.components.EntityTypeBadge
+import com.example.ui.components.InstrumentSectionHeader
+import com.example.ui.components.InstrumentSurfaceCard
+import com.example.ui.components.PorcelainManuscriptCard
 import com.example.ui.components.TokenMeterChip
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.ArcaneViolet
 import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.InstrumentTypeScale
 import com.example.ui.theme.IrisLight
 import com.example.ui.theme.IrisPrimary
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LoreMasterThemeTokens
 import com.example.ui.theme.LuminaCyan
 import com.example.ui.theme.LuminaGold
 import com.example.ui.theme.ObsidianAbyss
@@ -115,71 +121,124 @@ fun CanonExpanderScreen(
 ) {
     val activeProject = uiState.activeProject ?: return
     val profile = uiState.canonProfile
+    val palette = LoreMasterThemeTokens.colors
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        ArcaneSectionCard(
-            title = "Canon Profile & Gap Expander",
-            subtitle = "Analyze '${activeProject.name}' (${activeProject.lorebook.entries.size} entries) to detect world-building gaps and forge canon-grounded additions",
-            accentColor = LuminaCyan
+        // Prototype Station Header: CREATE / EXPAND ("Find what's missing.")
+        PrototypeSectionCut(
+            kicker = "CREATE / EXPAND",
+            title = "Find what's missing.",
+            subtitle = "Scan the world for unbuilt connections and generate new canon without overwriting what already works."
+        )
+
+        // Prototype INTEGRITY FIRST card ("Respect what's already true.")
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "Unlike random generation, the Canon Expander inspects your existing entries' tone, naming conventions, rules, and formatting (`[ key(value); ]` & NENS v3.0) so new additions fit seamlessly without breaking continuity.",
+                text = "INTEGRITY FIRST",
+                style = InstrumentTypeScale.MonoEyebrow,
+                color = palette.copperPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Respect what's already true.",
+                style = InstrumentTypeScale.DisplayMedium,
+                color = palette.textPrimary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "The expander reads existing voice, names, and rules before proposing anything new (`[ key(value); ]` & NENS v3.0).",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
+                color = palette.textSecondary
             )
             Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = viewModel::analyzeCanonProfile,
-                colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("analyze_canon_profile_button")
             ) {
-                Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Explore, contentDescription = null, tint = Color(0xFF1A110C), modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    if (profile == null) "Extract Canon Profile & Find World Gaps"
-                    else "Re-Scan Canon Profile & Refresh Suggestions"
+                    text = if (profile == null) "Extract Canon Profile & Find World Gaps"
+                    else "Re-Scan Canon Profile & Refresh Suggestions",
+                    color = Color(0xFF1A110C),
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
 
         if (profile != null) {
-            // Extracted Canon DNA Fingerprints
-            ArcaneSectionCard(
-                title = "Extracted Canon Fingerprint",
-                subtitle = "Detected voice, formatting conventions, and structural pillars",
-                accentColor = ArcaneViolet
+            // Prototype CANON FINGERPRINT Bar + Details
+            InstrumentSurfaceCard(
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "CANON FINGERPRINT",
+                            style = InstrumentTypeScale.MonoEyebrow,
+                            color = palette.textMuted
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${profile.toneSummary} · ${profile.namingStyle}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        color = palette.eucalyptusSoft,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, palette.eucalyptusNote.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "SCOPED",
+                            style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                            color = palette.eucalyptusNote,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     CanonFingerprintRow(label = "Tone Signature", value = profile.toneSummary)
                     CanonFingerprintRow(label = "Naming Style", value = profile.namingStyle)
                     CanonFingerprintRow(label = "Formatting Pattern", value = profile.formattingPattern)
 
                     if (profile.establishedRules.isNotEmpty()) {
-                        Text("Established World Laws:", style = MaterialTheme.typography.labelMedium, color = LuminaGold)
+                        Text("Established World Laws:", style = MaterialTheme.typography.labelMedium, color = palette.copperPrimary)
                         profile.establishedRules.forEach { rule ->
-                            Text("• $rule", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text("• $rule", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
                         }
                     }
 
                     if (profile.detectedGaps.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text("Detected Structural Gaps:", style = MaterialTheme.typography.labelMedium, color = AmberWarning)
+                        Text("Detected Structural Gaps:", style = MaterialTheme.typography.labelMedium, color = palette.warningText)
                         profile.detectedGaps.forEach { gap ->
                             Row(
                                 verticalAlignment = Alignment.Top,
                                 modifier = Modifier.padding(vertical = 2.dp)
                             ) {
-                                Text("△ ", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
-                                Text(gap, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                Text("△ ", style = MaterialTheme.typography.bodySmall, color = palette.warningText)
+                                Text(gap, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                             }
                         }
                     }
@@ -515,33 +574,76 @@ fun ActivationSimulatorScreen(
     val multiResult = uiState.multiTurnSimulationResult
     val singleResult = uiState.simulationResult
     val history = uiState.multiTurnSimulatorHistory
+    val palette = LoreMasterThemeTokens.colors
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
-        // Mode Switcher
+        // Prototype Station Header: OBSERVE / TEST LAB ("Put the world on trial.")
+        PrototypeSectionCut(
+            kicker = "OBSERVE / TEST LAB",
+            title = "Put the world on trial.",
+            subtitle = "Run a safe conversation and see which lore entries wake up and why."
+        )
+
+        // Prototype .lab-bar: ISOLATED SANDBOX · CANON UNCHANGED + READY chip
         Surface(
-            color = ObsidianCard,
+            color = palette.surface1,
             shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, ObsidianBorder),
+            border = BorderStroke(1.dp, palette.borderStrong),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "ISOLATED SANDBOX · CANON UNCHANGED",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = palette.textSecondary
+                )
+                Surface(
+                    color = palette.accentSageSoft,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, palette.accentSage.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "READY",
+                        style = InstrumentTypeScale.MonoBadge,
+                        color = palette.accentSage,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // Prototype .seg Mode Switcher: Multi-turn | Quick scan (Porcelain active pill)
+        Surface(
+            color = palette.surface1,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, palette.borderStrong),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                val multiSelected = simulatorMode == "MULTI_TURN"
                 Surface(
-                    color = if (simulatorMode == "MULTI_TURN") IrisPrimary.copy(alpha = 0.25f) else ObsidianCard,
-                    shape = RoundedCornerShape(8.dp),
-                    border = if (simulatorMode == "MULTI_TURN") BorderStroke(1.dp, IrisLight) else null,
+                    color = if (multiSelected) palette.paperSurface else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .height(34.dp)
                         .clickable {
                             simulatorMode = "MULTI_TURN"
                             viewModel.runMultiTurnSimulation()
@@ -550,34 +652,37 @@ fun ActivationSimulatorScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = "Multi-Turn Sandbox (${history.size} turns)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (simulatorMode == "MULTI_TURN") FontWeight.Bold else FontWeight.Medium,
-                            color = if (simulatorMode == "MULTI_TURN") LuminaCyan else TextMuted
+                            text = "Multi-turn",
+                            style = InstrumentTypeScale.CaptionLabel.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (multiSelected) palette.inkPrimary else palette.textSecondary
                         )
                     }
                 }
+                val quickSelected = simulatorMode == "QUICK_SCAN"
                 Surface(
-                    color = if (simulatorMode == "QUICK_SCAN") IrisPrimary.copy(alpha = 0.25f) else ObsidianCard,
-                    shape = RoundedCornerShape(8.dp),
-                    border = if (simulatorMode == "QUICK_SCAN") BorderStroke(1.dp, IrisLight) else null,
+                    color = if (quickSelected) palette.paperSurface else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .height(34.dp)
                         .clickable { simulatorMode = "QUICK_SCAN" }
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = "Quick 1-Turn Test",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (simulatorMode == "QUICK_SCAN") FontWeight.Bold else FontWeight.Medium,
-                            color = if (simulatorMode == "QUICK_SCAN") IrisLight else TextMuted
+                            text = "Quick scan",
+                            style = InstrumentTypeScale.CaptionLabel.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (quickSelected) palette.inkPrimary else palette.textSecondary
                         )
                     }
                 }
@@ -966,77 +1071,170 @@ fun LiveArchitectCoPilotDialog(
     val activeCard = uiState.activeCard
     val activeEntry = uiState.activeEntry
     val telemetry = uiState.reasoningTelemetry
+    val palette = LoreMasterThemeTokens.colors
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            color = ObsidianSurface,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = palette.bgCanvas,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, palette.borderStrong),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .height(680.dp)
+                .height(700.dp)
                 .padding(vertical = 10.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                // Prototype Architect Sheet Header: GLOBAL ASSISTANT / ARCHITECT ("Make a request.")
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(IrisPrimary.copy(alpha = 0.2f))
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = IrisLight, modifier = Modifier.size(17.dp))
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Live World Architect",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "${activeProject?.name ?: "World"} • Card: ${activeCard?.name ?: "None"} • Entry: ${activeEntry?.comment?.take(20) ?: "None"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LuminaCyan
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "GLOBAL ASSISTANT / ARCHITECT",
+                            style = InstrumentTypeScale.MonoBadge,
+                            color = palette.accentCopper
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Make a request.",
+                            style = InstrumentTypeScale.SectionHeader,
+                            color = palette.textPrimary
+                        )
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close Architect Co-Pilot", tint = TextSecondary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (uiState.canUndo) {
+                            Surface(
+                                color = palette.surface1,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.borderStrong),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clickable(onClick = viewModel::undoLastMutation)
+                                    .testTag("undo_architect_change_button")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                ) {
+                                    Text(
+                                        text = "Undo",
+                                        style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.accentCopper
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            color = palette.surface1,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.borderStrong),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable(onClick = onDismiss)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close Architect Co-Pilot",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Quick-Action Prompt Chips for both Character Cards & Lorebooks
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .height(1.dp)
+                        .background(palette.borderStrong)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Prototype Warm Porcelain .ai-stage-header ("The author stays in control.")
+                Surface(
+                    color = palette.paperSurface,
+                    shape = RoundedCornerShape(
+                        topStart = 12.dp,
+                        topEnd = 10.dp,
+                        bottomEnd = 24.dp,
+                        bottomStart = 10.dp
+                    ),
+                    border = BorderStroke(1.dp, palette.paperBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    listOf(
-                        "Create 3 alternate greetings for ${activeCard?.name ?: "active card"}",
-                        "Rewrite card description & scenario",
-                        "Enrich selected lore entry & fix keys",
-                        "Format all entry titles with [TAG] taxonomy",
-                        "Promote NPC to Character Card",
-                        "Audit for plot holes & link universe"
-                    ).forEach { quickAction ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { viewModel.sendArchitectPrompt(quickAction) },
-                            label = { Text(quickAction, style = MaterialTheme.typography.labelSmall) }
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "SCOPE / ${(activeProject?.name ?: "WORLD").uppercase()} · SELECTED ENTRY",
+                            style = InstrumentTypeScale.MonoBadge,
+                            color = palette.inkSecondary
                         )
+                        Text(
+                            text = "The author stays in control.",
+                            style = InstrumentTypeScale.SectionHeader.copy(
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = palette.inkPrimary
+                        )
+                        Text(
+                            text = "Ask for edits across entries, triggers, or cards. Nothing is written until you approve the diff.",
+                            style = InstrumentTypeScale.BodyProse,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Prototype 2x2 .quick-prompts Grid
+                val quickPrompts = listOf(
+                    "Tighten trigger keys for the active entry",
+                    "Add 3 alternate greetings for ${activeCard?.name ?: "active card"}",
+                    "Find missing faction rivalries",
+                    "Convert this note into a character card"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (rowIdx in 0 until 2) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            for (colIdx in 0 until 2) {
+                                val promptText = quickPrompts[rowIdx * 2 + colIdx]
+                                Surface(
+                                    color = palette.surface1,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { viewModel.sendArchitectPrompt(promptText) }
+                                ) {
+                                    Text(
+                                        text = promptText,
+                                        style = InstrumentTypeScale.CaptionLabel.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.padding(11.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1047,11 +1245,11 @@ fun LiveArchitectCoPilotDialog(
                     var isLiveReasoningTall by remember { mutableStateOf(false) }
                     val liveReasoningScroll = rememberScrollState()
                     Surface(
-                        color = ObsidianAbyss,
+                        color = palette.bgWell,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (uiState.isBusy) LuminaCyan.copy(alpha = 0.65f) else ObsidianBorder
+                            if (uiState.isBusy) palette.copperPrimary.copy(alpha = 0.65f) else palette.borderHairline
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1073,7 +1271,7 @@ fun LiveArchitectCoPilotDialog(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (uiState.isBusy) LuminaCyan else EmeraldSuccess)
+                                            .background(if (uiState.isBusy) palette.copperPrimary else palette.eucalyptusNote)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
@@ -1083,7 +1281,7 @@ fun LiveArchitectCoPilotDialog(
                                             "LAST AGENT REASONING TRACE (${telemetry.modelName})"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = if (uiState.isBusy) LuminaCyan else IrisLight,
+                                        color = if (uiState.isBusy) palette.copperPrimary else palette.eucalyptusNote,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -1095,14 +1293,14 @@ fun LiveArchitectCoPilotDialog(
                                         Text(
                                             text = if (isLiveReasoningTall) "Compact" else "⤢ Tall",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = LuminaCyan,
+                                            color = palette.copperPrimary,
                                             modifier = Modifier.clickable { isLiveReasoningTall = !isLiveReasoningTall }
                                         )
                                     }
                                     Text(
                                         text = if (showLiveReasoningExpanded) "Hide" else "Show",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = TextMuted,
+                                        color = palette.textMuted,
                                         modifier = Modifier.clickable { showLiveReasoningExpanded = !showLiveReasoningExpanded }
                                     )
                                 }
@@ -1114,14 +1312,14 @@ fun LiveArchitectCoPilotDialog(
                                         .fillMaxWidth()
                                         .heightIn(min = 54.dp, max = if (isLiveReasoningTall) 280.dp else 145.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(ObsidianElevated.copy(alpha = 0.6f))
+                                        .background(palette.bgElevated.copy(alpha = 0.6f))
                                         .verticalScroll(liveReasoningScroll)
                                         .padding(8.dp)
                                 ) {
                                     Text(
                                         text = telemetry.thinkingStreamText,
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = TextSecondary
+                                        color = palette.textSecondary
                                     )
                                 }
                             }
@@ -1142,11 +1340,11 @@ fun LiveArchitectCoPilotDialog(
                         var isMsgReasoningTall by remember(msg.id) { mutableStateOf(false) }
                         val msgReasoningScroll = rememberScrollState()
                         Surface(
-                            color = if (msg.isUser) IrisPrimary.copy(alpha = 0.16f) else ObsidianCard,
-                            shape = RoundedCornerShape(12.dp),
+                            color = if (msg.isUser) palette.copperSoft else palette.bgSurface,
+                            shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (msg.isUser) IrisPrimary.copy(alpha = 0.5f) else ObsidianBorder
+                                if (msg.isUser) palette.copperPrimary.copy(alpha = 0.45f) else palette.borderHairline
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1158,9 +1356,8 @@ fun LiveArchitectCoPilotDialog(
                                 ) {
                                     Text(
                                         text = if (msg.isUser) "YOU" else "WORLD ARCHITECT",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (msg.isUser) IrisLight else LuminaCyan,
-                                        fontWeight = FontWeight.Bold
+                                        style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                        color = if (msg.isUser) palette.copperPrimary else palette.eucalyptusNote
                                     )
                                     if (!msg.isUser && msg.reasoningText.isNotBlank()) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1168,14 +1365,14 @@ fun LiveArchitectCoPilotDialog(
                                                 Text(
                                                     text = if (isMsgReasoningTall) "Compact" else "⤢ Tall",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = LuminaCyan,
+                                                    color = palette.copperPrimary,
                                                     modifier = Modifier.clickable { isMsgReasoningTall = !isMsgReasoningTall }
                                                 )
                                             }
                                             Text(
                                                 text = if (isMsgReasoningOpen) "▾ Hide Reasoning" else "▸ Show Reasoning",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = IrisLight,
+                                                color = palette.textSecondary,
                                                 modifier = Modifier.clickable { isMsgReasoningOpen = !isMsgReasoningOpen }
                                             )
                                         }
@@ -1186,9 +1383,9 @@ fun LiveArchitectCoPilotDialog(
                                 if (!msg.isUser && msg.reasoningText.isNotBlank() && isMsgReasoningOpen) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Surface(
-                                        color = ObsidianAbyss,
+                                        color = palette.bgWell,
                                         shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(1.dp, IrisPrimary.copy(alpha = 0.35f)),
+                                        border = BorderStroke(1.dp, palette.borderHairline),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp)) {
@@ -1198,15 +1395,14 @@ fun LiveArchitectCoPilotDialog(
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Text(
-                                                    text = "🧠 ARCHITECT REASONING (SCROLLABLE)",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                                    color = IrisLight,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    text = "ARCHITECT REASONING (SCROLLABLE)",
+                                                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = palette.copperPrimary
                                                 )
                                                 Text(
                                                     text = "${msg.reasoningText.length} chars",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = TextMuted
+                                                    color = palette.textMuted
                                                 )
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
@@ -1219,7 +1415,7 @@ fun LiveArchitectCoPilotDialog(
                                                 Text(
                                                     text = msg.reasoningText,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                                    color = TextSecondary
+                                                    color = palette.textSecondary
                                                 )
                                             }
                                         }
@@ -1230,7 +1426,7 @@ fun LiveArchitectCoPilotDialog(
                                 Text(
                                     text = msg.text,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary
+                                    color = palette.textPrimary
                                 )
 
                                 if (msg.proposals.isNotEmpty()) {
@@ -1238,7 +1434,8 @@ fun LiveArchitectCoPilotDialog(
                                     msg.proposals.forEach { proposal ->
                                         ArchitectProposalCard(
                                             proposal = proposal,
-                                            onApply = { viewModel.applyArchitectProposal(msg.id, proposal) }
+                                            onApply = { viewModel.applyArchitectProposal(msg.id, proposal) },
+                                            onReject = { viewModel.rejectArchitectProposal(msg.id, proposal.id) }
                                         )
                                     }
                                 }
@@ -1256,7 +1453,7 @@ fun LiveArchitectCoPilotDialog(
                     OutlinedTextField(
                         value = inputPrompt,
                         onValueChange = { inputPrompt = it },
-                        placeholder = { Text("Ask Architect to add alternate greetings, edit cards/entries, or format...") },
+                        placeholder = { Text("Describe the change you want to propose...") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("architect_prompt_input")
                     )
@@ -1268,11 +1465,11 @@ fun LiveArchitectCoPilotDialog(
                                 inputPrompt = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.height(50.dp).testTag("send_architect_prompt_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color(0xFF1A110C))
                     }
                 }
             }
@@ -1283,65 +1480,139 @@ fun LiveArchitectCoPilotDialog(
 @Composable
 private fun ArchitectProposalCard(
     proposal: ArchitectProposal,
-    onApply: () -> Unit
+    onApply: () -> Unit,
+    onReject: () -> Unit
 ) {
+    val palette = LoreMasterThemeTokens.colors
     Surface(
-        color = ObsidianElevated,
-        shape = RoundedCornerShape(10.dp),
+        color = palette.bgWell,
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
             1.dp,
-            if (proposal.isApplied) EmeraldSuccess else LuminaCyan.copy(alpha = 0.45f)
+            when {
+                proposal.isApplied -> palette.eucalyptusNote.copy(alpha = 0.55f)
+                proposal.isRejected -> palette.borderHairline
+                else -> palette.copperPrimary.copy(alpha = 0.45f)
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = proposal.actionType.label.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LuminaCyan,
-                    fontWeight = FontWeight.Bold
+                    text = "PROPOSAL · ${proposal.actionType.label.uppercase()}",
+                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                    color = palette.copperPrimary
                 )
-                if (proposal.isApplied) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Check, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("APPLIED TO WORLD", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess, fontWeight = FontWeight.Bold)
+                when {
+                    proposal.isApplied -> {
+                        Surface(
+                            color = palette.eucalyptusSoft,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, palette.eucalyptusNote.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = palette.eucalyptusNote, modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "APPLIED TO WORLD",
+                                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.eucalyptusNote
+                                )
+                            }
+                        }
+                    }
+                    proposal.isRejected -> {
+                        Surface(
+                            color = palette.bgElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, palette.borderHairline)
+                        ) {
+                            Text(
+                                text = "REJECTED",
+                                style = InstrumentTypeScale.MonoCode,
+                                color = palette.textMuted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            color = palette.warningSoft,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, palette.warningText.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "PROPOSED · NOT SAVED",
+                                style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                color = palette.warningText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(proposal.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-            Text(proposal.summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = proposal.title,
+                style = InstrumentTypeScale.DisplayMedium.copy(fontSize = MaterialTheme.typography.titleSmall.fontSize),
+                color = palette.textPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = proposal.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary
+            )
+
+            // Prototype .diff Before / After Review Box
+            if (proposal.beforePreview.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    color = palette.dangerSoft,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.dangerText.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "- ${proposal.beforePreview}",
+                        style = InstrumentTypeScale.MonoCode,
+                        color = palette.dangerText,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
 
             if (proposal.newAlternateGreetings.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     proposal.newAlternateGreetings.forEachIndexed { idx, greeting ->
                         Surface(
-                            color = ObsidianCanvas,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, LuminaGold.copy(alpha = 0.35f)),
+                            color = palette.eucalyptusSoft,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.eucalyptusNote.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(8.dp)) {
                                 Text(
-                                    text = "Alternate Greeting #${idx + 1}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LuminaGold,
-                                    fontWeight = FontWeight.Bold
+                                    text = "+ Alternate Greeting #${idx + 1}",
+                                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.eucalyptusNote
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = greeting.take(260) + if (greeting.length > 260) "…" else "",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = TextPrimary
+                                    color = palette.textPrimary
                                 )
                             }
                         }
@@ -1349,56 +1620,70 @@ private fun ArchitectProposalCard(
                 }
             } else if (proposal.afterPreview.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = proposal.afterPreview,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EmeraldSuccess,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(ObsidianCanvas)
-                        .padding(8.dp)
-                )
+                Surface(
+                    color = palette.eucalyptusSoft,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.eucalyptusNote.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "+ ${proposal.afterPreview}",
+                        style = InstrumentTypeScale.MonoCode,
+                        color = palette.eucalyptusNote,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
             }
 
-            if (!proposal.isApplied) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = onApply,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (proposal.actionType == ArchitectActionType.ADD_ALTERNATE_GREETINGS ||
-                            proposal.actionType == ArchitectActionType.REPLACE_ALTERNATE_GREETINGS
-                        ) LuminaGold else IrisPrimary
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("apply_architect_proposal_${proposal.id}")
+            if (!proposal.isApplied && !proposal.isRejected) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        Icons.Default.AutoFixHigh,
-                        contentDescription = null,
-                        tint = if (proposal.actionType == ArchitectActionType.ADD_ALTERNATE_GREETINGS ||
-                            proposal.actionType == ArchitectActionType.REPLACE_ALTERNATE_GREETINGS
-                        ) ObsidianAbyss else TextPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = when (proposal.actionType) {
-                            ArchitectActionType.ADD_ALTERNATE_GREETINGS ->
-                                "Apply ${proposal.newAlternateGreetings.size.coerceAtLeast(1)} Alternate Greeting(s) to Card"
-                            ArchitectActionType.REPLACE_ALTERNATE_GREETINGS ->
-                                "Replace Card Alternate Greetings"
-                            ArchitectActionType.UPDATE_CHARACTER_CARD ->
-                                "Apply Edits to Character Card"
-                            else -> "Apply Change to World"
-                        },
-                        color = if (proposal.actionType == ArchitectActionType.ADD_ALTERNATE_GREETINGS ||
-                            proposal.actionType == ArchitectActionType.REPLACE_ALTERNATE_GREETINGS
-                        ) ObsidianAbyss else TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = onApply,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1.6f)
+                            .testTag("apply_architect_proposal_${proposal.id}")
+                    ) {
+                        Icon(
+                            Icons.Default.AutoFixHigh,
+                            contentDescription = null,
+                            tint = Color(0xFF1A110C),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when (proposal.actionType) {
+                                ArchitectActionType.ADD_ALTERNATE_GREETINGS ->
+                                    "Apply ${proposal.newAlternateGreetings.size.coerceAtLeast(1)} Greeting(s)"
+                                ArchitectActionType.REPLACE_ALTERNATE_GREETINGS ->
+                                    "Replace Greetings"
+                                ArchitectActionType.UPDATE_CHARACTER_CARD ->
+                                    "Apply Card Edits"
+                                else -> "Apply Proposal"
+                            },
+                            color = Color(0xFF1A110C),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onReject,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderStrong),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reject_architect_proposal_${proposal.id}")
+                    ) {
+                        Text(
+                            text = "Reject",
+                            color = palette.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }

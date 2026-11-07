@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -37,9 +35,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -54,36 +52,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.CardSlimDownResult
 import com.example.model.CharacterCardV2
+import com.example.model.CharxAssetDescriptor
 import com.example.model.CharxExpressionAsset
 import com.example.model.LumiverseCustomAction
 import com.example.model.UniverseProject
-import com.example.ui.components.ArcaneSectionCard
 import com.example.ui.components.KeywordTagEditor
+import com.example.ui.components.PorcelainManuscriptCard
+import com.example.ui.components.ProgressiveDisclosureAccordion
 import com.example.ui.components.TokenMeterChip
-import com.example.ui.theme.ArcaneViolet
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.IrisLight
-import com.example.ui.theme.IrisPrimary
-import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LuminaCyan
-import com.example.ui.theme.LuminaGold
-import com.example.ui.theme.ObsidianAbyss
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianCard
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.RoseError
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.InstrumentTypeScale
+import com.example.ui.theme.LoreMasterThemeTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CharacterCardStudioSection(
     project: UniverseProject,
@@ -102,6 +89,7 @@ fun CharacterCardStudioSection(
     onApplySlimDown: () -> Unit = {},
     onDismissSlimDown: () -> Unit = {}
 ) {
+    val c = LoreMasterThemeTokens.colors
     val cards = project.characterCards
 
     if (isEditingFullScreen && activeCard != null) {
@@ -124,9 +112,11 @@ fun CharacterCardStudioSection(
         return
     }
 
-    // CLEAN DIRECTORY VIEW FOR CHARX & CCV3 CHARACTER CARDS
+    // SPECIMEN-STYLE DIRECTORY FOR CHARX & CCV3 CHARACTER CARDS (.specimen + .entry-shelf)
+    val specimenCard = activeCard ?: cards.firstOrNull()
+
     Column(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -136,33 +126,33 @@ fun CharacterCardStudioSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Lumiverse .CHARX & CCV3 Cards (${cards.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
+                    text = "CHARX / CCV3 PERSONA ARCHIVE",
+                    style = InstrumentTypeScale.KickerLabel,
+                    color = c.copperPrimary
                 )
                 Text(
-                    text = "Tap any persona card to edit CCV3 fields, expressions, and Lumiverse modules",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
+                    text = "Lumiverse .CHARX & CCV3 Cards (${cards.size})",
+                    style = InstrumentTypeScale.SubsectionTitle,
+                    color = c.textPrimary
                 )
             }
             Button(
                 onClick = onAddCard,
-                colors = ButtonDefaults.buttonColors(containerColor = LuminaCyan),
+                colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("add_character_card_button")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Character Card", tint = ObsidianAbyss, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Add, contentDescription = "Add Character Card", tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("New Card", color = ObsidianAbyss, fontWeight = FontWeight.Bold)
+                Text("New Card", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
             }
         }
 
         if (cards.isEmpty()) {
             Surface(
-                color = ObsidianCard,
+                color = c.bgElevated,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
+                border = BorderStroke(1.dp, c.borderStroke),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -172,121 +162,230 @@ fun CharacterCardStudioSection(
                     Icon(
                         imageVector = Icons.Default.PersonAdd,
                         contentDescription = null,
-                        tint = LuminaCyan,
+                        tint = c.copperPrimary,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "No CHARX or Character Cards Yet",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Create a Lumiverse .charx / CCV3 card from scratch, import an existing .charx / PNG / JSON card, or promote any Character entry from your Lorebook.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        style = InstrumentTypeScale.BodyCopy,
+                        color = c.textSecondary
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = onAddCard,
-                        colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Create First CHARX Card")
+                        Text("Create First CHARX Card", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
                     }
                 }
             }
         } else {
-            cards.forEach { card ->
-                val initials = card.name.split(" ")
-                    .mapNotNull { it.firstOrNull()?.uppercase() }
-                    .take(2)
-                    .joinToString("")
-                    .ifBlank { "CX" }
-
-                Surface(
-                    color = ObsidianCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, ObsidianBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenCardFullScreen(card.id) }
-                        .testTag("character_card_item_${card.id}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(LuminaCyan, IrisPrimary))
-                                )
+            // Warm Porcelain Specimen Card Preview (matches .specimen in prototype)
+            if (specimenCard != null) {
+                PorcelainManuscriptCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = initials,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold
+                                text = "SELECTED PERSONA · CHARX v${specimenCard.specVersion} · ${specimenCard.estimateTokens()} TOK",
+                                style = InstrumentTypeScale.KickerLabel,
+                                color = c.paperSub
+                            )
+                            Text(
+                                text = if (specimenCard.linkedLoreEntryUid != null) "LORE #${specimenCard.linkedLoreEntryUid}" else "UNLINKED",
+                                style = InstrumentTypeScale.MonoCode,
+                                color = c.copperDeep
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = card.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    color = ArcaneViolet.copy(alpha = 0.18f),
-                                    shape = RoundedCornerShape(5.dp)
-                                ) {
-                                    Text(
-                                        text = "CHARX v${card.specVersion}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = IrisLight,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
+
+                        Text(
+                            text = specimenCard.name.ifBlank { "Untitled Persona" },
+                            style = InstrumentTypeScale.SectionHeader,
+                            color = c.paperInk
+                        )
+
+                        Text(
+                            text = "${specimenCard.roleTitle.ifBlank { "Key Figure" }} ${if (specimenCard.factionAffiliation.isNotBlank()) "· ${specimenCard.factionAffiliation}" else ""}",
+                            style = InstrumentTypeScale.KickerLabel,
+                            color = c.copperDeep
+                        )
+
+                        Text(
+                            text = specimenCard.description.ifBlank { specimenCard.firstMes }.ifBlank { "Tap Open Card Editor to author persona description, voice cadence, opening scene, and Lumiverse modules." },
+                            style = InstrumentTypeScale.EditorialLead,
+                            color = c.paperInk,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        if (specimenCard.tags.isNotEmpty() || specimenCard.expressions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                specimenCard.tags.take(5).forEach { tag ->
+                                    Surface(
+                                        color = Color(0x1417141E),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, c.paperRule)
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            style = InstrumentTypeScale.MonoCode,
+                                            color = c.paperInk,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
-                                    color = if (card.linkedLoreEntryUid != null) EmeraldSuccess.copy(alpha = 0.14f) else LuminaGold.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(5.dp)
+                                    color = c.copperPrimary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, c.copperDeep.copy(alpha = 0.4f))
                                 ) {
                                     Text(
-                                        text = if (card.linkedLoreEntryUid != null) "Lore #${card.linkedLoreEntryUid}" else "Unlinked",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (card.linkedLoreEntryUid != null) EmeraldSuccess else LuminaGold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        text = "${specimenCard.expressions.size} expr · ${specimenCard.lumiverseModules.customActions.size} actions",
+                                        style = InstrumentTypeScale.MonoCode,
+                                        color = c.copperDeep,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                        }
+
+                        HorizontalDivider(color = c.paperRule)
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onOpenCardFullScreen(specimenCard.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Open Card Editor",
+                                    style = InstrumentTypeScale.MonoCode,
+                                    color = Color(0xFF17120E),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onSyncWithLorebook(specimenCard) },
+                                border = BorderStroke(1.dp, c.paperRule),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = if (specimenCard.linkedLoreEntryUid != null) "Sync #${specimenCard.linkedLoreEntryUid}" else "Bind Lore",
+                                    style = InstrumentTypeScale.MonoCode,
+                                    color = c.paperInk
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Numbered Index Shelf (.entry-shelf) for Cards
+            Surface(
+                color = c.bgElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, c.borderStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    cards.forEachIndexed { idx, card ->
+                        val isCurrent = specimenCard?.id == card.id
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isCurrent) c.copperPrimary.copy(alpha = 0.10f) else Color.Transparent)
+                                .clickable {
+                                    onSelectCard(card.id)
+                                    onOpenCardFullScreen(card.id)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                                .testTag("character_card_item_${card.id}")
+                        ) {
                             Text(
-                                text = "${card.roleTitle.ifBlank { "Persona" }} • ${card.expressions.size} expr • ${card.lumiverseModules.customActions.size} actions",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = (idx + 1).toString().padStart(2, '0'),
+                                style = InstrumentTypeScale.MonoCode,
+                                color = if (isCurrent) c.copperPrimary else c.textMuted,
+                                modifier = Modifier.width(28.dp)
+                            )
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = card.name.ifBlank { "Unnamed Persona" },
+                                        style = InstrumentTypeScale.SubsectionTitle,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Surface(
+                                        color = c.copperPrimary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "CHARX v${card.specVersion}",
+                                            style = InstrumentTypeScale.KickerLabel,
+                                            color = c.copperPrimary,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = if (card.linkedLoreEntryUid != null) c.eucalyptusReady.copy(alpha = 0.14f) else c.amberWarn.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (card.linkedLoreEntryUid != null) "Lore #${card.linkedLoreEntryUid}" else "Unlinked",
+                                            style = InstrumentTypeScale.KickerLabel,
+                                            color = if (card.linkedLoreEntryUid != null) c.eucalyptusReady else c.amberWarn,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${card.roleTitle.ifBlank { "Persona" }} · ${card.expressions.size} expr · ${card.lumiverseModules.customActions.size} actions",
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = c.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            TokenMeterChip(tokens = card.estimateTokens())
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Edit Character Card",
+                                tint = c.textMuted
                             )
                         }
-                        TokenMeterChip(tokens = card.estimateTokens())
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Edit Character Card",
-                            tint = TextMuted
-                        )
+                        if (idx < cards.lastIndex) {
+                            HorizontalDivider(color = c.borderStroke)
+                        }
                     }
                 }
             }
@@ -308,89 +407,93 @@ private fun FullScreenCharacterCardEditor(
     onApplySlimDown: () -> Unit,
     onDismissSlimDown: () -> Unit
 ) {
-    // 0 = Persona & Sync, 1 = Greetings, 2 = Prompts & Tags, 3 = CHARX & Lumiverse
+    val c = LoreMasterThemeTokens.colors
+    // 4-Tab Layout matching Prototype Editor: 0 = Writing/Persona, 1 = Triggers & Expressions, 2 = Logic & CHARX Modules, 3 = AI & Sync
     var editorSubTab by remember { mutableIntStateOf(0) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // Top Focused Editor Bar
+        // Top Focused Editor Bar + 4-Tab Switcher
         Surface(
-            color = ObsidianCard,
+            color = c.bgElevated,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, ObsidianBorder),
+            border = BorderStroke(1.dp, c.borderStroke),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(10.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.size(36.dp).testTag("back_to_cards_list_button")
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("back_to_cards_list_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Character Cards",
-                            tint = TextPrimary
+                            tint = c.textPrimary
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = card.name.ifBlank { "Untitled Persona" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "CHARX / CCV3 MANUSCRIPT · v${card.specVersion}",
+                            style = InstrumentTypeScale.KickerLabel,
+                            color = c.copperPrimary
                         )
                         Text(
-                            text = "CCV3 / CHARX • ${card.roleTitle.ifBlank { "Persona" }} • ${card.expressions.size} Expressions",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LuminaCyan
+                            text = card.name.ifBlank { "Untitled Persona" },
+                            style = InstrumentTypeScale.SubsectionTitle,
+                            color = c.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     TokenMeterChip(tokens = card.estimateTokens())
                     IconButton(onClick = onDeleteCard, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Card", tint = RoseError, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Delete, contentDescription = "Delete Card", tint = c.crimsonAlert, modifier = Modifier.size(18.dp))
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // 4 Sub-Tabs including CHARX & Lumiverse
+                // 4 Sub-Tabs: Writing, Triggers, Logic & CHARX, AI & Sync
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     listOf(
-                        0 to "Persona & Sync",
-                        1 to "Greetings (${card.alternateGreetings.size + 1})",
-                        2 to "Prompts & Tags",
-                        3 to "CHARX & Lumiverse"
+                        0 to "Writing",
+                        1 to "Triggers (${card.expressions.size})",
+                        2 to "CHARX & Logic",
+                        3 to "AI & Sync"
                     ).forEach { (idx, label) ->
                         val selected = editorSubTab == idx
                         Surface(
-                            color = if (selected) IrisPrimary.copy(alpha = 0.22f) else ObsidianElevated,
+                            color = if (selected) c.copperPrimary.copy(alpha = 0.16f) else c.bgSecondary,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (selected) IrisPrimary else ObsidianBorder),
+                            border = BorderStroke(1.dp, if (selected) c.copperPrimary else c.borderStroke),
                             modifier = Modifier
+                                .weight(1f)
                                 .clickable { editorSubTab = idx }
                                 .testTag("card_subtab_$idx")
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp)
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
                             ) {
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) TextPrimary else TextSecondary,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    style = InstrumentTypeScale.MonoCode,
+                                    color = if (selected) c.textPrimary else c.textSecondary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -399,214 +502,229 @@ private fun FullScreenCharacterCardEditor(
             }
         }
 
-        when (editorSubTab) {
-            0 -> {
-                ArcaneSectionCard(
-                    title = "Identity, Nickname & Lorebook Sync",
-                    subtitle = "Bidirectional link between this CCV3 / CHARX Card and your Lorebook",
-                    accentColor = LuminaCyan
+        // Persistent Slim-Down Diff Preview Banner across all tabs when active
+        if (slimDownResult != null) {
+            Surface(
+                color = c.bgElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, c.eucalyptusReady),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        text = "CARD SLIM-DOWN PREVIEW · ${slimDownResult.originalCardTokens}t → ${slimDownResult.slimmedCardTokens}t",
+                        style = InstrumentTypeScale.KickerLabel,
+                        color = c.eucalyptusReady
+                    )
+                    Text(
+                        text = "Extracted ${slimDownResult.extractedEntries.size} secondary Lorebook entries (${slimDownResult.extractedEntries.joinToString { it.comment }})",
+                        style = InstrumentTypeScale.CaptionMeta,
+                        color = c.textSecondary
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = card.name,
-                            onValueChange = { onUpdateCard(card.copy(name = it)) },
-                            label = { Text("Character Name ({{char}})") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("card_name_input")
-                        )
-                        OutlinedTextField(
-                            value = card.nickname,
-                            onValueChange = { onUpdateCard(card.copy(nickname = it)) },
-                            label = { Text("CCV3 Nickname") },
-                            placeholder = { Text("Optional alias") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = card.roleTitle,
-                            onValueChange = { onUpdateCard(card.copy(roleTitle = it)) },
-                            label = { Text("Role / Epithet") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = card.factionAffiliation,
-                            onValueChange = { onUpdateCard(card.copy(factionAffiliation = it)) },
-                            label = { Text("Faction Affiliation") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
                         Button(
-                            onClick = onSyncWithLorebook,
-                            colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f).testTag("sync_card_to_lorebook_button")
+                            onClick = onApplySlimDown,
+                            colors = ButtonDefaults.buttonColors(containerColor = c.eucalyptusReady),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("apply_card_slim_down_button")
                         ) {
-                            Icon(Icons.Default.Sync, contentDescription = "Sync with Lorebook", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                if (card.linkedLoreEntryUid != null) "Sync to Lore Entry #${card.linkedLoreEntryUid}"
-                                else "Create & Bind Lore Entry"
+                                "Commit Slim Card + ${slimDownResult.extractedEntries.size} Entries",
+                                color = Color(0xFF0F1915),
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        if (card.linkedLoreEntryUid != null) {
-                            OutlinedButton(
-                                onClick = { onJumpToLoreEntry(card.linkedLoreEntryUid) },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.Link, contentDescription = "Jump to Lore Entry", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Entry #${card.linkedLoreEntryUid}")
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Feature 4: Character Card "Slim-Down" Extractor Button
-                    OutlinedButton(
-                        onClick = onRunSlimDown,
-                        border = BorderStroke(1.dp, LuminaGold.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("card_slim_down_extractor_button")
-                    ) {
-                        Text(
-                            text = "✂️ Slim-Down Card & Extract Secondary Lore to Lorebook (~600t Target)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LuminaGold,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    if (slimDownResult != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = ObsidianElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
+                        OutlinedButton(
+                            onClick = onDismissSlimDown,
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Card Slim-Down Preview: ${slimDownResult.originalCardTokens}t → ${slimDownResult.slimmedCardTokens}t",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = EmeraldSuccess,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Extracted ${slimDownResult.extractedEntries.size} secondary Lorebook entries (${slimDownResult.extractedEntries.joinToString { it.comment }})",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Button(
-                                        onClick = onApplySlimDown,
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("apply_card_slim_down_button")
-                                    ) {
-                                        Text("Commit Slim Card + ${slimDownResult.extractedEntries.size} Entries", color = ObsidianAbyss, fontWeight = FontWeight.Bold)
-                                    }
-                                    OutlinedButton(
-                                        onClick = onDismissSlimDown,
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text("Cancel", color = TextMuted)
-                                    }
-                                }
-                            }
+                            Text("Cancel", color = c.textMuted)
                         }
                     }
                 }
+            }
+        }
 
-                ArcaneSectionCard(
-                    title = "Persona, Voice & Scenario",
-                    subtitle = "Core character description, personality matrix, secret agenda, and scene context",
-                    accentColor = IrisPrimary
-                ) {
-                    OutlinedTextField(
-                        value = card.description,
-                        onValueChange = { onUpdateCard(card.copy(description = it)) },
-                        label = { Text("Description & Appearance (description)") },
-                        minLines = 4,
-                        maxLines = 10,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = IrisPrimary,
-                            unfocusedBorderColor = ObsidianBorder,
-                            focusedContainerColor = ObsidianElevated,
-                            unfocusedContainerColor = ObsidianElevated
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = card.personality,
-                        onValueChange = { onUpdateCard(card.copy(personality = it)) },
-                        label = { Text("Personality Matrix (personality)") },
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = IrisPrimary,
-                            unfocusedBorderColor = ObsidianBorder,
-                            focusedContainerColor = ObsidianElevated,
-                            unfocusedContainerColor = ObsidianElevated
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = card.voiceCadence,
-                            onValueChange = { onUpdateCard(card.copy(voiceCadence = it)) },
-                            label = { Text("Voice Cadence") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+        when (editorSubTab) {
+            0 -> {
+                // TAB 0: WRITING & PERSONA MANUSCRIPT SHEET (.edit-sheet)
+                PorcelainManuscriptCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "PERSONA IDENTITY & APPEARANCE",
+                            style = InstrumentTypeScale.KickerLabel,
+                            color = c.paperSub
                         )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = card.name,
+                                onValueChange = { onUpdateCard(card.copy(name = it)) },
+                                label = { Text("Character Name ({{char}})") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("card_name_input")
+                            )
+                            OutlinedTextField(
+                                value = card.nickname,
+                                onValueChange = { onUpdateCard(card.copy(nickname = it)) },
+                                label = { Text("CCV3 Nickname") },
+                                placeholder = { Text("Optional alias") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = card.roleTitle,
+                                onValueChange = { onUpdateCard(card.copy(roleTitle = it)) },
+                                label = { Text("Role / Epithet") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = card.factionAffiliation,
+                                onValueChange = { onUpdateCard(card.copy(factionAffiliation = it)) },
+                                label = { Text("Faction Affiliation") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = card.description,
+                            onValueChange = { onUpdateCard(card.copy(description = it)) },
+                            label = { Text("Description & Appearance (description)") },
+                            minLines = 4,
+                            maxLines = 10,
+                            textStyle = InstrumentTypeScale.BodyCopy.copy(color = c.paperInk),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = c.paperInk,
+                                unfocusedTextColor = c.paperInk,
+                                focusedBorderColor = c.copperDeep,
+                                unfocusedBorderColor = c.paperRule,
+                                focusedContainerColor = Color(0x1217141E),
+                                unfocusedContainerColor = Color(0x0A17141E)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = card.personality,
+                            onValueChange = { onUpdateCard(card.copy(personality = it)) },
+                            label = { Text("Personality Matrix (personality)") },
+                            minLines = 3,
+                            maxLines = 6,
+                            textStyle = InstrumentTypeScale.BodyCopy.copy(color = c.paperInk),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = c.paperInk,
+                                unfocusedTextColor = c.paperInk,
+                                focusedBorderColor = c.copperDeep,
+                                unfocusedBorderColor = c.paperRule,
+                                focusedContainerColor = Color(0x1217141E),
+                                unfocusedContainerColor = Color(0x0A17141E)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = card.archetype,
+                                onValueChange = { onUpdateCard(card.copy(archetype = it)) },
+                                label = { Text("Archetype") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = card.voiceCadence,
+                                onValueChange = { onUpdateCard(card.copy(voiceCadence = it)) },
+                                label = { Text("Voice Cadence") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = c.paperInk,
+                                    unfocusedTextColor = c.paperInk,
+                                    focusedBorderColor = c.copperDeep,
+                                    unfocusedBorderColor = c.paperRule
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
                         OutlinedTextField(
                             value = card.hiddenAgenda,
                             onValueChange = { onUpdateCard(card.copy(hiddenAgenda = it)) },
                             label = { Text("Secret / Hidden Agenda") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = c.paperInk,
+                                unfocusedTextColor = c.paperInk,
+                                focusedBorderColor = c.copperDeep,
+                                unfocusedBorderColor = c.paperRule
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = card.scenario,
+                            onValueChange = { onUpdateCard(card.copy(scenario = it)) },
+                            label = { Text("Roleplay Scenario Context (scenario)") },
+                            minLines = 2,
+                            maxLines = 5,
+                            textStyle = InstrumentTypeScale.BodyCopy.copy(color = c.paperInk),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = c.paperInk,
+                                unfocusedTextColor = c.paperInk,
+                                focusedBorderColor = c.copperDeep,
+                                unfocusedBorderColor = c.paperRule
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = card.scenario,
-                        onValueChange = { onUpdateCard(card.copy(scenario = it)) },
-                        label = { Text("Roleplay Scenario Context (scenario)") },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
-            }
 
-            1 -> {
-                ArcaneSectionCard(
-                    title = "First Message, Alternate & Group Greetings",
-                    subtitle = "Opening roleplay scene + swipeable alternate & CCV3 group-only greetings",
-                    accentColor = LuminaGold
+                // Opening Message & Greetings Accordion
+                ProgressiveDisclosureAccordion(
+                    title = "Opening Scene & Alternate Greetings (${card.alternateGreetings.size + 1})",
+                    summary = "${card.alternateGreetings.size} alt · ${card.groupOnlyGreetings.size} group",
+                    initiallyExpanded = true,
+                    testTag = "card_greetings_accordion"
                 ) {
                     OutlinedTextField(
                         value = card.firstMes,
@@ -614,27 +732,24 @@ private fun FullScreenCharacterCardEditor(
                         label = { Text("Primary Opening Message (first_mes)") },
                         minLines = 5,
                         maxLines = 12,
-                        modifier = Modifier.fillMaxWidth().testTag("card_first_mes_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_first_mes_input")
                     )
-
-                    Spacer(modifier = Modifier.height(10.dp))
 
                     var newGreetingText by remember { mutableStateOf("") }
                     Text(
                         text = "Alternate Greetings (${card.alternateGreetings.size}):",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextSecondary
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
 
                     card.alternateGreetings.forEachIndexed { idx, greeting ->
                         Surface(
-                            color = ObsidianElevated,
+                            color = c.bgSecondary,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ObsidianBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
+                            border = BorderStroke(1.dp, c.borderStroke),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.Top,
@@ -642,15 +757,15 @@ private fun FullScreenCharacterCardEditor(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Alternate Greeting #${idx + 1}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LuminaGold
+                                        text = "ALTERNATE GREETING #${idx + 1}",
+                                        style = InstrumentTypeScale.KickerLabel,
+                                        color = c.copperPrimary
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = greeting,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextPrimary
+                                        style = InstrumentTypeScale.BodyCopy,
+                                        color = c.textPrimary
                                     )
                                 }
                                 IconButton(
@@ -660,7 +775,7 @@ private fun FullScreenCharacterCardEditor(
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete greeting", tint = RoseError, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete greeting", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -681,88 +796,149 @@ private fun FullScreenCharacterCardEditor(
                                     newGreetingText = ""
                                 }
                             },
-                            enabled = newGreetingText.isNotBlank()
+                            enabled = newGreetingText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary)
                         ) {
-                            Text("Add")
+                            Text("Add", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    HorizontalDivider(color = c.borderStroke)
+
+                    // Group-Only Greetings (CCV3 group_only_greetings)
+                    var newGroupGreeting by remember { mutableStateOf("") }
+                    Text(
+                        text = "CCV3 Group-Only Greetings (${card.groupOnlyGreetings.size}):",
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
+                    )
+                    card.groupOnlyGreetings.forEachIndexed { idx, grpGreeting ->
+                        Surface(
+                            color = c.bgSecondary,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, c.borderStroke),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "GROUP GREETING #${idx + 1}",
+                                        style = InstrumentTypeScale.KickerLabel,
+                                        color = c.eucalyptusReady
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = grpGreeting,
+                                        style = InstrumentTypeScale.BodyCopy,
+                                        color = c.textPrimary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val updated = card.groupOnlyGreetings.filterIndexed { i, _ -> i != idx }
+                                        onUpdateCard(card.copy(groupOnlyGreetings = updated))
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete group greeting", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = newGroupGreeting,
+                            onValueChange = { newGroupGreeting = it },
+                            placeholder = { Text("Add CCV3 group-only greeting...") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (newGroupGreeting.isNotBlank()) {
+                                    onUpdateCard(card.copy(groupOnlyGreetings = card.groupOnlyGreetings + newGroupGreeting.trim()))
+                                    newGroupGreeting = ""
+                                }
+                            },
+                            enabled = newGroupGreeting.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary)
+                        ) {
+                            Text("Add Group", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-            }
 
-            2 -> {
-                ArcaneSectionCard(
-                    title = "Example Dialogue, Prompts & Export Options",
-                    subtitle = "mes_example (<START>), system_prompt, post_history_instructions & character_book",
-                    accentColor = ArcaneViolet
+                // Creator Notes & CCV3 Metadata Accordion
+                ProgressiveDisclosureAccordion(
+                    title = "Creator Notes & CCV3 Spec Metadata",
+                    summary = "v${card.characterVersion} · ${card.creator}",
+                    initiallyExpanded = false,
+                    testTag = "card_metadata_accordion"
                 ) {
                     OutlinedTextField(
-                        value = card.mesExample,
-                        onValueChange = { onUpdateCard(card.copy(mesExample = it)) },
-                        label = { Text("Example Dialogue (mes_example)") },
-                        minLines = 4,
-                        maxLines = 8,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = card.systemPrompt,
-                        onValueChange = { onUpdateCard(card.copy(systemPrompt = it)) },
-                        label = { Text("Character System Prompt Override (system_prompt)") },
+                        value = card.creatorNotes,
+                        onValueChange = { onUpdateCard(card.copy(creatorNotes = it)) },
+                        label = { Text("Creator Notes (creator_notes)") },
                         minLines = 2,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = card.postHistoryInstructions,
-                        onValueChange = { onUpdateCard(card.copy(postHistoryInstructions = it)) },
-                        label = { Text("Post-History / Jailbreak Instructions") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    KeywordTagEditor(
-                        label = "Character Card Tags",
-                        keys = card.tags,
-                        onKeysChanged = { onUpdateCard(card.copy(tags = it)) },
-                        warnBroadKeys = false,
-                        placeholder = "Add tag..."
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = card.embedLorebookOnExport,
-                            onCheckedChange = { onUpdateCard(card.copy(embedLorebookOnExport = it)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = card.creator,
+                            onValueChange = { onUpdateCard(card.copy(creator = it)) },
+                            label = { Text("Creator Attribution") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = "Embed active World Lorebook inside .charx Archive ('lorebooks/worldbook.json' + 'character_book'), PNG & JSON exports",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                        OutlinedTextField(
+                            value = card.characterVersion,
+                            onValueChange = { onUpdateCard(card.copy(characterVersion = it)) },
+                            label = { Text("Character Version") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = card.specVersion,
+                            onValueChange = { onUpdateCard(card.copy(specVersion = it)) },
+                            label = { Text("Spec Version (3.0 / 2.0)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = card.avatarColorHex,
+                            onValueChange = { onUpdateCard(card.copy(avatarColorHex = it)) },
+                            label = { Text("Avatar Accent Hex") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
 
-            3 -> {
-                // TAB 3: LUMIVERSE .CHARX BUNDLE, EXPRESSIONS & MODULES
-                ArcaneSectionCard(
-                    title = "CHARX Expression Assets & Emotion Mapping",
-                    subtitle = "Bundled inside the .charx archive at 'assets/emotion/images/<emotion>.png' and CCV3 assets[]",
-                    accentColor = LuminaCyan
+            1 -> {
+                // TAB 1: TRIGGERS, EXPRESSIONS & CCV3 ASSET DESCRIPTORS
+                ProgressiveDisclosureAccordion(
+                    title = "CHARX Expression Assets & Emotion Triggers",
+                    summary = "${card.expressions.size} sprites",
+                    initiallyExpanded = true,
+                    testTag = "card_expressions_accordion"
                 ) {
                     var newEmotion by remember { mutableStateOf("") }
                     var newTrigger by remember { mutableStateOf("") }
 
                     card.expressions.forEachIndexed { idx, expr ->
                         Surface(
-                            color = ObsidianElevated,
+                            color = c.bgSecondary,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ObsidianBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
+                            border = BorderStroke(1.dp, c.borderStroke),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -771,21 +947,20 @@ private fun FullScreenCharacterCardEditor(
                                 Icon(
                                     imageVector = Icons.Default.EmojiEmotions,
                                     contentDescription = null,
-                                    tint = LuminaCyan,
+                                    tint = c.copperPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${expr.emotion.uppercase()} → Trigger: \"${expr.triggerKeyword}\"",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold
+                                        style = InstrumentTypeScale.SubsectionTitle,
+                                        color = c.textPrimary
                                     )
                                     Text(
-                                        text = "Archive Path: ${expr.assetPath}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = TextMuted
+                                        text = "Path: ${expr.assetPath} · Accent: ${expr.accentHex}",
+                                        style = InstrumentTypeScale.MonoCode,
+                                        color = c.textMuted
                                     )
                                 }
                                 IconButton(
@@ -795,7 +970,7 @@ private fun FullScreenCharacterCardEditor(
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Remove expression", tint = RoseError, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove expression", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -819,38 +994,273 @@ private fun FullScreenCharacterCardEditor(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
                     Button(
                         onClick = {
                             val cleanEmo = newEmotion.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
                             if (cleanEmo.isNotBlank()) {
                                 val added = CharxExpressionAsset(
                                     emotion = cleanEmo,
+                                    triggerCue = newTrigger.trim(),
                                     triggerKeyword = newTrigger.trim().ifBlank { cleanEmo },
                                     assetPath = "assets/emotion/images/$cleanEmo.png"
                                 )
-                                onUpdateCard(card.copy(expressions = card.expressions + added))
+                                val addedDescriptor = CharxAssetDescriptor(
+                                    type = "emotion",
+                                    uri = "embeded://assets/emotion/images/$cleanEmo.png",
+                                    name = cleanEmo,
+                                    ext = "png"
+                                )
+                                onUpdateCard(
+                                    card.copy(
+                                        expressions = card.expressions + added,
+                                        assets = card.assets + addedDescriptor
+                                    )
+                                )
                                 newEmotion = ""
                                 newTrigger = ""
                             }
                         },
                         enabled = newEmotion.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = LuminaCyan),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = ObsidianAbyss, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add CHARX Expression Sprite Mapping", color = ObsidianAbyss, fontWeight = FontWeight.Bold)
+                        Text("Add CHARX Expression Sprite Mapping", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
                     }
                 }
 
-                ArcaneSectionCard(
+                // CCV3 Asset Descriptors (`data.assets[]`)
+                ProgressiveDisclosureAccordion(
+                    title = "CCV3 Archive Asset Manifest (data.assets[])",
+                    summary = "${card.assets.size} descriptors",
+                    initiallyExpanded = false,
+                    testTag = "card_assets_manifest_accordion"
+                ) {
+                    var assetType by remember { mutableStateOf("icon") }
+                    var assetName by remember { mutableStateOf("") }
+                    var assetUri by remember { mutableStateOf("") }
+                    var assetExt by remember { mutableStateOf("png") }
+
+                    card.assets.forEachIndexed { idx, descriptor ->
+                        Surface(
+                            color = c.bgSecondary,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, c.borderStroke),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "[${descriptor.type.uppercase()}] ${descriptor.name}.${descriptor.ext}",
+                                        style = InstrumentTypeScale.MonoCode,
+                                        color = c.textPrimary
+                                    )
+                                    Text(
+                                        text = descriptor.uri,
+                                        style = InstrumentTypeScale.CaptionMeta,
+                                        color = c.textMuted
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onUpdateCard(card.copy(assets = card.assets.filterIndexed { i, _ -> i != idx }))
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove descriptor", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = assetType,
+                            onValueChange = { assetType = it },
+                            label = { Text("Asset Type") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = assetName,
+                            onValueChange = { assetName = it },
+                            label = { Text("Asset Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = assetExt,
+                            onValueChange = { assetExt = it },
+                            label = { Text("Ext") },
+                            singleLine = true,
+                            modifier = Modifier.width(80.dp)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = assetUri,
+                        onValueChange = { assetUri = it },
+                        label = { Text("Embedded URI (e.g. embeded://assets/icon/images/alt.png)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (assetName.isNotBlank()) {
+                                val cleanName = assetName.trim()
+                                val cleanExt = assetExt.trim().ifBlank { "png" }
+                                val uri = assetUri.trim().ifBlank { "embeded://assets/${assetType.trim()}/images/$cleanName.$cleanExt" }
+                                onUpdateCard(
+                                    card.copy(
+                                        assets = card.assets + CharxAssetDescriptor(
+                                            type = assetType.trim().ifBlank { "icon" },
+                                            uri = uri,
+                                            name = cleanName,
+                                            ext = cleanExt
+                                        )
+                                    )
+                                )
+                                assetName = ""
+                                assetUri = ""
+                            }
+                        },
+                        enabled = assetName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Add CCV3 Asset Descriptor", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Tags & Lorebook Link
+                ProgressiveDisclosureAccordion(
+                    title = "Character Card Tags & Lorebook Trigger Link",
+                    summary = if (card.linkedLoreEntryUid != null) "Lore #${card.linkedLoreEntryUid}" else "Unlinked",
+                    initiallyExpanded = true,
+                    testTag = "card_tags_lore_accordion"
+                ) {
+                    KeywordTagEditor(
+                        label = "Character Card Tags",
+                        keys = card.tags,
+                        onKeysChanged = { onUpdateCard(card.copy(tags = it)) },
+                        warnBroadKeys = false,
+                        placeholder = "Add tag..."
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = onSyncWithLorebook,
+                            colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = "Sync with Lorebook", tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (card.linkedLoreEntryUid != null) "Sync to Lore Entry #${card.linkedLoreEntryUid}"
+                                else "Create & Bind Lore Entry",
+                                color = Color(0xFF17120E),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (card.linkedLoreEntryUid != null) {
+                            OutlinedButton(
+                                onClick = { onJumpToLoreEntry(card.linkedLoreEntryUid) },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Link, contentDescription = "Jump to Lore Entry", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Entry #${card.linkedLoreEntryUid}")
+                            }
+                        }
+                    }
+                }
+            }
+
+            2 -> {
+                // TAB 2: LOGIC & LUMIVERSE MODULES
+                ProgressiveDisclosureAccordion(
+                    title = "System Prompts, Example Dialogue & Export Logic",
+                    summary = if (card.embedLorebookOnExport) "Embed Worldbook ON" else "Standalone Card",
+                    initiallyExpanded = true,
+                    testTag = "card_prompts_logic_accordion"
+                ) {
+                    OutlinedTextField(
+                        value = card.mesExample,
+                        onValueChange = { onUpdateCard(card.copy(mesExample = it)) },
+                        label = { Text("Example Dialogue (mes_example)") },
+                        minLines = 4,
+                        maxLines = 8,
+                        textStyle = InstrumentTypeScale.MonoCode,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = card.systemPrompt,
+                        onValueChange = { onUpdateCard(card.copy(systemPrompt = it)) },
+                        label = { Text("Character System Prompt Override (system_prompt)") },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = card.postHistoryInstructions,
+                        onValueChange = { onUpdateCard(card.copy(postHistoryInstructions = it)) },
+                        label = { Text("Post-History / Jailbreak Instructions") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = card.embedLorebookOnExport,
+                            onCheckedChange = { onUpdateCard(card.copy(embedLorebookOnExport = it)) }
+                        )
+                        Text(
+                            text = "Embed active World Lorebook inside .charx Archive ('lorebooks/worldbook.json' + 'character_book'), PNG & JSON exports",
+                            style = InstrumentTypeScale.CaptionMeta,
+                            color = c.textSecondary
+                        )
+                    }
+                }
+
+                ProgressiveDisclosureAccordion(
                     title = "Lumiverse Modules (lumiverse_modules.json)",
-                    subtitle = "Custom actions, HUD overlay themes, state variables & system extensions bundled in .charx",
-                    accentColor = ArcaneViolet
+                    summary = "${card.lumiverseModules.hudThemeStyle} · ${card.lumiverseModules.customActions.size} actions",
+                    initiallyExpanded = true,
+                    testTag = "card_lumiverse_modules_accordion"
                 ) {
                     val modules = card.lumiverseModules
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = modules.moduleName,
+                            onValueChange = { onUpdateCard(card.copy(lumiverseModules = modules.copy(moduleName = it))) },
+                            label = { Text("Module Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = modules.version,
+                            onValueChange = { onUpdateCard(card.copy(lumiverseModules = modules.copy(version = it))) },
+                            label = { Text("Module Version") },
+                            singleLine = true,
+                            modifier = Modifier.width(110.dp)
+                        )
+                        OutlinedTextField(
+                            value = modules.uiThemeAccent,
+                            onValueChange = { onUpdateCard(card.copy(lumiverseModules = modules.copy(uiThemeAccent = it))) },
+                            label = { Text("HUD Hex") },
+                            singleLine = true,
+                            modifier = Modifier.width(110.dp)
+                        )
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -858,21 +1268,46 @@ private fun FullScreenCharacterCardEditor(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Enable Lumiverse HUD Overlay", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                            Text("Displays state tracker variables & custom action buttons in Lumiverse", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            Text("Enable Lumiverse HUD Overlay", style = InstrumentTypeScale.SubsectionTitle, color = c.textPrimary)
+                            Text("Displays state tracker variables & custom action buttons in Lumiverse", style = InstrumentTypeScale.CaptionMeta, color = c.textMuted)
                         }
                         Switch(
                             checked = modules.enableHudOverlay,
                             onCheckedChange = {
-                                onUpdateCard(card.copy(lumiverseModules = modules.copy(enableHudOverlay = it)))
+                                onUpdateCard(card.copy(lumiverseModules = modules.copy(enableHudOverlay = it, immersiveHudEnabled = it)))
                             }
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Expression Sprite Pack Enabled", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary)
+                        Switch(
+                            checked = modules.expressionPackEnabled,
+                            onCheckedChange = {
+                                onUpdateCard(card.copy(lumiverseModules = modules.copy(expressionPackEnabled = it)))
+                            }
+                        )
+                    }
 
-                    Text("Lumiverse HUD Theme Style:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Auto-Sync Embedded Worldbook", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary)
+                        Switch(
+                            checked = modules.autoSyncWorldbook,
+                            onCheckedChange = {
+                                onUpdateCard(card.copy(lumiverseModules = modules.copy(autoSyncWorldbook = it)))
+                            }
+                        )
+                    }
+
+                    Text("Lumiverse HUD Theme Style:", style = InstrumentTypeScale.KickerLabel, color = c.textSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("obsidian_arcane", "crimson_synod", "cyber_neon", "parchment_codex").forEach { styleId ->
                             FilterChip(
@@ -885,36 +1320,40 @@ private fun FullScreenCharacterCardEditor(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
                     KeywordTagEditor(
                         label = "Lumiverse State Tracker Variables",
                         keys = modules.stateTrackerVariables,
                         onKeysChanged = {
-                            onUpdateCard(card.copy(lumiverseModules = modules.copy(stateTrackerVariables = it)))
+                            onUpdateCard(card.copy(lumiverseModules = modules.copy(stateTrackerVariables = it, stateTrackerFields = it)))
                         },
                         warnBroadKeys = false,
                         placeholder = "e.g., Affection (0..100), Suspicion..."
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = modules.systemExtensionScript,
+                        onValueChange = {
+                            onUpdateCard(card.copy(lumiverseModules = modules.copy(systemExtensionScript = it)))
+                        },
+                        label = { Text("Lumiverse System Extension Script") },
+                        minLines = 2,
+                        maxLines = 4,
+                        textStyle = InstrumentTypeScale.MonoCode,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Text(
                         text = "Lumiverse Custom Actions (${modules.customActions.size}):",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
 
                     modules.customActions.forEach { action ->
                         Surface(
-                            color = ObsidianElevated,
+                            color = c.bgSecondary,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ObsidianBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
+                            border = BorderStroke(1.dp, c.borderStroke),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.Top,
@@ -923,21 +1362,20 @@ private fun FullScreenCharacterCardEditor(
                                 Icon(
                                     imageVector = Icons.Default.Extension,
                                     contentDescription = null,
-                                    tint = IrisLight,
+                                    tint = c.copperPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${action.label} (${action.triggerMacro})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.Bold
+                                        style = InstrumentTypeScale.SubsectionTitle,
+                                        color = c.textPrimary
                                     )
                                     Text(
                                         text = action.promptInjection,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
+                                        style = InstrumentTypeScale.CaptionMeta,
+                                        color = c.textSecondary
                                     )
                                 }
                                 IconButton(
@@ -947,7 +1385,7 @@ private fun FullScreenCharacterCardEditor(
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete custom action", tint = RoseError, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete custom action", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -975,7 +1413,6 @@ private fun FullScreenCharacterCardEditor(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = actPrompt,
                         onValueChange = { actPrompt = it },
@@ -985,12 +1422,12 @@ private fun FullScreenCharacterCardEditor(
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
                     Button(
                         onClick = {
                             if (actLabel.isNotBlank() && actPrompt.isNotBlank()) {
                                 val added = LumiverseCustomAction(
                                     label = actLabel.trim(),
+                                    macroCommand = actPrompt.trim(),
                                     triggerMacro = actMacro.trim().ifBlank { "/${actLabel.trim().lowercase().replace(" ", "_")}" },
                                     promptInjection = actPrompt.trim()
                                 )
@@ -1007,13 +1444,119 @@ private fun FullScreenCharacterCardEditor(
                             }
                         },
                         enabled = actLabel.isNotBlank() && actPrompt.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Archive, contentDescription = null, tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Lumiverse Custom Action")
+                        Text("Add Lumiverse Custom Action", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            3 -> {
+                // TAB 3: AI TOOLS (Character Card Slim-Down Extractor & Bidirectional Lorebook Sync)
+                Surface(
+                    color = c.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.borderStroke),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "TOKEN BUDGET REFACTORING",
+                            style = InstrumentTypeScale.KickerLabel,
+                            color = c.copperPrimary
+                        )
+                        Text(
+                            text = "Character Card 'Slim-Down' Extractor",
+                            style = InstrumentTypeScale.SubsectionTitle,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = "Oversized Character Cards consume permanent context tokens on every turn. The Slim-Down Extractor trims your card's permanent description toward ~600 tokens and converts secondary backstory, faction notes, and inventory into linked Lorebook entries that trigger only when relevant.",
+                            style = InstrumentTypeScale.BodyCopy,
+                            color = c.textSecondary
+                        )
+                        OutlinedButton(
+                            onClick = onRunSlimDown,
+                            border = BorderStroke(1.dp, c.copperPrimary),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("card_slim_down_extractor_button")
+                        ) {
+                            Text(
+                                text = "Slim-Down Card & Extract Secondary Lore (~600t Target)",
+                                style = InstrumentTypeScale.MonoCode,
+                                color = c.copperPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    color = c.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, c.borderStroke),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "CODEX BINDING",
+                            style = InstrumentTypeScale.KickerLabel,
+                            color = c.eucalyptusReady
+                        )
+                        Text(
+                            text = "Bidirectional Lorebook Synchronization",
+                            style = InstrumentTypeScale.SubsectionTitle,
+                            color = c.textPrimary
+                        )
+                        Text(
+                            text = "Syncing creates or updates a dedicated Character entry in your active Lorebook with matching trigger keywords, faction tags, and persona attributes so other characters can reference ${card.name.ifBlank { "this character" }} dynamically.",
+                            style = InstrumentTypeScale.BodyCopy,
+                            color = c.textSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = onSyncWithLorebook,
+                                colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sync_card_to_lorebook_button")
+                            ) {
+                                Icon(Icons.Default.Sync, contentDescription = "Sync with Lorebook", tint = Color(0xFF17120E), modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (card.linkedLoreEntryUid != null) "Sync to Lore Entry #${card.linkedLoreEntryUid}"
+                                    else "Create & Bind Lore Entry",
+                                    color = Color(0xFF17120E),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (card.linkedLoreEntryUid != null) {
+                                OutlinedButton(
+                                    onClick = { onJumpToLoreEntry(card.linkedLoreEntryUid) },
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Link, contentDescription = "Jump to Lore Entry", modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Entry #${card.linkedLoreEntryUid}")
+                                }
+                            }
+                        }
                     }
                 }
             }

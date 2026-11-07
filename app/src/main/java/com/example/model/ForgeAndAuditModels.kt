@@ -577,7 +577,9 @@ data class ArchitectProposal(
     val proposedCard: CharacterCardV2? = null,
     val newAlternateGreetings: List<String> = emptyList(),
     val cardFieldUpdates: Map<String, String> = emptyMap(),
-    val isApplied: Boolean = false
+    val entryFieldUpdates: Map<String, String> = emptyMap(),
+    val isApplied: Boolean = false,
+    val isRejected: Boolean = false
 )
 
 data class ArchitectMessage(
