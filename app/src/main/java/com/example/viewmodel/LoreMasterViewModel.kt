@@ -30,6 +30,7 @@ import com.example.model.ForgeConfig
 import com.example.model.DreamWeaverBook
 import com.example.model.IssueCategory
 import com.example.model.IssueSeverity
+import com.example.model.PremiseExpansionMode
 import com.example.model.PremiseSnapshot
 import com.example.model.PremiseWizardState
 import com.example.model.STEntry
@@ -774,7 +775,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun createUniverseFromIdeaSpark(
         worldName: String,
-        rawIdea: String
+        rawIdea: String,
+        expansionMode: PremiseExpansionMode = PremiseExpansionMode.FLESH_OUT_CANON
     ) {
         val cleanIdea = rawIdea.trim()
         if (cleanIdea.isBlank()) {
@@ -782,30 +784,70 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val cleanName = worldName.trim().ifBlank {
-            cleanIdea.split(" ").take(3).joinToString(" ").replaceFirstChar { it.uppercase() }.ifBlank { "New Spark World" }
+            cleanIdea.split(" ").take(3).joinToString(" ").replaceFirstChar { it.uppercase() }.ifBlank { "New Custom World" }
         }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyStepLabel = "AI Fleshing Out '$cleanName' from your idea...",
+                    busyStepLabel = "AI Fleshing Out '$cleanName' (${expansionMode.label})...",
                     rawIdeaInput = cleanIdea
                 )
             }
-            val wizardRes = GeminiLoreService.fleshOutIdeaSpark(cleanName, cleanIdea, _uiState.value.useMockAiMode)
+            var liveProviderError: String? = null
+            val wizardRes = GeminiLoreService.fleshOutIdeaSpark(
+                worldName = cleanName,
+                rawIdea = cleanIdea,
+                useMockMode = _uiState.value.useMockAiMode,
+                expansionMode = expansionMode
+            )
             val fleshedWizard = wizardRes.getOrElse { err ->
                 if (err is CancellationException) return@launch
-                PremiseWizardState(genre = "Speculative Worldbuilding", conflict = cleanIdea)
+                liveProviderError = err.localizedMessage
+                val locked = GeminiLoreService.extractCanonEntitiesFromText(cleanIdea, cleanName)
+                val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+                    worldName = cleanName,
+                    rawText = cleanIdea,
+                    genreHint = "",
+                    lockedEntities = locked
+                )
+                PremiseWizardState(
+                    genre = arch,
+                    subgenre = arch,
+                    era = "Contemporary / Custom Setting",
+                    vibes = "Grounded, Character-Driven, Immersive",
+                    conflict = cleanIdea,
+                    freeformScenario = cleanIdea,
+                    expansionMode = expansionMode,
+                    storyArchetype = arch,
+                    lockedCanonEntities = locked,
+                    storyPillars = pillars
+                )
+            }.copy(
+                freeformScenario = cleanIdea,
+                expansionMode = expansionMode
+            )
+
+            val dna = GeminiLoreService.analyzePremiseDna(fleshedWizard, _uiState.value.useMockAiMode)
+                .getOrElse { err ->
+                    if (err is CancellationException) return@launch
+                    if (liveProviderError == null) liveProviderError = err.localizedMessage
+                    GeminiLoreService.analyzePremiseDna(fleshedWizard, useMockMode = true).getOrNull()
+                }
+
+            val pillarModules = (fleshedWizard.storyPillars.map { it.targetModule }.toSet() +
+                com.example.model.ForgeModule.CHARACTERS +
+                com.example.model.ForgeModule.LOCATIONS)
+            val initialForgeConfig = if (fleshedWizard.storyPillars.isNotEmpty()) {
+                ForgeConfig(enabledModules = pillarModules)
+            } else {
+                ForgeConfig()
             }
-            val dnaRes = GeminiLoreService.analyzePremiseDna(fleshedWizard, _uiState.value.useMockAiMode)
-            val dna = dnaRes.getOrNull()
-            val seedRes = GeminiLoreService.generatePremiseSeed(fleshedWizard, _uiState.value.useMockAiMode)
-            val seedMd = seedRes.getOrDefault("")
 
             val initialRule = STEntry(
                 uid = 101,
-                comment = "RULE: ${fleshedWizard.hardRules.take(42).ifBlank { "Core Law of $cleanName" }}",
+                comment = "RULE: ${fleshedWizard.hardRules.take(42).ifBlank { "Core Canon of $cleanName" }}",
                 key = listOf(cleanName.lowercase(), "world law", "core axiom"),
                 content = "RULE: ${fleshedWizard.hardRules.ifBlank { cleanIdea }}. [Setting: ${fleshedWizard.era} — ${fleshedWizard.vibes}].",
                 constant = true,
@@ -826,11 +868,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     entries = listOf(initialRule)
                 ),
                 wizardState = fleshedWizard,
+                forgeConfig = initialForgeConfig,
                 dnaAnalysis = dna
             )
             commitProjectMutation(
                 newProj,
-                "Fleshed out '$cleanName' — review your AI World DNA & Blueprint!",
+                "Fleshed out '$cleanName' (${fleshedWizard.lockedCanonEntities.size} locked names, ${fleshedWizard.storyPillars.size} story pillars)!",
                 recordUndo = false,
                 immediatePersist = true
             )
@@ -842,40 +885,86 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     isEditingEntryFullScreen = false,
                     isEditingCardFullScreen = false,
                     selectedEntryUid = 101,
-                    generatedSeedMarkdown = seedMd,
+                    generatedSeedMarkdown = "",
                     activeTab = MainWorkspaceTab.FORGE,
-                    forgeStage = 0
+                    forgeStage = 0,
+                    errorBannerMessage = liveProviderError?.let { msg ->
+                        "Live AI endpoint unreachable ($msg) — extracted your Locked Names & Story Pillars locally so you can continue."
+                    }
                 )
             }
         }
     }
 
     /**
-     * Fleshes out a raw idea string inside the currently active world's Forge tab.
+     * Fleshes out a raw idea string inside the currently active world's Forge tab,
+     * preserving 100% of user-provided proper nouns and generating story-tailored pillars.
      */
     fun fleshOutCurrentWorldIdea(rawIdea: String) {
         val active = _uiState.value.activeProject ?: return
-        if (rawIdea.isBlank()) return
+        val effectiveIdea = rawIdea.trim().ifBlank { active.wizardState.freeformScenario.trim() }
+        if (effectiveIdea.isBlank()) return
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
+            val expMode = active.wizardState.expansionMode
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    rawIdeaInput = rawIdea,
-                    busyStepLabel = "AI Fleshing Out Idea into World Premise & DNA..."
+                    rawIdeaInput = effectiveIdea,
+                    busyStepLabel = "Analyzing & Fleshing Out '${active.name}' (${expMode.label})..."
                 )
             }
+            var liveProviderError: String? = null
             val fleshedWizard = GeminiLoreService.fleshOutIdeaSpark(
-                active.name,
-                rawIdea,
-                _uiState.value.useMockAiMode
+                worldName = active.name,
+                rawIdea = effectiveIdea,
+                useMockMode = _uiState.value.useMockAiMode,
+                expansionMode = expMode
             ).getOrElse { err ->
                 if (err is CancellationException) return@launch
-                active.wizardState.copy(conflict = rawIdea)
+                liveProviderError = err.localizedMessage
+                val locked = (active.wizardState.lockedCanonEntities +
+                    GeminiLoreService.extractCanonEntitiesFromText(effectiveIdea, active.name)).distinct()
+                val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+                    active.name,
+                    effectiveIdea,
+                    active.wizardState.genre,
+                    locked
+                )
+                active.wizardState.copy(
+                    genre = arch,
+                    subgenre = arch,
+                    freeformScenario = effectiveIdea,
+                    conflict = effectiveIdea,
+                    storyArchetype = arch,
+                    lockedCanonEntities = locked,
+                    storyPillars = pillars
+                )
+            }.let { wiz ->
+                val mergedLocked = (active.wizardState.lockedCanonEntities + wiz.lockedCanonEntities).distinct()
+                wiz.copy(
+                    freeformScenario = effectiveIdea,
+                    expansionMode = expMode,
+                    lockedCanonEntities = mergedLocked
+                )
             }
 
-            val dna = GeminiLoreService.analyzePremiseDna(fleshedWizard, _uiState.value.useMockAiMode).getOrNull()
-            val seedMd = GeminiLoreService.generatePremiseSeed(fleshedWizard, _uiState.value.useMockAiMode).getOrDefault("")
+            val dna = GeminiLoreService.analyzePremiseDna(fleshedWizard, _uiState.value.useMockAiMode)
+                .getOrElse { err ->
+                    if (err is CancellationException) return@launch
+                    if (liveProviderError == null) liveProviderError = err.localizedMessage
+                    GeminiLoreService.analyzePremiseDna(fleshedWizard, useMockMode = true).getOrNull()
+                }
+
+            // Pre-align ForgeConfig modules with the story pillars so Stage 2 is immediately tailored
+            val pillarModules = (fleshedWizard.storyPillars.map { it.targetModule }.toSet() +
+                com.example.model.ForgeModule.CHARACTERS +
+                com.example.model.ForgeModule.LOCATIONS)
+            val updatedCfg = if (fleshedWizard.storyPillars.isNotEmpty()) {
+                active.forgeConfig.copy(enabledModules = pillarModules)
+            } else {
+                active.forgeConfig
+            }
 
             commitProjectMutation(
                 active.copy(
@@ -883,15 +972,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     tone = fleshedWizard.vibes,
                     description = fleshedWizard.conflict,
                     wizardState = fleshedWizard,
+                    forgeConfig = updatedCfg,
                     dnaAnalysis = dna
                 ),
-                "AI fleshed out your idea into 8 Premise Pillars & World DNA!",
+                "Fleshed out '${active.name}': ${fleshedWizard.lockedCanonEntities.size} locked names & ${fleshedWizard.storyPillars.size} story pillars ready!",
                 immediatePersist = true
             )
             _uiState.update {
                 it.copy(
                     isBusy = false,
-                    generatedSeedMarkdown = seedMd
+                    errorBannerMessage = liveProviderError?.let { msg ->
+                        "Live AI endpoint unreachable ($msg) — extracted your Locked Names & Story Pillars locally so you can continue."
+                    }
                 )
             }
         }
@@ -899,6 +991,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateRawIdeaInput(text: String) {
         _uiState.update { it.copy(rawIdeaInput = text) }
+        val active = _uiState.value.activeProject ?: return
+        val updatedWizard = active.wizardState.copy(freeformScenario = text)
+        commitProjectMutation(active.copy(wizardState = updatedWizard), recordUndo = false)
     }
 
     fun createNewUniverse(customName: String? = null, customGenre: String? = null) {
@@ -1587,37 +1682,109 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val active = _uiState.value.activeProject ?: return
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Extracting World DNA & Pillars...") }
-            val res = GeminiLoreService.analyzePremiseDna(active.wizardState, _uiState.value.useMockAiMode)
-            res.fold(
-                onSuccess = { dna ->
-                    commitProjectMutation(
-                        active.copy(dnaAnalysis = dna),
-                        "Extracted World DNA (${dna.extractedEntities.size} core entities, ${dna.narrativeHooks.size} hooks)",
-                        immediatePersist = true
-                    )
-                    _uiState.update { it.copy(isBusy = false) }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
+            val syncedIdea = _uiState.value.rawIdeaInput.ifBlank { active.wizardState.freeformScenario }
+            val currentWiz = if (syncedIdea.isNotBlank() && active.wizardState.freeformScenario != syncedIdea) {
+                active.wizardState.copy(freeformScenario = syncedIdea)
+            } else {
+                active.wizardState
+            }
+            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Extracting World DNA & Story Pillars...") }
+            val res = GeminiLoreService.analyzePremiseDna(currentWiz, _uiState.value.useMockAiMode)
+            val fallbackDna = res.getOrElse { err ->
+                if (err is CancellationException) return@launch
+                GeminiLoreService.analyzePremiseDna(currentWiz, useMockMode = true).getOrElse {
                     _uiState.update {
                         it.copy(
                             isBusy = false,
                             errorBannerMessage = err.localizedMessage ?: "World DNA extraction failed."
                         )
                     }
+                    return@launch
                 }
+            }
+            val mergedLocked = (currentWiz.lockedCanonEntities + fallbackDna.extractedEntities.map { it.name })
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            val (inferredArch, inferredPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+                worldName = active.name,
+                rawText = syncedIdea.ifBlank { currentWiz.conflict },
+                genreHint = currentWiz.genre,
+                lockedEntities = mergedLocked
             )
+            val updatedWiz = currentWiz.copy(
+                storyArchetype = currentWiz.storyArchetype.ifBlank { inferredArch },
+                lockedCanonEntities = mergedLocked,
+                storyPillars = currentWiz.storyPillars.ifEmpty { inferredPillars }
+            )
+            commitProjectMutation(
+                active.copy(wizardState = updatedWiz, dnaAnalysis = fallbackDna),
+                "Extracted World DNA (${fallbackDna.extractedEntities.size} canon entities, ${updatedWiz.storyPillars.size} story pillars)",
+                immediatePersist = true
+            )
+            _uiState.update { it.copy(isBusy = false) }
         }
+    }
+
+    fun toggleDnaRecommendation(recId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val dna = active.dnaAnalysis ?: return
+        val updatedRecs = dna.recommendations.map { rec ->
+            if (rec.id == recId) rec.copy(selected = !rec.selected) else rec
+        }
+        commitProjectMutation(
+            active.copy(dnaAnalysis = dna.copy(recommendations = updatedRecs)),
+            recordUndo = false
+        )
     }
 
     fun applyDnaRecommendations() {
         val active = _uiState.value.activeProject ?: return
-        val dna = active.dnaAnalysis ?: return
+        val syncedIdea = _uiState.value.rawIdeaInput.ifBlank { active.wizardState.freeformScenario }
+        var wiz = if (syncedIdea.isNotBlank() && active.wizardState.freeformScenario != syncedIdea) {
+            active.wizardState.copy(freeformScenario = syncedIdea)
+        } else {
+            active.wizardState
+        }
+        // Ensure story pillars & locked entities exist even if user clicked Apply directly
+        if (wiz.storyPillars.isEmpty() && syncedIdea.isNotBlank()) {
+            val locked = (wiz.lockedCanonEntities + GeminiLoreService.extractCanonEntitiesFromText(syncedIdea, active.name)).distinct()
+            val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+                active.name,
+                syncedIdea,
+                wiz.genre,
+                locked
+            )
+            wiz = wiz.copy(
+                storyArchetype = wiz.storyArchetype.ifBlank { arch },
+                lockedCanonEntities = locked,
+                storyPillars = pillars
+            )
+        }
+
+        val recommendations = active.dnaAnalysis?.recommendations ?: GeminiLoreService.buildStoryTailoredRecommendations(
+            archetype = wiz.storyArchetype,
+            rawText = syncedIdea.ifBlank { wiz.conflict },
+            genre = wiz.genre,
+            pillars = wiz.storyPillars
+        )
+
         var cfg = active.forgeConfig
-        dna.recommendations.filter { it.selected }.forEach { rec ->
+        recommendations.filter { it.selected }.forEach { rec ->
+            if (rec.recommendedModulesSet != null && rec.recommendedModulesSet.isNotEmpty()) {
+                cfg = cfg.copy(enabledModules = rec.recommendedModulesSet)
+            }
+            if (rec.modulesToDisable.isNotEmpty()) {
+                val trimmed = (cfg.enabledModules - rec.modulesToDisable).ifEmpty {
+                    setOf(com.example.model.ForgeModule.CHARACTERS, com.example.model.ForgeModule.LOCATIONS)
+                }
+                cfg = cfg.copy(enabledModules = trimmed)
+            }
             if (rec.moduleToEnable != null) {
                 cfg = cfg.copy(enabledModules = cfg.enabledModules + rec.moduleToEnable)
+            }
+            if (rec.recommendedSpeculativeMode != null) {
+                wiz = wiz.copy(speculativeMode = rec.recommendedSpeculativeMode)
             }
             if (rec.sliderKey != null && rec.sliderTargetValue != null) {
                 val axes = cfg.toneAxes.toMutableMap()
@@ -1625,7 +1792,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 cfg = cfg.copy(toneAxes = axes)
             }
         }
-        commitProjectMutation(active.copy(forgeConfig = cfg), "Applied AI DNA Recommendations to Forge Config", immediatePersist = true)
+        commitProjectMutation(
+            active.copy(wizardState = wiz, forgeConfig = cfg),
+            "Applied AI Story Recommendations (${cfg.enabledModules.size} tailored modules active) — Ready for Stage 2!",
+            immediatePersist = true
+        )
         _uiState.update { it.copy(forgeStage = 1) }
     }
 
@@ -1643,39 +1814,52 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     "Architecting ${cfg.cardConceptType.label} Card + ${cfg.targetEntryCount}-Entry Lorebook (${cfg.lorebookNpcCount} NPCs)..."
             }
             _uiState.update { it.copy(isBusy = true, busyStepLabel = stepDesc) }
-            val res = GeminiLoreService.generateBlueprint(
+            var liveErr: String? = null
+            val bp = GeminiLoreService.generateBlueprint(
                 active,
                 active.wizardState,
                 cfg,
                 _uiState.value.useMockAiMode
-            )
-            res.fold(
-                onSuccess = { bp ->
-                    val toast = when (bp.generationTarget) {
-                        com.example.model.ForgeGenerationTarget.LOREBOOK_ONLY ->
-                            "Generated Lorebook Blueprint (${bp.plannedEntries.size} entries, ${cfg.lorebookNpcCount} NPCs)"
-                        com.example.model.ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
-                            "Generated ${bp.cardConceptType.label} CHARX Card Blueprint"
-                        com.example.model.ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
-                            "Generated ${bp.cardConceptType.label} Card + ${bp.plannedEntries.size} Lorebook Entries"
-                    }
-                    commitProjectMutation(
-                        active.copy(activeBlueprint = bp),
-                        toast,
-                        immediatePersist = true
-                    )
-                    _uiState.update { it.copy(isBusy = false, forgeStage = 2) }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
+            ).getOrElse { err ->
+                if (err is CancellationException) return@launch
+                liveErr = err.localizedMessage
+                GeminiLoreService.generateBlueprint(
+                    active,
+                    active.wizardState,
+                    cfg,
+                    useMockMode = true
+                ).getOrElse {
                     _uiState.update {
                         it.copy(
                             isBusy = false,
                             errorBannerMessage = err.localizedMessage ?: "Blueprint generation failed."
                         )
                     }
+                    return@launch
                 }
+            }
+            val toast = when (bp.generationTarget) {
+                com.example.model.ForgeGenerationTarget.LOREBOOK_ONLY ->
+                    "Generated Lorebook Blueprint (${bp.plannedEntries.size} entries, ${cfg.lorebookNpcCount} NPCs)"
+                com.example.model.ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
+                    "Generated ${bp.cardConceptType.label} CHARX Card Blueprint"
+                com.example.model.ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
+                    "Generated ${bp.cardConceptType.label} Card + ${bp.plannedEntries.size} Lorebook Entries"
+            }
+            commitProjectMutation(
+                active.copy(activeBlueprint = bp),
+                toast,
+                immediatePersist = true
             )
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    forgeStage = 2,
+                    errorBannerMessage = liveErr?.let { msg ->
+                        "Live AI endpoint unreachable ($msg) — built Blueprint from your Locked Names & Story Pillars."
+                    }
+                )
+            }
         }
     }
 

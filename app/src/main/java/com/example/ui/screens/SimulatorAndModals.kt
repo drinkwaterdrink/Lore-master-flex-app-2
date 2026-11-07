@@ -1949,7 +1949,8 @@ fun UniverseSwitcherDialog(
                                 }
                             }
                         } else {
-                            // START FROM AN IDEA SPARK (AI FLESHER)
+                            // START FROM AN IDEA (FLESH OUT MY IDEA vs QUICK SPARK)
+                            var sparkExpansionMode by remember { mutableStateOf(com.example.model.PremiseExpansionMode.FLESH_OUT_CANON) }
                             Surface(
                                 color = ObsidianCard,
                                 shape = RoundedCornerShape(12.dp),
@@ -1961,29 +1962,66 @@ fun UniverseSwitcherDialog(
                                     modifier = Modifier.padding(14.dp)
                                 ) {
                                     Text(
-                                        text = "Flesh Out a World from Your Idea",
+                                        text = "Build a World with AI",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = TextPrimary
                                     )
-                                    Text(
-                                        text = "Describe any rough concept, setting, or plot hook. The AI Wizard will expand it into structured World DNA, rules, factions, and an editable Lorebook blueprint.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        com.example.model.PremiseExpansionMode.entries.forEach { mode ->
+                                            val selected = sparkExpansionMode == mode
+                                            Surface(
+                                                color = if (selected) LuminaCyan.copy(alpha = 0.18f) else ObsidianElevated,
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(1.dp, if (selected) LuminaCyan else ObsidianBorder),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable { sparkExpansionMode = mode }
+                                            ) {
+                                                Column(modifier = Modifier.padding(8.dp)) {
+                                                    Text(
+                                                        text = mode.label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (selected) LuminaCyan else TextPrimary,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = mode.subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextMuted
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     OutlinedTextField(
                                         value = sparkWorldName,
                                         onValueChange = { sparkWorldName = it },
-                                        label = { Text("World Name (or leave blank for AI to name)") },
-                                        placeholder = { Text("e.g., The Glass Archipelago") },
+                                        label = { Text("World / Academy / Story Name") },
+                                        placeholder = { Text("e.g., Astralith Academy, The Glass Archipelago") },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     OutlinedTextField(
                                         value = sparkIdeaText,
                                         onValueChange = { sparkIdeaText = it },
-                                        label = { Text("Your World Idea / Concept Spark") },
+                                        label = {
+                                            Text(
+                                                if (sparkExpansionMode == com.example.model.PremiseExpansionMode.FLESH_OUT_CANON)
+                                                    "Your Idea & Specifics (All Names Locked Verbatim)"
+                                                else
+                                                    "Quick Concept Spark (AI Invents Names & Factions)"
+                                            )
+                                        },
                                         placeholder = {
-                                            Text("e.g., A floating sky-rail empire where starlight is refined into fuel, and outlawed navigators can fold space using ancient songs...")
+                                            Text(
+                                                if (sparkExpansionMode == com.example.model.PremiseExpansionMode.FLESH_OUT_CANON)
+                                                    "Paste your concept, academy, houses, factions, or rules. Every specific name you write will be kept verbatim and built upon..."
+                                                else
+                                                    "e.g., A floating sky-rail empire where starlight is refined into fuel..."
+                                            )
                                         },
                                         minLines = 3,
                                         maxLines = 6,
@@ -2024,7 +2062,8 @@ fun UniverseSwitcherDialog(
                                                 worldName = sparkWorldName,
                                                 rawIdea = sparkIdeaText.ifBlank {
                                                     "A mysterious realm where ancient relics and rival factions collide."
-                                                }
+                                                },
+                                                expansionMode = sparkExpansionMode
                                             )
                                             onDismiss()
                                         },
@@ -2037,7 +2076,10 @@ fun UniverseSwitcherDialog(
                                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ObsidianAbyss)
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Create & Flesh Out World with AI",
+                                            text = if (sparkExpansionMode == com.example.model.PremiseExpansionMode.FLESH_OUT_CANON)
+                                                "Lock Specifics & Open Guided Forge →"
+                                            else
+                                                "Spark & Open Guided Forge →",
                                             color = ObsidianAbyss,
                                             fontWeight = FontWeight.Bold
                                         )

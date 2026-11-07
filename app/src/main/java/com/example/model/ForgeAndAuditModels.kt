@@ -133,37 +133,122 @@ enum class SpeculativeIntensity(val label: String, val subtitle: String) {
     FULL("Full Speculative", "Deep cosmology, metaphysics & systems")
 }
 
+enum class PremiseExpansionMode(val label: String, val subtitle: String) {
+    FLESH_OUT_CANON(
+        label = "Flesh Out My Idea",
+        subtitle = "Locks every name, house, faction & detail you wrote and builds directly on top of them"
+    ),
+    IDEA_SPARK(
+        label = "Quick Idea Spark",
+        subtitle = "Takes a short 1–2 sentence hook and invents missing names, factions & twists"
+    )
+}
+
+data class StoryPillar(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val categoryHint: String = "LORE",
+    val content: String,
+    val targetModule: ForgeModule = ForgeModule.FOUNDATION
+)
+
+private const val DEFAULT_TEMPLATE_CONFLICT =
+    "The Obsidian Synod monopolizes soul-bound chronometers while underground Fracturists sabotage the Great Pendulum."
+private const val DEFAULT_TEMPLATE_STRANGE =
+    "Time in the lower wards flows at half-speed whenever the Eclipse Bell tolls."
+private const val DEFAULT_TEMPLATE_RULES =
+    "Chrono-resonance always exacts a physical memory toll; no resurrection magic exists."
+private const val DEFAULT_TEMPLATE_VIBES =
+    "Rain-slick basalt spires, brass automatons, whispered heresy, velvet conspiracy"
+private const val DEFAULT_TEMPLATE_PROTAGONIST =
+    "An unlicenced Horologist carrying a contraband chime that resonates with erased memories."
+private const val DEFAULT_TEMPLATE_MUST_INCLUDE =
+    "Factional intrigue, sensory street-level atmosphere, morally grey inquisitors, distinct speech idioms"
+
 data class PremiseWizardState(
     val isDetailedMode: Boolean = true,
+    val expansionMode: PremiseExpansionMode = PremiseExpansionMode.FLESH_OUT_CANON,
+    val storyArchetype: String = "",
     val freeformScenario: String = "",
     val genre: String = "Arcane Clockwork Noir",
     val subgenre: String = "Political Espionage & Forbidden Metaphysics",
     val era: String = "Late Industrial Gilded Eclipse",
-    val vibes: String = "Rain-slick basalt spires, brass automatons, whispered heresy, velvet conspiracy",
-    val conflict: String = "The Obsidian Synod monopolizes soul-bound chronometers while underground Fracturists sabotage the Great Pendulum.",
-    val strangeFactor: String = "Time in the lower wards flows at half-speed whenever the Eclipse Bell tolls.",
-    val protagonist: String = "An unlicenced Horologist carrying a contraband chime that resonates with erased memories.",
-    val mustInclude: String = "Factional intrigue, sensory street-level atmosphere, morally grey inquisitors, distinct speech idioms",
+    val vibes: String = DEFAULT_TEMPLATE_VIBES,
+    val conflict: String = DEFAULT_TEMPLATE_CONFLICT,
+    val strangeFactor: String = DEFAULT_TEMPLATE_STRANGE,
+    val protagonist: String = DEFAULT_TEMPLATE_PROTAGONIST,
+    val mustInclude: String = DEFAULT_TEMPLATE_MUST_INCLUDE,
     val avoid: String = "Generic medieval tropes, chosen-one prophecies, clichés, AI-default names",
-    val hardRules: String = "Chrono-resonance always exacts a physical memory toll; no resurrection magic exists.",
+    val hardRules: String = DEFAULT_TEMPLATE_RULES,
     val tokenCap: Int = 3500,
     val speculativeMode: SpeculativeMode = SpeculativeMode.SPECULATIVE,
-    val speculativeIntensity: SpeculativeIntensity = SpeculativeIntensity.MODERATE
+    val speculativeIntensity: SpeculativeIntensity = SpeculativeIntensity.MODERATE,
+    val lockedCanonEntities: List<String> = emptyList(),
+    val storyPillars: List<StoryPillar> = emptyList()
 ) {
+    /**
+     * True when the user has entered a custom scenario or custom story pillars so that untouched
+     * steampunk template defaults (`Obsidian Synod`, `Chrono-resonance`, etc.) are automatically ignored.
+     */
+    fun hasCustomUserSeed(): Boolean =
+        freeformScenario.isNotBlank() || storyPillars.isNotEmpty() || lockedCanonEntities.isNotEmpty()
+
     fun buildEffectivePremise(): String {
-        if (!isDetailedMode && freeformScenario.isNotBlank()) return freeformScenario
+        if (!isDetailedMode && freeformScenario.isNotBlank() && storyPillars.isEmpty()) {
+            return buildString {
+                appendLine("EXPANSION MODE: ${expansionMode.label} — ${expansionMode.subtitle}")
+                if (lockedCanonEntities.isNotEmpty()) {
+                    appendLine("LOCKED CANON SPECIFICS (MUST PRESERVE VERBATIM): ${lockedCanonEntities.joinToString(", ")}")
+                }
+                appendLine("\nAUTHOR'S ORIGINAL PREMISE & SPECIFICS:\n$freeformScenario")
+            }.trim()
+        }
+        val suppressDefaultTemplate = hasCustomUserSeed()
         return buildString {
-            if (freeformScenario.isNotBlank()) {
-                appendLine("RAW IDEA SPARK:\n$freeformScenario\n")
+            appendLine("EXPANSION MODE: ${expansionMode.label} — ${expansionMode.subtitle}")
+            if (storyArchetype.isNotBlank()) {
+                appendLine("STORY ARCHETYPE: $storyArchetype")
             }
-            if (genre.isNotBlank()) appendLine("GENRE: $genre ($subgenre) | ERA: $era")
-            if (vibes.isNotBlank()) appendLine("ATMOSPHERE & VIBES: $vibes")
-            if (conflict.isNotBlank()) appendLine("CENTRAL CONFLICT: $conflict")
-            if (strangeFactor.isNotBlank()) appendLine("STRANGE FACTOR / HOOK: $strangeFactor")
-            if (protagonist.isNotBlank()) appendLine("PROTAGONIST ROLE: $protagonist")
-            if (mustInclude.isNotBlank()) appendLine("MUST INCLUDE: $mustInclude")
-            if (avoid.isNotBlank()) appendLine("AVOID: $avoid")
-            if (hardRules.isNotBlank()) appendLine("HARD WORLD RULES: $hardRules")
+            if (lockedCanonEntities.isNotEmpty()) {
+                appendLine("LOCKED CANON PROPER NOUNS & SPECIFICS (DO NOT RENAME OR REPLACE — USE VERBATIM): ${lockedCanonEntities.joinToString(", ")}")
+            }
+            if (freeformScenario.isNotBlank()) {
+                appendLine("\nAUTHOR'S ORIGINAL PREMISE & SPECIFICS (PRIMARY SOURCE OF TRUTH):\n$freeformScenario\n")
+            }
+            if (storyPillars.isNotEmpty()) {
+                appendLine("STORY-TAILORED WORLD PILLARS:")
+                storyPillars.forEachIndexed { idx, pillar ->
+                    appendLine("${idx + 1}. [${pillar.categoryHint}] ${pillar.title}: ${pillar.content}")
+                }
+                appendLine()
+            }
+            val cleanGenre = if (suppressDefaultTemplate && genre == "Arcane Clockwork Noir") "" else genre
+            val cleanSub = if (suppressDefaultTemplate && subgenre == "Political Espionage & Forbidden Metaphysics") "" else subgenre
+            val cleanEra = if (suppressDefaultTemplate && era == "Late Industrial Gilded Eclipse") "" else era
+            if (cleanGenre.isNotBlank() || cleanEra.isNotBlank()) {
+                appendLine("GENRE: $cleanGenre ${if (cleanSub.isNotBlank()) "($cleanSub)" else ""} | ERA: $cleanEra".trim())
+            }
+            if (vibes.isNotBlank() && (!suppressDefaultTemplate || vibes != DEFAULT_TEMPLATE_VIBES)) {
+                appendLine("ATMOSPHERE & VIBES: $vibes")
+            }
+            if (conflict.isNotBlank() && (!suppressDefaultTemplate || conflict != DEFAULT_TEMPLATE_CONFLICT)) {
+                appendLine("CENTRAL CONFLICT: $conflict")
+            }
+            if (strangeFactor.isNotBlank() && (!suppressDefaultTemplate || strangeFactor != DEFAULT_TEMPLATE_STRANGE)) {
+                appendLine("UNIQUE HOOK / DYNAMICS: $strangeFactor")
+            }
+            if (protagonist.isNotBlank() && (!suppressDefaultTemplate || protagonist != DEFAULT_TEMPLATE_PROTAGONIST)) {
+                appendLine("PROTAGONIST ROLE: $protagonist")
+            }
+            if (mustInclude.isNotBlank() && (!suppressDefaultTemplate || mustInclude != DEFAULT_TEMPLATE_MUST_INCLUDE)) {
+                appendLine("MUST INCLUDE: $mustInclude")
+            }
+            if (avoid.isNotBlank()) {
+                appendLine("AVOID: $avoid")
+            }
+            if (hardRules.isNotBlank() && (!suppressDefaultTemplate || hardRules != DEFAULT_TEMPLATE_RULES)) {
+                appendLine("CORE WORLD / STORY RULES: $hardRules")
+            }
             appendLine("SPECULATIVE GATE: ${speculativeMode.label} (${speculativeIntensity.label})")
         }.trim()
     }
@@ -190,6 +275,9 @@ data class ConfigRecommendation(
     val rationale: String,
     val impact: String, // "HIGH", "MEDIUM", "LOW"
     val moduleToEnable: ForgeModule? = null,
+    val modulesToDisable: Set<ForgeModule> = emptySet(),
+    val recommendedModulesSet: Set<ForgeModule>? = null,
+    val recommendedSpeculativeMode: SpeculativeMode? = null,
     val sliderKey: String? = null,
     val sliderTargetValue: Int? = null,
     val selected: Boolean = true

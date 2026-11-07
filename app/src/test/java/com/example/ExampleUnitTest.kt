@@ -18,9 +18,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import com.example.ai.GeminiLoreService
+import com.example.model.ForgeModule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class ExampleUnitTest {
@@ -195,5 +198,34 @@ class ExampleUnitTest {
         assertEquals(2, splitEntries.size)
         assertTrue(splitEntries[0].comment.contains("Part 1"))
         assertTrue(splitEntries[1].comment.contains("Part 2"))
+    }
+
+    @Test
+    fun `extractCanonEntitiesFromText and inferStoryArchetypeAndPillars lock academy houses and adapt to slice of life`() {
+        val academyPremise = "Astralith Academy is divided into House Ignis, House Vesper, and House Thalassa."
+        val locked = GeminiLoreService.extractCanonEntitiesFromText(academyPremise, "Astralith Academy")
+        assertTrue(locked.any { it.contains("Astralith Academy") })
+        assertTrue(locked.any { it.contains("House Ignis") })
+        assertTrue(locked.any { it.contains("House Vesper") })
+        assertTrue(locked.any { it.contains("House Thalassa") })
+
+        val (academyArch, academyPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+            worldName = "Astralith Academy",
+            rawText = academyPremise,
+            genreHint = "Magic Academy",
+            lockedEntities = locked
+        )
+        assertTrue(academyArch.contains("Magic Academy"))
+        assertTrue(academyPillars.any { it.categoryHint == "HOUSES" && it.content.contains("House Ignis") })
+
+        val slicePremise = "A cozy slice of life romance in a neighborhood coffee shop with roommates and coworkers."
+        val (sliceArch, slicePillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+            worldName = "Corner Roast",
+            rawText = slicePremise,
+            genreHint = "Slice of Life",
+            lockedEntities = listOf("Corner Roast")
+        )
+        assertTrue(sliceArch.contains("Slice of Life"))
+        assertTrue(slicePillars.none { it.targetModule == ForgeModule.BIOLOGY || it.targetModule == ForgeModule.FOUNDATION })
     }
 }

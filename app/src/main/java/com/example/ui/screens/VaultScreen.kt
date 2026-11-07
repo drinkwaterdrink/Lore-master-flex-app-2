@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Lock
+import com.example.model.PremiseExpansionMode
 import com.example.model.UniverseProject
 import com.example.ui.components.InstrumentActionButton
 import com.example.ui.components.InstrumentBadgeTone
@@ -695,12 +697,13 @@ fun VaultScreen(
         }
     }
 
-    // Create New Project Modal (Blank World vs AI Idea Spark) (P04 / F04)
+    // Create New Project Modal (Flesh Out My Idea vs Quick Idea Spark vs Blank Archive)
     if (showCreateSheet) {
         var newName by remember { mutableStateOf("") }
-        var newGenre by remember { mutableStateOf("Dark Fantasy") }
+        var newGenre by remember { mutableStateOf("Magic Academy / Fantasy") }
         var newDescriptionOrIdea by remember { mutableStateOf("") }
-        var useAiSpark by remember { mutableStateOf(false) }
+        // 0 = Flesh Out My Idea (Lock Specifics), 1 = Quick Idea Spark, 2 = Blank Archive
+        var createMode by remember { mutableStateOf(0) }
 
         AlertDialog(
             onDismissRequest = { showCreateSheet = false },
@@ -708,40 +711,101 @@ fun VaultScreen(
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
             title = {
-                Text(
-                    text = "Initialize New Universe",
-                    style = InstrumentTypeScale.ScreenHeader
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Initialize New Universe",
+                        style = InstrumentTypeScale.ScreenHeader
+                    )
+                    Text(
+                        text = "Choose how you want to start building your world.",
+                        style = InstrumentTypeScale.CaptionMeta,
+                        color = palette.textSecondary
+                    )
+                }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        InstrumentActionButton(
-                            text = "Blank Archive",
-                            isPrimaryCopper = !useAiSpark,
-                            onClick = { useAiSpark = false },
-                            modifier = Modifier.weight(1f)
+                    // 3 Clear Creation Mode Cards
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val modeOptions = listOf(
+                            Triple(
+                                0,
+                                "Flesh Out My Idea (Lock My Specifics)",
+                                "Preserves every Academy, House, Faction & Character name you write and builds story-tailored pillars around them."
+                            ),
+                            Triple(
+                                1,
+                                "Quick Idea Spark (AI Invents Names)",
+                                "Enter a short 1–2 sentence hook or vibe and let the AI invent names, factions, and lore."
+                            ),
+                            Triple(
+                                2,
+                                "Blank Archive (Start Empty)",
+                                "Create a 100% clean slate with 0 entries and build manually at your own pace."
+                            )
                         )
-                        InstrumentActionButton(
-                            text = "AI Idea Spark",
-                            icon = Icons.Default.AutoAwesome,
-                            isPrimaryCopper = useAiSpark,
-                            onClick = { useAiSpark = true },
-                            modifier = Modifier.weight(1f)
-                        )
+                        modeOptions.forEach { (idx, titleText, subText) ->
+                            val isSelected = createMode == idx
+                            val accent = when (idx) {
+                                0 -> palette.eucalyptusReady
+                                1 -> palette.accentCopper
+                                else -> palette.brassConstant
+                            }
+                            Surface(
+                                color = if (isSelected) accent.copy(alpha = 0.15f) else palette.surface1,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) accent else palette.borderStroke
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { createMode = idx }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = when (idx) {
+                                                0 -> Icons.Default.Lock
+                                                1 -> Icons.Default.AutoAwesome
+                                                else -> Icons.Default.Add
+                                            },
+                                            contentDescription = null,
+                                            tint = if (isSelected) accent else palette.textMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = titleText,
+                                            style = InstrumentTypeScale.SubsectionTitle,
+                                            color = if (isSelected) palette.textPrimary else palette.textSecondary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = subText,
+                                        style = InstrumentTypeScale.CaptionMeta,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
                     }
+
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Universe Title") },
-                        placeholder = { Text("e.g., The Ashen Concordat") },
+                        label = { Text("Universe / Academy / Story Title") },
+                        placeholder = { Text("e.g., Astralith Academy, The Ashen Concordat") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (!useAiSpark) {
+                    if (createMode == 2) {
                         OutlinedTextField(
                             value = newGenre,
                             onValueChange = { newGenre = it },
@@ -755,33 +819,61 @@ fun VaultScreen(
                         onValueChange = { newDescriptionOrIdea = it },
                         label = {
                             Text(
-                                if (useAiSpark) "Raw Concept Spark (AI will synthesize rules & DNA)"
-                                else "Premise Summary"
+                                when (createMode) {
+                                    0 -> "Your Idea & Specific Names (Locked Verbatim)"
+                                    1 -> "Quick 1–2 Sentence Concept Spark"
+                                    else -> "Premise Summary (Optional)"
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                when (createMode) {
+                                    0 -> "Paste your idea with any specific names, houses, factions, or rules. The AI will keep every name you write and build story-specific pillars around them..."
+                                    1 -> "e.g., A cozy slice-of-life bakery in a seaside town where customers trade secrets for pastries..."
+                                    else -> "Optional summary for your blank world..."
+                                },
+                                style = InstrumentTypeScale.CaptionMeta
                             )
                         },
                         minLines = 3,
-                        maxLines = 5,
+                        maxLines = 6,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
                 InstrumentActionButton(
-                    text = if (useAiSpark) "Spark & Open AI Forge" else "Create Blank World",
+                    text = when (createMode) {
+                        0 -> "Lock Specifics & Open Guided Forge →"
+                        1 -> "Spark & Open Guided Forge →"
+                        else -> "Create Blank World"
+                    },
                     isPrimaryCopper = true,
                     onClick = {
-                        if (useAiSpark) {
-                            viewModel.createUniverseFromIdeaSpark(
-                                worldName = newName.ifBlank { "New Spark World" },
-                                rawIdea = newDescriptionOrIdea
-                            )
-                        } else {
-                            viewModel.createBlankUniverse(
-                                name = newName.ifBlank { "Untitled Universe" },
-                                genre = newGenre.ifBlank { "Custom Universe" },
-                                description = newDescriptionOrIdea
-                            )
-                            viewModel.setMainTab(MainWorkspaceTab.DESK)
+                        when (createMode) {
+                            0 -> {
+                                viewModel.createUniverseFromIdeaSpark(
+                                    worldName = newName.ifBlank { "New Custom World" },
+                                    rawIdea = newDescriptionOrIdea.ifBlank { newName },
+                                    expansionMode = PremiseExpansionMode.FLESH_OUT_CANON
+                                )
+                            }
+                            1 -> {
+                                viewModel.createUniverseFromIdeaSpark(
+                                    worldName = newName.ifBlank { "New Spark World" },
+                                    rawIdea = newDescriptionOrIdea.ifBlank { newName },
+                                    expansionMode = PremiseExpansionMode.IDEA_SPARK
+                                )
+                            }
+                            else -> {
+                                viewModel.createBlankUniverse(
+                                    name = newName.ifBlank { "Untitled Universe" },
+                                    genre = newGenre.ifBlank { "Custom Universe" },
+                                    description = newDescriptionOrIdea
+                                )
+                                viewModel.setMainTab(MainWorkspaceTab.DESK)
+                            }
                         }
                         showCreateSheet = false
                         onCloseVault()

@@ -24,7 +24,9 @@ import com.example.model.LoreKeywordValidator
 import com.example.model.LumiverseCustomAction
 import com.example.model.LumiverseModulesConfig
 import com.example.model.NamingTaxonomyStyle
+import com.example.model.PremiseExpansionMode
 import com.example.model.PremiseWizardState
+import com.example.model.StoryPillar
 import com.example.model.ProceduralDensity
 import com.example.model.ProceduralPersistence
 import com.example.model.ProceduralSystemType
@@ -988,6 +990,8 @@ object LorebookAndCardCodec {
         // Complete PremiseWizardState serialization
         obj.put("wizardState", JSONObject().apply {
             put("isDetailedMode", project.wizardState.isDetailedMode)
+            put("expansionMode", project.wizardState.expansionMode.name)
+            put("storyArchetype", project.wizardState.storyArchetype)
             put("freeformScenario", project.wizardState.freeformScenario)
             put("genre", project.wizardState.genre)
             put("subgenre", project.wizardState.subgenre)
@@ -1002,6 +1006,18 @@ object LorebookAndCardCodec {
             put("tokenCap", project.wizardState.tokenCap)
             put("speculativeMode", project.wizardState.speculativeMode.name)
             put("speculativeIntensity", project.wizardState.speculativeIntensity.name)
+            put("lockedCanonEntities", JSONArray(project.wizardState.lockedCanonEntities))
+            val pillarsArr = JSONArray()
+            project.wizardState.storyPillars.forEach { p ->
+                pillarsArr.put(JSONObject().apply {
+                    put("id", p.id)
+                    put("title", p.title)
+                    put("categoryHint", p.categoryHint)
+                    put("content", p.content)
+                    put("targetModule", p.targetModule.name)
+                })
+            }
+            put("storyPillars", pillarsArr)
         })
 
         // Complete ForgeConfig serialization
@@ -1206,8 +1222,37 @@ object LorebookAndCardCodec {
                 SpeculativeIntensity.valueOf(wObj.optString("speculativeIntensity", SpeculativeIntensity.MODERATE.name))
             }.getOrDefault(SpeculativeIntensity.MODERATE)
 
+            val expMode = runCatching {
+                PremiseExpansionMode.valueOf(wObj.optString("expansionMode", PremiseExpansionMode.FLESH_OUT_CANON.name))
+            }.getOrDefault(PremiseExpansionMode.FLESH_OUT_CANON)
+            val lockedArr = wObj.optJSONArray("lockedCanonEntities")
+            val lockedEntities = if (lockedArr != null) {
+                (0 until lockedArr.length()).mapNotNull { lockedArr.optString(it).takeIf { s -> s.isNotBlank() } }
+            } else emptyList()
+            val pillarsArr = wObj.optJSONArray("storyPillars")
+            val parsedPillars = mutableListOf<StoryPillar>()
+            if (pillarsArr != null) {
+                for (i in 0 until pillarsArr.length()) {
+                    val po = pillarsArr.optJSONObject(i) ?: continue
+                    val mod = runCatching {
+                        ForgeModule.valueOf(po.optString("targetModule", ForgeModule.FOUNDATION.name))
+                    }.getOrDefault(ForgeModule.FOUNDATION)
+                    parsedPillars.add(
+                        StoryPillar(
+                            id = po.optString("id", java.util.UUID.randomUUID().toString()),
+                            title = po.optString("title", "Story Pillar ${i + 1}"),
+                            categoryHint = po.optString("categoryHint", "LORE"),
+                            content = po.optString("content", ""),
+                            targetModule = mod
+                        )
+                    )
+                }
+            }
+
             PremiseWizardState(
                 isDetailedMode = wObj.optBoolean("isDetailedMode", true),
+                expansionMode = expMode,
+                storyArchetype = wObj.optString("storyArchetype", ""),
                 freeformScenario = wObj.optString("freeformScenario", ""),
                 genre = wObj.optString("genre", genre),
                 subgenre = wObj.optString("subgenre", ""),
@@ -1221,7 +1266,9 @@ object LorebookAndCardCodec {
                 hardRules = wObj.optString("hardRules", ""),
                 tokenCap = wObj.optInt("tokenCap", 3500),
                 speculativeMode = specMode,
-                speculativeIntensity = specIntensity
+                speculativeIntensity = specIntensity,
+                lockedCanonEntities = lockedEntities,
+                storyPillars = parsedPillars
             )
         } else PremiseWizardState(genre = genre)
 

@@ -24,12 +24,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.Button
@@ -39,6 +43,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,7 +52,9 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +74,7 @@ import com.example.model.ForgeConfig
 import com.example.model.ForgeGenerationTarget
 import com.example.model.ForgeModule
 import com.example.model.NamingTaxonomyStyle
+import com.example.model.PremiseExpansionMode
 import com.example.model.PremiseWizardState
 import com.example.model.ProceduralDensity
 import com.example.model.ProceduralPersistence
@@ -74,6 +82,7 @@ import com.example.model.ProceduralSystemType
 import com.example.model.ProceduralWeightMode
 import com.example.model.SpeculativeIntensity
 import com.example.model.SpeculativeMode
+import com.example.model.StoryPillar
 import com.example.model.TargetPlatform
 import com.example.model.WorldDnaAnalysis
 import com.example.ui.components.EntityTypeBadge
@@ -103,11 +112,17 @@ fun ForgeWizardScreen(
         "04 / EXPORT"
     )
     val currentStage = uiState.forgeStage.coerceIn(0, 3)
+    val scrollState = rememberScrollState()
+
+    // Always scroll smoothly to the top when advancing stages (e.g. clicking Apply AI Recommendations & Continue)
+    LaunchedEffect(currentStage) {
+        scrollState.animateScrollTo(0)
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -190,9 +205,12 @@ fun ForgeWizardScreen(
         // ====================================================================
         when (currentStage) {
             0 -> ForgeStageOneSeedAndDna(
-                rawIdeaInput = uiState.rawIdeaInput,
+                rawIdeaInput = uiState.rawIdeaInput.ifBlank { project.wizardState.freeformScenario },
                 onUpdateRawIdea = viewModel::updateRawIdeaInput,
-                onFleshOutIdea = { viewModel.fleshOutCurrentWorldIdea(uiState.rawIdeaInput) },
+                onFleshOutIdea = {
+                    val effectiveText = uiState.rawIdeaInput.ifBlank { project.wizardState.freeformScenario }
+                    viewModel.fleshOutCurrentWorldIdea(effectiveText)
+                },
                 wizard = project.wizardState,
                 dna = project.dnaAnalysis,
                 seedMarkdown = uiState.generatedSeedMarkdown,
@@ -200,6 +218,7 @@ fun ForgeWizardScreen(
                 onUpdateWizard = viewModel::updatePremiseWizard,
                 onSynthesizeSeed = viewModel::generateScenarioSeedFromWizard,
                 onAnalyzeDna = viewModel::runWorldDnaAnalysis,
+                onToggleRecommendation = viewModel::toggleDnaRecommendation,
                 onApplyRecommendations = viewModel::applyDnaRecommendations,
                 onBackStage = { if (currentStage > 0) viewModel.setForgeStage(currentStage - 1) },
                 onNextStage = { viewModel.setForgeStage(1) }
@@ -306,13 +325,18 @@ private fun ForgeStageOneSeedAndDna(
     onUpdateWizard: (PremiseWizardState) -> Unit,
     onSynthesizeSeed: () -> Unit,
     onAnalyzeDna: () -> Unit,
+    onToggleRecommendation: (String) -> Unit,
     onApplyRecommendations: () -> Unit,
     onBackStage: () -> Unit,
     onNextStage: () -> Unit
 ) {
     val c = LoreMasterThemeTokens.colors
+    var customEntityInput by remember { mutableStateOf("") }
+    var editingPillarId by remember { mutableStateOf<String?>(null) }
+    var showAllExtractedEntities by remember { mutableStateOf(false) }
+    var isScenarioSeedExpanded by remember { mutableStateOf(false) }
 
-    // Primary Stage 01 Panel (.forge-panel — exact Prototype match)
+    // Primary Stage 01 Panel (.forge-panel — Streamlined Unified Workflow)
     Surface(
         color = c.surface1,
         shape = RoundedCornerShape(12.dp),
@@ -332,7 +356,7 @@ private fun ForgeStageOneSeedAndDna(
                     color = c.accentCopper
                 )
                 Text(
-                    text = "Seed & DNA",
+                    text = "Seed & Story Pillars",
                     style = InstrumentTypeScale.SectionHeader.copy(
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -341,16 +365,78 @@ private fun ForgeStageOneSeedAndDna(
                     color = c.textPrimary
                 )
                 Text(
-                    text = "Describe the setting, constraints, and its central tension. Keep it raw; the next step shapes structure.",
+                    text = "Step 1: Choose whether to lock your specifics or spark from a short hook. Step 2: Tap Analyze below to lock names & generate story-tailored pillars.",
                     style = InstrumentTypeScale.BodyCopy.copy(fontSize = 13.sp, lineHeight = 19.sp),
                     color = c.textSecondary
+                )
+            }
+
+            // 2-Mode Toggle: Flesh Out My Idea (Lock Specifics) vs. Quick Idea Spark
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "HOW SHOULD AI HANDLE YOUR IDEA?",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.textSecondary
+                )
+                Surface(
+                    color = c.bgPrimary,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, c.borderStrong),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PremiseExpansionMode.entries.forEach { mode ->
+                            val selected = wizard.expansionMode == mode
+                            Surface(
+                                color = if (selected) Color(0xFFF2ECE0) else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onUpdateWizard(wizard.copy(expansionMode = mode)) }
+                                    .testTag("premise_expansion_mode_${mode.name}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (mode == PremiseExpansionMode.FLESH_OUT_CANON) Icons.Default.Lock else Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (selected) Color(0xFF222931) else c.textSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = mode.label,
+                                        style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) Color(0xFF222931) else c.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = wizard.expansionMode.subtitle,
+                    style = InstrumentTypeScale.CaptionMeta,
+                    color = if (wizard.expansionMode == PremiseExpansionMode.FLESH_OUT_CANON) c.eucalyptusReady else c.accentCopper
                 )
             }
 
             // .field 1: WORLD SEED / RAW IDEA
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
-                    text = "WORLD SEED / RAW IDEA",
+                    text = if (wizard.expansionMode == PremiseExpansionMode.FLESH_OUT_CANON) {
+                        "YOUR PREMISE & SPECIFICS (NAMES, HOUSES & LORE LOCKED VERBATIM)"
+                    } else {
+                        "WORLD SEED / QUICK IDEA SPARK"
+                    },
                     style = InstrumentTypeScale.MonoBadge,
                     color = c.textSecondary
                 )
@@ -359,13 +445,17 @@ private fun ForgeStageOneSeedAndDna(
                     onValueChange = onUpdateRawIdea,
                     placeholder = {
                         Text(
-                            text = "A coastal city-state built around an underground tram network where every tunnel crosses an older ritual boundary...",
+                            text = if (wizard.expansionMode == PremiseExpansionMode.FLESH_OUT_CANON) {
+                                "Describe your world and any specific names (e.g., 'Astralith Academy has four houses: House Ignis, House Vesper, House Solis, and House Thalassa...'). Every name you write here will be preserved verbatim and built upon."
+                            } else {
+                                "A coastal city-state built around an underground tram network where every tunnel crosses an older ritual boundary..."
+                            },
                             style = InstrumentTypeScale.BodyStandard,
                             color = c.textMuted
                         )
                     },
                     minLines = 4,
-                    maxLines = 7,
+                    maxLines = 8,
                     shape = RoundedCornerShape(9.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -373,7 +463,7 @@ private fun ForgeStageOneSeedAndDna(
                 )
             }
 
-            // .field 2: TONE / GENRE (Full width so long text is never cut off)
+            // .field 2: TONE / GENRE + REALISM GATE
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(
                     text = "TONE / GENRE",
@@ -385,7 +475,7 @@ private fun ForgeStageOneSeedAndDna(
                     onValueChange = { onUpdateWizard(wizard.copy(genre = it)) },
                     placeholder = {
                         Text(
-                            text = "Gilded Industrial / Occult Tramway",
+                            text = "Magic Academy / Slice of Life / Dark Fantasy",
                             style = InstrumentTypeScale.BodyStandard,
                             color = c.textMuted
                         )
@@ -395,10 +485,742 @@ private fun ForgeStageOneSeedAndDna(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+
+            // Speculative Realism Gate (Inline pill bar so users don't have to hunt for it)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "WORLD REALISM GATE",
+                    style = InstrumentTypeScale.MonoBadge,
+                    color = c.textSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SpeculativeMode.entries.forEach { mode ->
+                        val isSelected = wizard.speculativeMode == mode
+                        Surface(
+                            color = if (isSelected) c.copperPrimary.copy(alpha = 0.18f) else c.bgSecondary,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (isSelected) c.copperPrimary else c.borderStroke),
+                            modifier = Modifier
+                                .clickable { onUpdateWizard(wizard.copy(speculativeMode = mode)) }
+                                .testTag("speculative_mode_${mode.name}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = c.copperPrimary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = mode.label,
+                                    style = InstrumentTypeScale.CaptionLabel,
+                                    color = if (isSelected) c.textPrimary else c.textSecondary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ONE Unified Primary Action Button (replaces the old 3 confusing buttons)
+            Button(
+                onClick = onFleshOutIdea,
+                enabled = rawIdeaInput.isNotBlank() || wizard.freeformScenario.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = c.copperPrimary,
+                    contentColor = Color(0xFF17120E)
+                ),
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("flesh_out_idea_button")
+            ) {
+                Icon(
+                    imageVector = if (wizard.expansionMode == PremiseExpansionMode.FLESH_OUT_CANON) Icons.Default.Lock else Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (wizard.expansionMode == PremiseExpansionMode.FLESH_OUT_CANON) {
+                        "Analyze & Flesh Out My Idea (Lock My Specifics)"
+                    } else {
+                        "Spark & Expand into Story Pillars + World DNA"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = "Runs everything in one step: locks your specific names, creates story-tailored pillar categories, and prepares Stage 2 module recommendations.",
+                style = InstrumentTypeScale.CaptionMeta,
+                color = c.textMuted
+            )
         }
     }
 
-    // Prototype Stage 01 Bottom Navigation Row (.between: Back | Continue) right below .forge-panel
+    // Story-Tailored Dynamic Pillars & Locked Canon Entities Card
+    if (wizard.storyPillars.isNotEmpty() || wizard.lockedCanonEntities.isNotEmpty()) {
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentStripeColor = c.eucalyptusReady
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "STEP 2 / REVIEW LOCKED CANON & STORY PILLARS",
+                        style = InstrumentTypeScale.KickerLabel,
+                        color = c.eucalyptusReady
+                    )
+                    Text(
+                        text = wizard.storyArchetype.ifBlank { "Custom Story Structure" },
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
+                    )
+                }
+                Surface(
+                    color = c.eucalyptusReady.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, c.eucalyptusReady.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "${wizard.lockedCanonEntities.size} LOCKED · ${wizard.storyPillars.size} PILLARS",
+                        style = InstrumentTypeScale.MonoBadge,
+                        color = c.eucalyptusReady,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Prominent Top CTA so user never has to scroll past 28 entities to proceed!
+            Button(
+                onClick = onApplyRecommendations,
+                colors = ButtonDefaults.buttonColors(containerColor = c.eucalyptusReady),
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("apply_dna_recommendations_top_button")
+            ) {
+                Text(
+                    text = "Apply AI Recommendations & Continue to Blueprint →",
+                    color = Color(0xFF0F1915),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = c.borderStroke)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Locked Canon Entities Section
+            Text(
+                text = "LOCKED CANON SPECIFICS (${wizard.lockedCanonEntities.size} — Guaranteed Dedicated Entries):",
+                style = InstrumentTypeScale.MonoBadge,
+                color = c.accentCopper
+            )
+            Text(
+                text = "These exact names (Academy, Houses, Factions, Characters, Places) will NEVER be renamed or rerolled.",
+                style = InstrumentTypeScale.CaptionMeta,
+                color = c.textSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            if (wizard.lockedCanonEntities.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    wizard.lockedCanonEntities.forEach { entityName ->
+                        Surface(
+                            color = c.surface2,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, c.accentCopper.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = c.accentCopper,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = entityName,
+                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = c.textPrimary
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove locked entity",
+                                    tint = c.textMuted,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .clickable {
+                                            onUpdateWizard(
+                                                wizard.copy(
+                                                    lockedCanonEntities = wizard.lockedCanonEntities - entityName
+                                                )
+                                            )
+                                        }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            // Quick input to manually lock any additional name (e.g. a House or Academy name)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = customEntityInput,
+                    onValueChange = { customEntityInput = it },
+                    placeholder = { Text("Add a specific Academy, House, or Character name to lock...", style = InstrumentTypeScale.CaptionMeta) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = {
+                        val trimmed = customEntityInput.trim()
+                        if (trimmed.isNotEmpty() && trimmed !in wizard.lockedCanonEntities) {
+                            onUpdateWizard(
+                                wizard.copy(lockedCanonEntities = wizard.lockedCanonEntities + trimmed)
+                            )
+                            customEntityInput = ""
+                        }
+                    },
+                    enabled = customEntityInput.isNotBlank(),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Lock Name")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = c.borderStroke)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Compact, Expand-on-Tap Story-Tailored Pillars List
+            Text(
+                text = "STORY-TAILORED PILLAR CATEGORIES (${wizard.storyPillars.size}):",
+                style = InstrumentTypeScale.MonoBadge,
+                color = c.eucalyptusReady
+            )
+            Text(
+                text = "Tailored to your story archetype (tap any pillar to edit its title or canon notes).",
+                style = InstrumentTypeScale.CaptionMeta,
+                color = c.textSecondary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            wizard.storyPillars.forEachIndexed { idx, pillar ->
+                val isEditing = editingPillarId == pillar.id
+                Surface(
+                    color = c.bgSecondary,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isEditing) c.eucalyptusReady else c.borderStroke),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clickable { editingPillarId = if (isEditing) null else pillar.id }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    color = c.copperPrimary.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(5.dp),
+                                    border = BorderStroke(1.dp, c.copperPrimary.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = pillar.categoryHint,
+                                        style = InstrumentTypeScale.MonoBadge,
+                                        color = c.copperPrimary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = pillar.title,
+                                    style = InstrumentTypeScale.SubsectionTitle,
+                                    color = c.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = if (isEditing) "Done" else "Edit",
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = c.eucalyptusReady,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        onUpdateWizard(
+                                            wizard.copy(
+                                                storyPillars = wizard.storyPillars.filterNot { it.id == pillar.id }
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove pillar",
+                                        tint = c.textMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isEditing) {
+                            Text(
+                                text = pillar.content,
+                                style = InstrumentTypeScale.CaptionMeta,
+                                color = c.textSecondary,
+                                maxLines = 2
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = pillar.title,
+                                onValueChange = { newTitle ->
+                                    val updatedList = wizard.storyPillars.toMutableList()
+                                    updatedList[idx] = pillar.copy(title = newTitle)
+                                    onUpdateWizard(wizard.copy(storyPillars = updatedList))
+                                },
+                                label = { Text("Pillar Title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = pillar.content,
+                                onValueChange = { newContent ->
+                                    val updatedList = wizard.storyPillars.toMutableList()
+                                    updatedList[idx] = pillar.copy(content = newContent)
+                                    onUpdateWizard(wizard.copy(storyPillars = updatedList))
+                                },
+                                label = { Text("Pillar Details & Canon Notes") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val nextNum = wizard.storyPillars.size + 1
+                    val newPillar = StoryPillar(
+                        title = "Custom Story Pillar #$nextNum",
+                        categoryHint = "CUSTOM",
+                        content = "Describe the specific characters, locations, or rules for this pillar...",
+                        targetModule = ForgeModule.LOCATIONS
+                    )
+                    onUpdateWizard(wizard.copy(storyPillars = wizard.storyPillars + newPillar))
+                    editingPillarId = newPillar.id
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Custom Story Pillar")
+            }
+        }
+    }
+
+    // World DNA & Recommendations Card (Streamlined: Recommendations upfront, Entities collapsible!)
+    if (dna != null) {
+        InstrumentSurfaceCard(
+            modifier = Modifier.fillMaxWidth(),
+            accentStripeColor = c.brassConstant
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "WORLD DNA & STAGE 2 RECOMMENDATIONS",
+                        style = InstrumentTypeScale.KickerLabel,
+                        color = c.brassConstant
+                    )
+                    Text(
+                        text = dna.logline,
+                        style = InstrumentTypeScale.BodyCopy,
+                        color = c.textPrimary
+                    )
+                }
+                IconButton(
+                    onClick = onAnalyzeDna,
+                    modifier = Modifier.testTag("extract_world_dna_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Re-scan World DNA",
+                        tint = c.brassConstant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            val metrics = listOf(
+                "Darkness" to dna.darkness,
+                "Complexity" to dna.complexity,
+                "Mystery" to dna.mystery,
+                "Danger" to dna.danger,
+                "Originality" to dna.originality,
+                "Conflict Density" to dna.conflictDensity
+            )
+            metrics.chunked(3).forEach { rowItems ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                ) {
+                    rowItems.forEach { (name, score) ->
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(name, style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary, maxLines = 1)
+                                Text("$score%", style = InstrumentTypeScale.MonoCode, color = c.brassConstant)
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            LinearProgressIndicator(
+                                progress = { score / 100f },
+                                color = if (score >= 75) c.copperPrimary else c.eucalyptusReady,
+                                trackColor = c.surface2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Story & Module Recommendations FIRST (so user doesn't have to scroll past 28 entities)
+            if (dna.recommendations.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "AI Story & Module Recommendations (${dna.recommendations.count { it.selected }}/${dna.recommendations.size} active):",
+                    style = InstrumentTypeScale.SubsectionTitle,
+                    color = c.eucalyptusReady
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                dna.recommendations.forEach { rec ->
+                    Surface(
+                        color = if (rec.selected) c.eucalyptusReady.copy(alpha = 0.12f) else c.bgSecondary,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (rec.selected) c.eucalyptusReady else c.borderStroke),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .clickable { onToggleRecommendation(rec.id) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Checkbox(
+                                checked = rec.selected,
+                                onCheckedChange = { onToggleRecommendation(rec.id) }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rec.title,
+                                    style = InstrumentTypeScale.SubsectionTitle,
+                                    color = c.textPrimary
+                                )
+                                Text(
+                                    text = rec.rationale,
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = c.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Extracted Entities (shows top 4 + toggle for all)
+            if (dna.extractedEntities.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Extracted Core Entities (${dna.extractedEntities.size}):",
+                        style = InstrumentTypeScale.SubsectionTitle,
+                        color = c.textPrimary
+                    )
+                    if (dna.extractedEntities.size > 4) {
+                        TextButton(onClick = { showAllExtractedEntities = !showAllExtractedEntities }) {
+                            Text(
+                                text = if (showAllExtractedEntities) "Collapse List ▴" else "Show All ${dna.extractedEntities.size} ▾",
+                                style = InstrumentTypeScale.CaptionLabel,
+                                color = c.accentCopper
+                            )
+                        }
+                    }
+                }
+                val visibleEntities = if (showAllExtractedEntities) {
+                    dna.extractedEntities
+                } else {
+                    dna.extractedEntities.take(4)
+                }
+                visibleEntities.forEach { ent ->
+                    Surface(
+                        color = c.bgSecondary,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(1.dp, c.borderStroke),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 5.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(9.dp)
+                        ) {
+                            EntityTypeBadge(type = ent.type)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${ent.name} (${ent.importance})",
+                                    style = InstrumentTypeScale.SubsectionTitle,
+                                    color = c.textPrimary
+                                )
+                                Text(
+                                    text = ent.summary,
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = c.textMuted,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dna.missingPillars.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Suggested World-Building Additions:", style = InstrumentTypeScale.KickerLabel, color = c.amberWarn)
+                dna.missingPillars.take(4).forEach { gap ->
+                    Text("• $gap", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onApplyRecommendations,
+                    colors = ButtonDefaults.buttonColors(containerColor = c.eucalyptusReady),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("apply_dna_recommendations_button")
+                ) {
+                    Text(
+                        "Apply AI Recommendations & Continue →",
+                        color = Color(0xFF0F1915),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = onNextStage,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Skip to Stage 2")
+                }
+            }
+        }
+    }
+
+    // Optional Accordion: Prose Scenario Seed & Extra Constraints (Must Include / Avoid / Hard Rules)
+    ProgressiveDisclosureAccordion(
+        title = "Optional: Prose Scenario Overview & Extra Canon Constraints",
+        summary = "Hard Rules, Must-Include/Avoid & Optional Narrative Seed",
+        initiallyExpanded = false,
+        testTag = "forge_premise_pillars_accordion"
+    ) {
+        Text(
+            text = "Need quick inspiration? Tap a sample starter:",
+            style = InstrumentTypeScale.CaptionMeta,
+            color = c.textSecondary
+        )
+        val quickSparks = listOf(
+            "Arcane Noir" to "A rain-slicked clockwork metropolis where memories are bottled as legal tender and private investigators hunt memory-forgers.",
+            "Starfall Sanctum" to "An orbital monastic archive circling a dying white dwarf where rival houses duel with relic-code.",
+            "Hollow Crown" to "A gothic plague-quarantined kingdom where immortal regents lease their royal bloodline to mercenary knights."
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            quickSparks.forEach { (label, sparkText) ->
+                FilterChip(
+                    selected = rawIdeaInput == sparkText,
+                    onClick = { onUpdateRawIdea(sparkText) },
+                    label = { Text(label, style = InstrumentTypeScale.CaptionLabel) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = wizard.vibes,
+            onValueChange = { onUpdateWizard(wizard.copy(vibes = it)) },
+            label = { Text("ATMOSPHERE / VIBES") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = wizard.protagonist,
+            onValueChange = { onUpdateWizard(wizard.copy(protagonist = it)) },
+            label = { Text("Player / {{user}} Role") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = wizard.hardRules,
+            onValueChange = { onUpdateWizard(wizard.copy(hardRules = it)) },
+            label = { Text("Hard Non-Negotiable World Rules") },
+            minLines = 2,
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = wizard.mustInclude,
+                onValueChange = { onUpdateWizard(wizard.copy(mustInclude = it)) },
+                label = { Text("Must Include") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = wizard.avoid,
+                onValueChange = { onUpdateWizard(wizard.copy(avoid = it)) },
+                label = { Text("Strictly Avoid") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        HorizontalDivider(color = c.borderStroke)
+
+        // Optional Prose Scenario Overview Generator
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Optional: Prose Scenario Overview",
+                    style = InstrumentTypeScale.SubsectionTitle,
+                    color = c.textPrimary
+                )
+                Text(
+                    text = "Generates a narrative world bible essay for reading reference (not required for Blueprint).",
+                    style = InstrumentTypeScale.CaptionMeta,
+                    color = c.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onSynthesizeSeed,
+                border = BorderStroke(1.dp, c.eucalyptusReady),
+                shape = RoundedCornerShape(9.dp),
+                modifier = Modifier.testTag("synthesize_seed_button")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = "Synthesize Seed", tint = c.eucalyptusReady, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Write Prose Overview", color = c.eucalyptusReady, style = InstrumentTypeScale.CaptionLabel)
+            }
+        }
+
+        if (seedMarkdown.isNotBlank()) {
+            PorcelainManuscriptCard {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "SYNTHESIZED SCENARIO SEED",
+                        style = InstrumentTypeScale.KickerLabel,
+                        color = c.paperSub
+                    )
+                    TextButton(onClick = { isScenarioSeedExpanded = !isScenarioSeedExpanded }) {
+                        Text(
+                            text = if (isScenarioSeedExpanded) "Collapse Essay ▴" else "Read Full Essay ▾",
+                            style = InstrumentTypeScale.CaptionLabel,
+                            color = c.accentCopper
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isScenarioSeedExpanded) seedMarkdown else seedMarkdown.take(420) + if (seedMarkdown.length > 420) "…" else "",
+                    style = InstrumentTypeScale.BodyProse,
+                    color = c.paperInk
+                )
+            }
+        }
+    }
+
+    // Prototype Stage 01 Bottom Navigation Row (.between: Back | Continue)
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -432,7 +1254,7 @@ private fun ForgeStageOneSeedAndDna(
             border = BorderStroke(1.dp, c.accentCopper),
             modifier = Modifier
                 .height(42.dp)
-                .clickable(onClick = onNextStage)
+                .clickable(onClick = onApplyRecommendations)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -440,7 +1262,7 @@ private fun ForgeStageOneSeedAndDna(
                 modifier = Modifier.padding(horizontal = 16.dp)
             ) {
                 Text(
-                    text = "Continue",
+                    text = "Apply & Continue to Stage 2",
                     style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
                     color = Color(0xFF201B1D)
                 )
@@ -449,435 +1271,6 @@ private fun ForgeStageOneSeedAndDna(
                     style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
                     color = Color(0xFF201B1D)
                 )
-            }
-        }
-    }
-
-    // Collapsible AI Premise & DNA Tools + 8 Premise Pillars
-    ProgressiveDisclosureAccordion(
-        title = "AI Premise Tools, 8 Pillars & Speculative Realism Gate",
-        summary = "${wizard.speculativeMode.label} · ${if (wizard.isDetailedMode) "Detailed" else "Scenario"}",
-        initiallyExpanded = false,
-        testTag = "forge_premise_pillars_accordion"
-    ) {
-        val quickSparks = listOf(
-            "Arcane Noir" to "A rain-slicked clockwork metropolis where memories are bottled as legal tender and private investigators hunt memory-forgers.",
-            "Starfall Sanctum" to "An orbital monastic archive circling a dying white dwarf where rival houses duel with relic-code.",
-            "Hollow Crown" to "A gothic plague-quarantined kingdom where immortal regents lease their royal bloodline to mercenary knights."
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            quickSparks.forEach { (label, sparkText) ->
-                FilterChip(
-                    selected = rawIdeaInput == sparkText,
-                    onClick = { onUpdateRawIdea(sparkText) },
-                    label = { Text(label, style = InstrumentTypeScale.CaptionLabel) }
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = wizard.vibes,
-            onValueChange = { onUpdateWizard(wizard.copy(vibes = it)) },
-            label = { Text("ATMOSPHERE / VIBES") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Button(
-            onClick = onFleshOutIdea,
-            enabled = rawIdeaInput.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = c.copperPrimary,
-                contentColor = Color(0xFF17120E)
-            ),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("flesh_out_idea_button")
-        ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "Flesh Out Idea into Full World Premise & DNA",
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = onSynthesizeSeed,
-                border = BorderStroke(1.dp, c.eucalyptusReady),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("synthesize_seed_button")
-            ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = "Synthesize Seed", tint = c.eucalyptusReady, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("AI Scenario Seed", color = c.eucalyptusReady)
-            }
-            OutlinedButton(
-                onClick = onAnalyzeDna,
-                border = BorderStroke(1.dp, c.copperPrimary),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("extract_world_dna_button")
-            ) {
-                Icon(Icons.Default.Science, contentDescription = "Analyze DNA", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Extract World DNA", color = c.copperPrimary)
-            }
-        }
-
-        if (premiseHistory.isNotEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                Icon(Icons.Default.History, contentDescription = "History", tint = c.textMuted, modifier = Modifier.size(16.dp))
-                premiseHistory.forEach { snap ->
-                    FilterChip(
-                        selected = false,
-                        onClick = { onUpdateWizard(snap.wizardState) },
-                        label = { Text(snap.title) }
-                    )
-                }
-            }
-        }
-
-        if (seedMarkdown.isNotBlank()) {
-            PorcelainManuscriptCard {
-                Text(
-                    text = "SYNTHESIZED SCENARIO SEED",
-                    style = InstrumentTypeScale.KickerLabel,
-                    color = c.paperSub
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = seedMarkdown,
-                    style = InstrumentTypeScale.BodyProse,
-                    color = c.paperInk
-                )
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = if (wizard.isDetailedMode) "Mode: Detailed 8-Pillar Matrix" else "Mode: Freeform Scenario",
-                style = InstrumentTypeScale.SubsectionTitle,
-                color = c.textPrimary
-            )
-            Switch(
-                checked = wizard.isDetailedMode,
-                onCheckedChange = { onUpdateWizard(wizard.copy(isDetailedMode = it)) }
-            )
-        }
-
-        if (wizard.isDetailedMode) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = wizard.subgenre,
-                    onValueChange = { onUpdateWizard(wizard.copy(subgenre = it)) },
-                    label = { Text("Subgenre") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = wizard.era,
-                    onValueChange = { onUpdateWizard(wizard.copy(era = it)) },
-                    label = { Text("Era / Setting") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            OutlinedTextField(
-                value = wizard.conflict,
-                onValueChange = { onUpdateWizard(wizard.copy(conflict = it)) },
-                label = { Text("Central Factional / Narrative Conflict") },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = wizard.strangeFactor,
-                onValueChange = { onUpdateWizard(wizard.copy(strangeFactor = it)) },
-                label = { Text("The Strange Factor / Unique Hook") },
-                minLines = 2,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = wizard.protagonist,
-                onValueChange = { onUpdateWizard(wizard.copy(protagonist = it)) },
-                label = { Text("Player / {{user}} Role") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = wizard.hardRules,
-                onValueChange = { onUpdateWizard(wizard.copy(hardRules = it)) },
-                label = { Text("Hard Non-Negotiable World Rules") },
-                minLines = 2,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = wizard.mustInclude,
-                    onValueChange = { onUpdateWizard(wizard.copy(mustInclude = it)) },
-                    label = { Text("Must Include") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = wizard.avoid,
-                    onValueChange = { onUpdateWizard(wizard.copy(avoid = it)) },
-                    label = { Text("Strictly Avoid") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        } else {
-            OutlinedTextField(
-                value = wizard.freeformScenario,
-                onValueChange = { onUpdateWizard(wizard.copy(freeformScenario = it)) },
-                label = { Text("Freeform Scenario Premise") },
-                placeholder = { Text("Describe your fictional universe, factions, characters, and core mystery...") },
-                minLines = 6,
-                maxLines = 12,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        HorizontalDivider(color = c.borderStroke)
-
-        Text(
-            text = "Speculative Realism Gate (${wizard.speculativeMode.label}):",
-            style = InstrumentTypeScale.SubsectionTitle,
-            color = c.textPrimary
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            SpeculativeMode.entries.forEach { mode ->
-                val isSelected = wizard.speculativeMode == mode
-                Surface(
-                    color = if (isSelected) c.copperPrimary.copy(alpha = 0.18f) else c.bgSecondary,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (isSelected) c.copperPrimary else c.borderStroke),
-                    modifier = Modifier
-                        .clickable { onUpdateWizard(wizard.copy(speculativeMode = mode)) }
-                        .testTag("speculative_mode_${mode.name}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                tint = c.copperPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                        }
-                        Text(
-                            text = mode.label,
-                            style = InstrumentTypeScale.CaptionLabel,
-                            color = if (isSelected) c.textPrimary else c.textSecondary,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        )
-                    }
-                }
-            }
-        }
-
-        if (wizard.speculativeMode == SpeculativeMode.SPECULATIVE) {
-            Text(
-                text = "Speculative Intensity (${wizard.speculativeIntensity.label}):",
-                style = InstrumentTypeScale.KickerLabel,
-                color = c.eucalyptusReady
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                SpeculativeIntensity.entries.forEach { intensity ->
-                    val isSelected = wizard.speculativeIntensity == intensity
-                    Surface(
-                        color = if (isSelected) c.eucalyptusReady.copy(alpha = 0.18f) else c.bgSecondary,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (isSelected) c.eucalyptusReady else c.borderStroke),
-                        modifier = Modifier
-                            .clickable { onUpdateWizard(wizard.copy(speculativeIntensity = intensity)) }
-                            .testTag("speculative_intensity_${intensity.name}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                        ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = c.eucalyptusReady,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Text(
-                                text = intensity.label,
-                                style = InstrumentTypeScale.CaptionLabel,
-                                color = if (isSelected) c.eucalyptusReady else c.textSecondary,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // World DNA Analysis Card
-    if (dna != null) {
-        InstrumentSurfaceCard(
-            modifier = Modifier.fillMaxWidth(),
-            accentStripeColor = c.brassConstant
-        ) {
-            Text(
-                text = "WORLD DNA & VIBE MATRIX",
-                style = InstrumentTypeScale.KickerLabel,
-                color = c.brassConstant
-            )
-            Text(
-                text = dna.logline,
-                style = InstrumentTypeScale.BodyCopy,
-                color = c.textPrimary
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            val metrics = listOf(
-                "Darkness" to dna.darkness,
-                "Complexity" to dna.complexity,
-                "Mystery" to dna.mystery,
-                "Danger" to dna.danger,
-                "Originality" to dna.originality,
-                "Conflict Density" to dna.conflictDensity
-            )
-            metrics.chunked(2).forEach { pair ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 3.dp)
-                ) {
-                    pair.forEach { (name, score) ->
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(name, style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary)
-                                Text("$score%", style = InstrumentTypeScale.MonoCode, color = c.brassConstant)
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            LinearProgressIndicator(
-                                progress = { score / 100f },
-                                color = if (score >= 75) c.copperPrimary else c.eucalyptusReady,
-                                trackColor = c.surface2,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                "Extracted Core Entities (${dna.extractedEntities.size}):",
-                style = InstrumentTypeScale.SubsectionTitle,
-                color = c.textPrimary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            dna.extractedEntities.forEach { ent ->
-                Surface(
-                    color = c.bgSecondary,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, c.borderStroke),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        EntityTypeBadge(type = ent.type)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${ent.name} (${ent.importance})",
-                                style = InstrumentTypeScale.SubsectionTitle,
-                                color = c.textPrimary
-                            )
-                            Text(
-                                text = ent.summary,
-                                style = InstrumentTypeScale.CaptionMeta,
-                                color = c.textMuted
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (dna.missingPillars.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text("Detected World-Building Gaps:", style = InstrumentTypeScale.KickerLabel, color = c.amberWarn)
-                dna.missingPillars.forEach { gap ->
-                    Text("• $gap", style = InstrumentTypeScale.CaptionMeta, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = onApplyRecommendations,
-                    colors = ButtonDefaults.buttonColors(containerColor = c.eucalyptusReady),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("apply_dna_recommendations_button")
-                ) {
-                    Text(
-                        "Apply AI Recommendations & Continue →",
-                        color = Color(0xFF0F1915),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                OutlinedButton(
-                    onClick = onNextStage,
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Skip to Stage 2")
-                }
             }
         }
     }

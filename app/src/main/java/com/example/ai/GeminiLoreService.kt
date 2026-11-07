@@ -18,7 +18,11 @@ import com.example.model.ForgeConfig
 import com.example.model.ForgeGenerationTarget
 import com.example.model.ForgeModule
 import com.example.model.LumiverseModulesConfig
+import com.example.model.PremiseExpansionMode
 import com.example.model.PremiseWizardState
+import com.example.model.SpeculativeIntensity
+import com.example.model.SpeculativeMode
+import com.example.model.StoryPillar
 import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.UniverseProject
@@ -95,10 +99,10 @@ object GeminiLoreService {
 
     // Internal system prompts — never exposed in user-facing textareas
     private const val NENS_NAMING_DIRECTIVE = """
-NENS v3.0 (Narrative Entity Naming System):
-- NEVER use overused AI-default names (e.g., Elara, Kael, Thorne, Vance, Lyra, Aethelgard, Whispering Woods, Shadow Syndicate).
-- Construct culturally grounded, phonetically distinct names drawing from the premise's era, linguistics, and material culture.
-- Pair every faction, landmark, and character with a concrete epithet or sensory hallmark.
+NENS v3.0 (Narrative Entity Naming System & Strict Canon Preservation):
+- CRITICAL RULE #1 (LOCK USER SPECIFICS VERBATIM): Whenever the author's premise includes specific names—such as a named Magic Academy/School, named Houses/Factions/Orders, named Characters, named Locations, or specific magic/world rules—you MUST preserve 100% of those exact names and details verbatim. NEVER rename, reroll, or substitute user-provided names into different ones!
+- Build directly ON TOP OF the author's named concepts (e.g., fleshing out each named House's traits, traditions, dorms, and rivalries).
+- Only when inventing supplementary characters, places, or items that the author did NOT name: avoid overused AI-default names (e.g., Elara, Kael, Thorne, Vance, Lyra, Aethelgard, Whispering Woods, Shadow Syndicate) and construct culturally grounded names that fit the author's established naming style.
 """
 
     private val WRITER_BRACKET_DIRECTIVE = """
@@ -942,10 +946,26 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 universeTitle = project.name,
                 premiseText = wizard.buildEffectivePremise()
             )
+            val lockedCanonList = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(wizard.freeformScenario, project.name))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+
             val systemPrompt = "You are the SillyTavern V2 & Lumiverse Lorebook Architect.\n$NENS_NAMING_DIRECTIVE\n\n$wizardPromptRules"
             val userPrompt = buildString {
                 appendLine("Design a tightly interconnected blueprint of $llmSeedCount Lorebook entries across these enabled modules: ${config.enabledModules.joinToString { it.id }}.")
-                appendLine("IMPORTANT: Include $llmNpcCount NPC entries (module='characters', templateType='CHARACTER') stored directly inside the Lorebook as keyword-triggered entries.")
+                if (lockedCanonList.isNotEmpty()) {
+                    appendLine("\nCRITICAL — MANDATORY AUTHOR CANON ENTITIES (DO NOT RENAME OR REROLL):")
+                    appendLine("The author explicitly created these specific names/houses/institutions/entities: ${lockedCanonList.joinToString(", ")}.")
+                    appendLine("You MUST create dedicated Lorebook entries for EVERY SINGLE ONE of these named specifics first, using their EXACT verbatim names as the entry titles and primary trigger keys! Do NOT invent replacement names for them.")
+                }
+                if (wizard.storyPillars.isNotEmpty()) {
+                    appendLine("\nSTORY-SPECIFIC PILLARS TO COVER:")
+                    wizard.storyPillars.forEachIndexed { idx, p ->
+                        appendLine("${idx + 1}. [${p.categoryHint}] ${p.title}: ${p.content}")
+                    }
+                }
+                appendLine("\nIMPORTANT: Include $llmNpcCount NPC entries (module='characters', templateType='CHARACTER') stored directly inside the Lorebook as keyword-triggered entries.")
                 if (config.enableNpcSplit) {
                     appendLine("3-PART NPC ARCHITECTURE ACTIVE: For major NPCs, plan 3 linked entries per character: '1. Identity' (Name trigger), '2. Presence & Demeanor' (action triggers), and '3. Secrets & Deep Lore' (selective secondary keys).")
                 }
@@ -1876,53 +1896,90 @@ ${wizard.conflict}
 """.trimIndent()
 
     private fun synthesizeMockDna(wizard: PremiseWizardState): WorldDnaAnalysis {
-        return WorldDnaAnalysis(
-            logline = "${wizard.conflict.take(120)} (${wizard.strangeFactor.take(80)})",
-            settingSummary = "${wizard.era} — ${wizard.vibes}",
-            coreConflict = wizard.conflict,
-            themes = listOf("Power & Scarcity", "Forbidden Knowledge", "Fractured Loyalty", "Survival vs Principle"),
-            stakes = "Failure means total institutional erasure or irreversible collapse of the central anomaly.",
-            darkness = 74,
-            complexity = 86,
-            danger = 70,
-            hope = 42,
-            mystery = 90,
-            clarity = 92,
-            originality = 89,
-            conflictDensity = 85,
-            mysteryLoad = 84,
-            castPressure = 68,
-            complexityRisk = 36,
-            extractedEntities = listOf(
-                WorldDnaEntity("Primary Ruling Order", EntryTemplateType.FACTION, "CORE", "Enforces the central law: ${wizard.hardRules.take(70)}"),
-                WorldDnaEntity("Underground Dissidents", EntryTemplateType.FACTION, "CORE", "Exploits the strange factor: ${wizard.strangeFactor.take(70)}"),
-                WorldDnaEntity("Lead Antagonist / Ally", EntryTemplateType.CHARACTER, "CORE", "Directly challenges ${wizard.protagonist.take(60)}"),
-                WorldDnaEntity("The Central Crucible", EntryTemplateType.LOCATION, "MAJOR", "High-tension hub characterized by ${wizard.vibes.take(60)}")
-            ),
-            narrativeHooks = listOf(
-                "How does ${wizard.protagonist.take(50)} survive when violating '${wizard.hardRules.take(60)}'?",
-                "Who secretly profits from '${wizard.strangeFactor.take(60)}'?",
-                "What contraband artifact bridges the two warring factions?"
-            ),
-            missingPillars = listOf(
-                "Lexicon & Street Cant: Specific idioms spoken by locals in ${wizard.era}",
-                "Dynamic Scene Events: Sticky combat/atmospheric triggers when the anomaly surges"
-            ),
-            recommendations = listOf(
-                ConfigRecommendation(
-                    title = "Enable Lexicon & Dynamic Triggers",
-                    rationale = "Adds authentic cultural idioms and active '{{char}} will instantly' behavioral hooks.",
-                    impact = "HIGH",
-                    moduleToEnable = ForgeModule.LEXICON
-                ),
-                ConfigRecommendation(
-                    title = "Set Mystery Slider to 88%",
-                    rationale = "Aligns batch prose generation with your high-intrigue premise.",
-                    impact = "MEDIUM",
-                    sliderKey = "Mystery",
-                    sliderTargetValue = 88
+        val rawPremise = wizard.freeformScenario.ifBlank { wizard.conflict }
+        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremise, wizard.genre))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val archetypeInfo = inferStoryArchetypeAndPillars(
+            worldName = wizard.genre,
+            rawText = rawPremise,
+            genreHint = wizard.genre,
+            lockedEntities = lockedNames
+        )
+
+        val extracted = if (lockedNames.isNotEmpty()) {
+            lockedNames.mapIndexed { idx, name ->
+                val lower = name.lowercase()
+                val inferredType = when {
+                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("council") || lower.contains("faction") -> EntryTemplateType.FACTION
+                    lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("ward") || lower.contains("cafe") || lower.contains("district") -> EntryTemplateType.LOCATION
+                    lower.contains("rule") || lower.contains("law") || lower.contains("magic") || lower.contains("system") -> EntryTemplateType.WORLD_RULE
+                    idx % 3 == 0 -> EntryTemplateType.FACTION
+                    idx % 3 == 1 -> EntryTemplateType.LOCATION
+                    else -> EntryTemplateType.CHARACTER
+                }
+                WorldDnaEntity(
+                    name = name,
+                    type = inferredType,
+                    importance = if (idx < 5) "CORE" else "MAJOR",
+                    summary = "Author-specified canon entity locked directly from your premise."
                 )
-            )
+            }
+        } else {
+            archetypeInfo.second.map { pillar ->
+                WorldDnaEntity(
+                    name = pillar.title,
+                    type = pillar.targetModule.defaultType,
+                    importance = "CORE",
+                    summary = pillar.content.take(110)
+                )
+            }
+        }
+
+        val recommendations = buildStoryTailoredRecommendations(
+            archetype = archetypeInfo.first,
+            rawText = rawPremise,
+            genre = wizard.genre,
+            pillars = wizard.storyPillars.ifEmpty { archetypeInfo.second }
+        )
+
+        val isSliceOfLife = archetypeInfo.first.contains("Slice of Life", ignoreCase = true) ||
+            archetypeInfo.first.contains("Contemporary", ignoreCase = true)
+
+        return WorldDnaAnalysis(
+            logline = "${wizard.conflict.take(140)} (${archetypeInfo.first})",
+            settingSummary = "${wizard.era.ifBlank { archetypeInfo.first }} — ${wizard.vibes}",
+            coreConflict = wizard.conflict.ifBlank { rawPremise.take(180) },
+            themes = if (isSliceOfLife) {
+                listOf("Everyday Connection", "Personal Growth", "Social Chemistry", "Unspoken Tension")
+            } else {
+                listOf("Rivalry & Ambition", "Hidden Legacy", "Tested Loyalties", "Mastery & Consequence")
+            },
+            stakes = if (isSliceOfLife) {
+                "Emotional honesty, shifting relationships, and personal dreams within the social circle."
+            } else {
+                "Standing, survival, and control over the central conflicts of ${wizard.genre}."
+            },
+            darkness = if (isSliceOfLife) 22 else 68,
+            complexity = if (isSliceOfLife) 58 else 86,
+            danger = if (isSliceOfLife) 18 else 70,
+            hope = if (isSliceOfLife) 82 else 48,
+            mystery = if (isSliceOfLife) 40 else 88,
+            clarity = 94,
+            originality = 90,
+            conflictDensity = if (isSliceOfLife) 54 else 85,
+            mysteryLoad = if (isSliceOfLife) 38 else 84,
+            castPressure = 72,
+            complexityRisk = 28,
+            extractedEntities = extracted,
+            narrativeHooks = listOf(
+                "How does ${wizard.protagonist.take(60)} navigate the tension around ${lockedNames.firstOrNull() ?: wizard.genre}?",
+                "What unspoken rivalry or secret connects ${lockedNames.take(3).joinToString(" and ").ifBlank { "the core factions" }}?",
+                "What happens when the core rules of the setting are tested first-hand?"
+            ),
+            missingPillars = archetypeInfo.second.take(2).map { "${it.title}: Expand specific details for ${it.categoryHint}" },
+            recommendations = recommendations
         )
     }
 
@@ -2120,42 +2177,128 @@ ${wizard.conflict}
             it.copy(isCharacterCardCandidate = false)
         }.toMutableList()
 
+        // 0. GUARANTEE every user-locked canon entity & story pillar has a dedicated entry FIRST!
+        val rawPremiseText = wizard.freeformScenario.ifBlank { wizard.conflict }
+        val allLockedCanon = (
+            wizard.lockedCanonEntities +
+                project.dnaAnalysis?.extractedEntities?.map { it.name }.orEmpty() +
+                extractCanonEntitiesFromText(rawPremiseText, project.name)
+            )
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+
+        for (canonName in allLockedCanon) {
+            if (currentList.size >= targetTotal) break
+            val alreadyExists = currentList.any {
+                it.title.contains(canonName, ignoreCase = true) ||
+                    it.primaryKeys.any { k -> k.equals(canonName, ignoreCase = true) }
+            }
+            if (!alreadyExists) {
+                val lower = canonName.lowercase()
+                val (mod, tpl) = when {
+                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") || lower.contains("court") ->
+                        ForgeModule.FACTIONS to EntryTemplateType.FACTION
+                    lower.contains("academy") || lower.contains("school") || lower.contains("university") || lower.contains("hall") || lower.contains("tower") || lower.contains("dorm") || lower.contains("wing") || lower.contains("cafe") || lower.contains("city") ->
+                        ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
+                    lower.contains("magic") || lower.contains("curriculum") || lower.contains("law") || lower.contains("rule") || lower.contains("system") ->
+                        ForgeModule.SYSTEMS to EntryTemplateType.WORLD_RULE
+                    else ->
+                        ForgeModule.FACTIONS to EntryTemplateType.FACTION
+                }
+                val peerRef = allLockedCanon.firstOrNull { !it.equals(canonName, ignoreCase = true) } ?: project.name
+                currentList.add(
+                    0,
+                    BlueprintEntryPlan(
+                        title = canonName,
+                        module = mod,
+                        templateType = tpl,
+                        primaryKeys = listOf(canonName, canonName.lowercase()).distinct(),
+                        secondaryKeys = listOf(project.name, peerRef).distinct(),
+                        shouldMentionEntities = listOf(peerRef),
+                        briefDirective = "Canonical entry for '$canonName' exactly as described in the author's premise. Preserve all author-specified traits, house/faction details, and lore verbatim.",
+                        isCharacterCardCandidate = false
+                    )
+                )
+            }
+        }
+
+        // Also ensure every Story Pillar has at least one dedicated entry if space permits
+        for (pillar in wizard.storyPillars) {
+            if (currentList.size >= targetTotal) break
+            val alreadyCovered = currentList.any { it.title.contains(pillar.title, ignoreCase = true) }
+            if (!alreadyCovered) {
+                val peerRef = allLockedCanon.firstOrNull() ?: project.name
+                currentList.add(
+                    BlueprintEntryPlan(
+                        title = pillar.title,
+                        module = pillar.targetModule,
+                        templateType = pillar.targetModule.defaultType,
+                        primaryKeys = listOf(pillar.title.lowercase(), pillar.categoryHint.lowercase()).distinct(),
+                        secondaryKeys = listOf(project.name, peerRef).distinct(),
+                        shouldMentionEntities = listOf(peerRef),
+                        briefDirective = "Core ${pillar.categoryHint} pillar for ${project.name}: ${pillar.content}",
+                        isCharacterCardCandidate = false
+                    )
+                )
+            }
+        }
+
+        val isSliceOfLife = wizard.storyArchetype.contains("Slice of Life", ignoreCase = true) ||
+            wizard.genre.contains("Slice of Life", ignoreCase = true) ||
+            wizard.speculativeMode == SpeculativeMode.STRICT_REALISM
+        val isAcademy = wizard.storyArchetype.contains("Academy", ignoreCase = true) ||
+            rawPremiseText.contains("academy", ignoreCase = true) ||
+            rawPremiseText.contains("house", ignoreCase = true)
+
         val npcSurnames = listOf(
-            "Korin", "Solis", "Orvath", "Veyra", "Mirek", "Caelum", "Draven", "Sable",
-            "Kestrel", "Tallow", "Oakhaven", "Vane", "Lorentz", "Bram", "Cassian", "Morvane",
-            "Severin", "Halcyon", "Riven", "Calder", "Ilyas", "Nyx", "Sorrel", "Falk", "Zorath"
+            "Vane", "Lorentz", "Cassian", "Morvane", "Severin", "Halcyon", "Calder", "Sorrel",
+            "Ashford", "Thornefield", "Valen", "Mercer", "Kestrel", "Bram", "Linden", "Sterling"
         )
         val npcFirstNames = listOf(
-            "Vespera", "Darian", "Kaelen", "Seraphina", "Gideon", "Isolde", "Corvus", "Mireille",
-            "Lucian", "Talia", "Bastian", "Oriel", "Soren", "Valeria", "Caspian", "Linnea",
-            "Thaddeus", "Evadne", "Malakor", "Rowan", "Cyra", "Alistair", "Freya", "Dorian", "Nadia"
+            "Isolde", "Caspian", "Linnea", "Soren", "Valeria", "Thaddeus", "Evadne", "Rowan",
+            "Alistair", "Freya", "Dorian", "Nadia", "Lucian", "Talia", "Bastian", "Clara"
         )
-        val npcRoles = listOf(
-            "Inquisitorial Archivist", "Renegade Artificer", "Ward Enforcer", "Black-Market Broker",
-            "Chrono-Surgeon", "Syndicate Cipher-Clerk", "Subterranean Guide", "Disgraced Noble",
-            "Relic Smuggler", "Spire Watch Captain", "Underground Apothecary", "Guild Diplomat",
-            "Anomaly Researcher", "Dockside Fixer", "Sanctum Keeper", "Contraband Auditor"
-        )
+        val npcRoles = when {
+            isAcademy -> listOf(
+                "Headmaster & Chancellor", "Senior House Prefect", "Arcane Theory Professor",
+                "Rival House Duelist", "Forbidden Archive Librarian", "Alchemical Lab Instructor",
+                "First-Year Prodigy", "Groundskeeper & Ward-Warden", "Student Council President",
+                "Disgraced Former Scholar", "Dormitory Proctor", "Tournament Champion"
+            )
+            isSliceOfLife -> listOf(
+                "Childhood Best Friend", "Regular Cafe Barista", "Next-Door Neighbor",
+                "Sarcastic Coworker", "Club President", "Local Bookstore Owner",
+                "Ambitious Classmate", "Easygoing Roommate", "Strict Supervisor", "Neighborhood Regular"
+            )
+            else -> listOf(
+                "Faction Envoy", "Master Artificer", "Ward Captain", "Information Broker",
+                "Senior Archivist", "Underground Guide", "Relic Specialist", "Guild Diplomat"
+            )
+        }
 
-        // 1. Ensure we have at least `targetNpcs` CHARACTER entries in the Lorebook
+        // 1. Ensure we have at least `targetNpcs` CHARACTER entries in the Lorebook, anchored to user's Houses/Entities
         var currentNpcCount = currentList.count { it.templateType == EntryTemplateType.CHARACTER }
         var npcIndex = currentNpcCount
         while (currentNpcCount < targetNpcs && currentList.size < targetTotal) {
             val fName = npcFirstNames[npcIndex % npcFirstNames.size]
             val lName = npcSurnames[(npcIndex * 3 + 1) % npcSurnames.size]
             val role = npcRoles[npcIndex % npcRoles.size]
-            val fullName = if (npcIndex >= npcFirstNames.size) "$fName $lName ${npcIndex + 1}" else "$fName $lName"
+            val anchorEntity = if (allLockedCanon.isNotEmpty()) {
+                allLockedCanon[npcIndex % allLockedCanon.size]
+            } else {
+                project.name
+            }
+            val fullName = "$fName $lName"
             currentList.add(
                 BlueprintEntryPlan(
-                    title = "$fullName — $role",
+                    title = "$fullName — $role ($anchorEntity)",
                     module = ForgeModule.CHARACTERS,
                     templateType = EntryTemplateType.CHARACTER,
                     primaryKeys = listOf(fullName, fName.lowercase(), role.lowercase()),
-                    secondaryKeys = listOf(project.name, wizard.genre),
-                    shouldMentionEntities = listOf(
-                        currentList.firstOrNull()?.title?.substringBefore("—")?.trim() ?: project.name
-                    ),
-                    briefDirective = "Lorebook NPC #${npcIndex + 1} ($role) operating within ${project.name}. Entangled with '${wizard.conflict.take(90)}'.",
+                    secondaryKeys = listOf(anchorEntity, project.name),
+                    shouldMentionEntities = listOf(anchorEntity),
+                    briefDirective = "Character ($role) directly affiliated with '$anchorEntity' inside ${project.name}. Ground their personality, relationships, and role in the author's premise.",
                     isCharacterCardCandidate = false
                 )
             )
@@ -2163,41 +2306,58 @@ ${wizard.conflict}
             npcIndex++
         }
 
-        // 2. Fill remaining non-NPC world-building entries up to `targetTotal` across enabled modules
+        // 2. Fill remaining non-NPC entries by expanding on the user's actual locked entities & story pillars!
         val nonCharModules = (config.enabledModules - ForgeModule.CHARACTERS).ifEmpty {
-            setOf(ForgeModule.FOUNDATION, ForgeModule.LOCATIONS, ForgeModule.FACTIONS, ForgeModule.OBJECTS, ForgeModule.DYNAMICS)
+            if (isSliceOfLife) {
+                setOf(ForgeModule.LOCATIONS, ForgeModule.DYNAMICS, ForgeModule.SOCIOLOGY)
+            } else {
+                setOf(ForgeModule.FOUNDATION, ForgeModule.LOCATIONS, ForgeModule.FACTIONS, ForgeModule.OBJECTS, ForgeModule.DYNAMICS)
+            }
         }.toList()
 
-        var fillIdx = currentList.size
+        val expansionAspects = when {
+            isAcademy -> listOf(
+                "Common Room & Dormitory", "Traditions & House Trials", "Signature Spellwork & Curriculum",
+                "Rivalry & Honor Code", "Hallmarks & Founding History", "Restricted Archive & Secrets",
+                "Dueling Grounds & Customs", "Seasonal Banquet & Tournament"
+            )
+            isSliceOfLife -> listOf(
+                "Favorite Hangout & Atmosphere", "Daily Routine & Rituals", "Shared History & Inside Jokes",
+                "Weekend Spot & Local Culture", "Unspoken Tension & Turning Point", "Seasonal Event & Tradition"
+            )
+            else -> listOf(
+                "Inner Sanctum & Stronghold", "Core Doctrine & Customs", "Signature Methods & Tools",
+                "Rivalries & Alliances", "Historical Origins & Scars", "Active Flashpoint & Rumors"
+            )
+        }
+
+        var fillIdx = 0
         while (currentList.size < targetTotal) {
             val mod = nonCharModules[fillIdx % nonCharModules.size]
             val tpl = mod.defaultType
-            val num = fillIdx + 1
-            val anchorPeer = currentList[(fillIdx / 2) % currentList.size.coerceAtLeast(1)]
-                .title.substringBefore("—").substringBefore(":").trim()
-            val entryTitle = when (mod) {
-                ForgeModule.FOUNDATION -> "RULE: World Axiom & Decree #$num"
-                ForgeModule.LOCATIONS -> "District & Landmark #$num of ${project.name}"
-                ForgeModule.FACTIONS -> "Order & Syndicate Cabal #$num"
-                ForgeModule.OBJECTS -> "Relic & Contraband Device #$num"
-                ForgeModule.SYSTEMS -> "Resonance & System Mechanism #$num"
-                ForgeModule.SECRETS -> "Classified Conspiracy Dossier #$num"
-                ForgeModule.DYNAMICS -> "TRIGGER: Dynamic World Event #$num"
-                ForgeModule.LEXICON -> "LEXICON: Cultural Idiom & Cant #$num"
-                ForgeModule.HAZARDS -> "HAZARD: Anomaly Surge & Threat #$num"
-                ForgeModule.HISTORY -> "EPOCH: Historical Chronicle #$num"
-                else -> "${mod.label} Record #$num"
+            val anchorEntity = if (allLockedCanon.isNotEmpty()) {
+                allLockedCanon[fillIdx % allLockedCanon.size]
+            } else if (wizard.storyPillars.isNotEmpty()) {
+                wizard.storyPillars[fillIdx % wizard.storyPillars.size].title
+            } else {
+                project.name
             }
-            val keyBase = entryTitle.substringAfter(":").trim().lowercase()
+            val aspect = expansionAspects[fillIdx % expansionAspects.size]
+            val candidateTitle = "$anchorEntity: $aspect"
+            val finalTitle = if (currentList.any { it.title.equals(candidateTitle, ignoreCase = true) }) {
+                "$anchorEntity — $aspect (${fillIdx + 1})"
+            } else {
+                candidateTitle
+            }
             currentList.add(
                 BlueprintEntryPlan(
-                    title = entryTitle,
+                    title = finalTitle,
                     module = mod,
                     templateType = tpl,
-                    primaryKeys = listOf(keyBase, "${mod.id}_$num", anchorPeer.lowercase()).distinct(),
-                    secondaryKeys = listOf(anchorPeer, project.name),
-                    shouldMentionEntities = listOf(anchorPeer),
-                    briefDirective = "Keyword-triggered ${mod.label} entry for ${project.name} (${wizard.era}), cross-referencing $anchorPeer.",
+                    primaryKeys = listOf(anchorEntity.lowercase(), aspect.substringBefore("&").trim().lowercase()).distinct(),
+                    secondaryKeys = listOf(anchorEntity, project.name),
+                    shouldMentionEntities = listOf(anchorEntity),
+                    briefDirective = "Flesh out the '$aspect' of '$anchorEntity' in ${project.name}, staying 100% faithful to the author's premise.",
                     isCharacterCardCandidate = false
                 )
             )
@@ -2234,67 +2394,57 @@ ${wizard.conflict}
             synthesizeConceptPrimaryCard(project, wizard, config)
         } else null
 
-        val seedPlans = listOf(
-            BlueprintEntryPlan(
-                title = "RULE: ${wizard.hardRules.take(38).ifBlank { "The Iron Resonance Axiom" }}",
-                module = ForgeModule.FOUNDATION,
-                templateType = EntryTemplateType.WORLD_RULE,
-                primaryKeys = listOf("resonance axiom", "hard rule", "anomaly law"),
-                secondaryKeys = listOf("Sovereign Synod", "Vespera Korin"),
-                shouldMentionEntities = listOf("Vespera Korin", "Citadel of Glass"),
-                briefDirective = "Define the core metaphysical constraint: ${wizard.hardRules}"
-            ),
-            BlueprintEntryPlan(
-                title = "Vespera Korin — Inquisitorial Archivist",
-                module = ForgeModule.CHARACTERS,
-                templateType = EntryTemplateType.CHARACTER,
-                primaryKeys = listOf("Vespera Korin", "Vespera", "Archivist Korin"),
-                secondaryKeys = listOf("Citadel of Glass", "Darian Solis"),
-                shouldMentionEntities = listOf("Darian Solis", "Citadel of Glass"),
-                briefDirective = "Lead investigator torn between enforcing the law and uncovering her own redacted ledger.",
-                isCharacterCardCandidate = false
-            ),
-            BlueprintEntryPlan(
-                title = "Darian Solis — Renegade Artificer",
-                module = ForgeModule.CHARACTERS,
-                templateType = EntryTemplateType.CHARACTER,
-                primaryKeys = listOf("Darian Solis", "Darian", "Solis"),
-                secondaryKeys = listOf("Vespera Korin", "Resonance Anchor"),
-                shouldMentionEntities = listOf("Vespera Korin", "Resonance Anchor"),
-                briefDirective = "Underground engineer who built the contraband device carried by {{user}}.",
-                isCharacterCardCandidate = false
-            ),
-            BlueprintEntryPlan(
-                title = "The Citadel of Glass & Lower Sluice",
-                module = ForgeModule.LOCATIONS,
-                templateType = EntryTemplateType.LOCATION,
-                primaryKeys = listOf("Citadel of Glass", "Lower Sluice", "Central District"),
-                secondaryKeys = listOf("Vespera Korin", "Darian Solis"),
-                shouldMentionEntities = listOf("Vespera Korin", "Darian Solis"),
-                briefDirective = "Contrast the gleaming upper spire with the rain-drenched subterranean black market."
-            ),
-            BlueprintEntryPlan(
-                title = "The Resonance Anchor Relic",
-                module = ForgeModule.OBJECTS,
-                templateType = EntryTemplateType.ITEM,
-                primaryKeys = listOf("Resonance Anchor", "contraband relic", "anchor chime"),
-                secondaryKeys = listOf("Darian Solis", "resonance axiom"),
-                shouldMentionEntities = listOf("Darian Solis", "Citadel of Glass"),
-                briefDirective = "Detail the powers, material, and heavy physiological toll of activating the relic."
-            ),
-            BlueprintEntryPlan(
-                title = "TRIGGER: Anomaly Surge & Lockdown",
-                module = ForgeModule.DYNAMICS,
-                templateType = EntryTemplateType.DYNAMIC_TRIGGER,
-                primaryKeys = listOf("activate anchor", "anomaly surge", "breach ward"),
-                secondaryKeys = listOf("Vespera Korin", "Darian Solis"),
-                shouldMentionEntities = listOf("Citadel of Glass"),
-                briefDirective = "Active behavioral instruction when {{user}} triggers the anomaly in conversation."
+        val rawPremiseText = wizard.freeformScenario.ifBlank { wizard.conflict }
+        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremiseText, project.name))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val seedPlans = mutableListOf<BlueprintEntryPlan>()
+        lockedNames.forEach { name ->
+            val lower = name.lowercase()
+            val (mod, tpl) = when {
+                lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") ->
+                    ForgeModule.FACTIONS to EntryTemplateType.FACTION
+                lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("cafe") ->
+                    ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
+                else ->
+                    ForgeModule.FACTIONS to EntryTemplateType.FACTION
+            }
+            val peer = lockedNames.firstOrNull { !it.equals(name, ignoreCase = true) } ?: project.name
+            seedPlans.add(
+                BlueprintEntryPlan(
+                    title = name,
+                    module = mod,
+                    templateType = tpl,
+                    primaryKeys = listOf(name, name.lowercase()).distinct(),
+                    secondaryKeys = listOf(project.name, peer).distinct(),
+                    shouldMentionEntities = listOf(peer),
+                    briefDirective = "Canonical entry for '$name' grounded directly in the author's premise: ${rawPremiseText.take(200)}"
+                )
             )
-        )
+        }
+
+        wizard.storyPillars.forEach { pillar ->
+            if (seedPlans.none { it.title.equals(pillar.title, ignoreCase = true) }) {
+                val peer = lockedNames.firstOrNull() ?: project.name
+                seedPlans.add(
+                    BlueprintEntryPlan(
+                        title = pillar.title,
+                        module = pillar.targetModule,
+                        templateType = pillar.targetModule.defaultType,
+                        primaryKeys = listOf(pillar.title.lowercase(), pillar.categoryHint.lowercase()).distinct(),
+                        secondaryKeys = listOf(project.name, peer),
+                        shouldMentionEntities = listOf(peer),
+                        briefDirective = "Core ${pillar.categoryHint} pillar: ${pillar.content}"
+                    )
+                )
+            }
+        }
+
         val base = ForgeBlueprint(
             universeTitle = project.name,
-            linkingStrategySummary = "Keyword-triggered recursive web linking World Rules -> Lorebook NPCs -> Locations -> Active Triggers.",
+            linkingStrategySummary = "Canon-locked recursive web anchored to your named entities and story pillars.",
             plannedEntries = seedPlans,
             plannedPrimaryCard = plannedCard,
             generationTarget = config.generationTarget,
@@ -2385,6 +2535,45 @@ ${wizard.conflict}
                 )
             }
         }
+        // Always ensure user-locked canon entities are present in extractedEntities!
+        val rawPremise = wizard.freeformScenario.ifBlank { wizard.conflict }
+        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremise, wizard.genre))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        lockedNames.forEach { lockedName ->
+            if (entities.none { it.name.equals(lockedName, ignoreCase = true) }) {
+                val lower = lockedName.lowercase()
+                val inferredType = when {
+                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") -> EntryTemplateType.FACTION
+                    lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("cafe") -> EntryTemplateType.LOCATION
+                    else -> EntryTemplateType.FACTION
+                }
+                entities.add(
+                    0,
+                    WorldDnaEntity(
+                        name = lockedName,
+                        type = inferredType,
+                        importance = "CORE",
+                        summary = "Author-specified canon entity locked verbatim from your premise."
+                    )
+                )
+            }
+        }
+
+        val archetypeInfo = inferStoryArchetypeAndPillars(
+            worldName = wizard.genre,
+            rawText = rawPremise,
+            genreHint = wizard.genre,
+            lockedEntities = lockedNames
+        )
+        val recommendations = buildStoryTailoredRecommendations(
+            archetype = wizard.storyArchetype.ifBlank { archetypeInfo.first },
+            rawText = rawPremise,
+            genre = wizard.genre,
+            pillars = wizard.storyPillars.ifEmpty { archetypeInfo.second }
+        )
+
         return WorldDnaAnalysis(
             logline = json.optString("logline", wizard.conflict),
             settingSummary = json.optString("settingSummary", wizard.vibes),
@@ -2399,7 +2588,7 @@ ${wizard.conflict}
             extractedEntities = entities,
             narrativeHooks = arrToStrings(json.optJSONArray("narrativeHooks")),
             missingPillars = arrToStrings(json.optJSONArray("missingPillars")),
-            recommendations = synthesizeMockDna(wizard).recommendations
+            recommendations = recommendations
         )
     }
 
@@ -2438,21 +2627,34 @@ ${wizard.conflict}
     }
 
     /**
-     * Takes a raw user idea or concept sentence and fleshes it out into a complete
-     * structured PremiseWizardState.
+     * Takes a user idea or detailed premise and fleshes it out into a complete
+     * structured PremiseWizardState — preserving 100% of user-provided proper nouns
+     * (`lockedCanonEntities`) and generating story-tailored `storyPillars`.
      */
     suspend fun fleshOutIdeaSpark(
         worldName: String,
         rawIdea: String,
-        useMockMode: Boolean
+        useMockMode: Boolean,
+        expansionMode: PremiseExpansionMode = PremiseExpansionMode.FLESH_OUT_CANON
     ): Result<PremiseWizardState> {
         val cleanIdea = rawIdea.trim().ifBlank { "A secretive city-state governed by resonance artifacts and rival guilds." }
+        val regexLocked = extractCanonEntitiesFromText(cleanIdea, worldName)
+
         if (useMockMode) {
-            return Result.success(synthesizeMockIdeaSparkWizard(worldName, cleanIdea))
+            return Result.success(synthesizeMockIdeaSparkWizard(worldName, cleanIdea, expansionMode))
         }
         return runCatching {
+            val pillarObjSchema = Schema.obj(
+                properties = mapOf(
+                    "title" to Schema.string("Name of this story-specific pillar"),
+                    "categoryHint" to Schema.string("Short uppercase badge like HOUSES, CURRICULUM, CAMPUS, HANGOUTS, SOCIAL CIRCLE, FACTION, MAGIC"),
+                    "content" to Schema.string("Detailed breakdown building directly on the author's specifics"),
+                    "targetModule" to Schema.string("FOUNDATION, CHARACTERS, LOCATIONS, FACTIONS, OBJECTS, SYSTEMS, SECRETS, DYNAMICS, LEXICON, HAZARDS, HISTORY, or CULTURE")
+                )
+            )
             val schema = Schema.obj(
                 properties = mapOf(
+                    "storyArchetype" to Schema.string("Detected story archetype, e.g., Magic Academy, Slice of Life, Dark Fantasy, Sci-Fi Intrigue"),
                     "genre" to Schema.string(),
                     "subgenre" to Schema.string(),
                     "era" to Schema.string(),
@@ -2460,7 +2662,9 @@ ${wizard.conflict}
                     "conflict" to Schema.string(),
                     "strangeFactor" to Schema.string(),
                     "protagonist" to Schema.string(),
-                    "hardRules" to Schema.string()
+                    "hardRules" to Schema.string(),
+                    "lockedCanonEntities" to Schema.array(Schema.string(), "Every proper noun, Academy name, House name, Faction name, Character name, or Location explicitly mentioned by the user"),
+                    "storyPillars" to Schema.array(pillarObjSchema, "4 to 6 story-specific world pillars tailored to this exact genre/story")
                 )
             )
             val model = Firebase.ai.generativeModel(
@@ -2470,40 +2674,93 @@ ${wizard.conflict}
                     responseSchema = schema
                 }
             )
-            val systemPrompt = "You are the Master World Architect for LoreMaster Flex.\n$NENS_NAMING_DIRECTIVE"
+            val modeDirective = when (expansionMode) {
+                PremiseExpansionMode.FLESH_OUT_CANON ->
+                    "CRITICAL CANON LOCK MODE: The user has provided specific details, names, houses, factions, or lore. You MUST NOT rename, reroll, or replace ANY proper noun or concept the user wrote! Keep 100% of their exact names (Academy name, House names, characters, rules) verbatim and flesh out rich details directly around them."
+                PremiseExpansionMode.IDEA_SPARK ->
+                    "IDEA SPARK MODE: Preserve any names the user explicitly provided verbatim, and invent fitting names for any unstated factions, locations, or characters."
+            }
+            val systemPrompt = "You are the Master World Architect for LoreMaster Flex.\n$modeDirective\n$NENS_NAMING_DIRECTIVE"
             val userPrompt = """
-                The user wants to create a new fictional world named "${worldName.ifBlank { "Untitled World" }}" based on this raw idea spark:
+                The user is building a world named "${worldName.ifBlank { "Untitled World" }}" with the following premise / specifics:
                 "$cleanIdea"
 
-                Flesh out this raw idea into a rich, structured world premise with:
-                - genre: Concise evocative genre (2-4 words)
-                - subgenre: Specific subgenre flavor
-                - era: Setting era and technological/magical baseline
-                - vibes: Sensory atmosphere, textures, and mood keywords
-                - conflict: High-stakes central factional or personal conflict (2 sentences)
-                - strangeFactor: The unique anomaly, twist, or speculative hook that makes this world novel
-                - protagonist: Compelling default role for {{user}} entering this world
-                - hardRules: Immutable metaphysical, technological, or societal law with clear consequences
+                Detected Proper Nouns to Preserve Verbatim: ${regexLocked.joinToString(", ").ifBlank { "Extract all named entities from the text above" }}
+
+                1. Preserve EVERY specific name (Academy name, House names, Faction names, Character names, Location names, Magic systems) verbatim in `lockedCanonEntities` and throughout all fields. NEVER replace or rename what the user came up with!
+                2. Identify `storyArchetype` (e.g., "Magic Academy", "Slice of Life", "Cyberpunk Noir", "High Fantasy", etc.).
+                3. Design 4 to 6 `storyPillars` specifically tailored to this story archetype!
+                   - Example: A Slice of Life story should have pillars like "Local Hangouts & Everyday Spaces", "Social Circle & Relationship Chemistry", "Daily Routines & Work/School", and "Personal Stakes" (NEVER give a Slice of Life story a "Fauna" or "Metaphysical Law" pillar!).
+                   - Example: A Magic Academy story should have pillars for the User's Named Academy & Campus, the User's Named Student Houses & Rivalries, the Arcane Curriculum & Magic System, Faculty & Student Hierarchy, and Campus Mysteries/Trials.
+                4. Also populate `genre`, `subgenre`, `era`, `vibes`, `conflict`, `strangeFactor`, `protagonist`, and `hardRules` while keeping all user-specified names intact.
             """.trimIndent()
 
             val jsonText = executeModelCall(
-                taskTitle = "Fleshing Out Idea Spark into 8 World Pillars",
+                taskTitle = "Fleshing Out Premise & Designing Story-Tailored Pillars",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
                 firebaseModel = model,
                 expectJson = true,
-                jsonInstructionSuffix = """{"genre":"...","subgenre":"...","era":"...","vibes":"...","conflict":"...","strangeFactor":"...","protagonist":"...","hardRules":"..."}"""
+                jsonInstructionSuffix = """{"storyArchetype":"...","genre":"...","subgenre":"...","era":"...","vibes":"...","conflict":"...","strangeFactor":"...","protagonist":"...","hardRules":"...","lockedCanonEntities":["..."],"storyPillars":[{"title":"...","categoryHint":"HOUSES","content":"...","targetModule":"FACTIONS"}]}"""
             )
             val json = extractSafeJsonObject(jsonText)
+            val fallbackWizard = synthesizeMockIdeaSparkWizard(worldName, cleanIdea, expansionMode)
+
+            val llmLockedArr = json.optJSONArray("lockedCanonEntities")
+            val llmLocked = if (llmLockedArr != null) {
+                (0 until llmLockedArr.length()).mapNotNull { llmLockedArr.optString(it).takeIf { s -> s.isNotBlank() } }
+            } else emptyList()
+            val mergedLocked = (regexLocked + llmLocked).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+            val pillarsArr = json.optJSONArray("storyPillars")
+            val parsedPillars = mutableListOf<StoryPillar>()
+            if (pillarsArr != null) {
+                for (i in 0 until pillarsArr.length()) {
+                    val po = pillarsArr.optJSONObject(i) ?: continue
+                    val mod = runCatching {
+                        ForgeModule.valueOf(po.optString("targetModule", ForgeModule.FOUNDATION.name).uppercase())
+                    }.getOrDefault(ForgeModule.FOUNDATION)
+                    val title = po.optString("title", "").trim()
+                    val content = po.optString("content", "").trim()
+                    if (title.isNotEmpty() && content.isNotEmpty()) {
+                        parsedPillars.add(
+                            StoryPillar(
+                                title = title,
+                                categoryHint = po.optString("categoryHint", mod.label.uppercase()),
+                                content = content,
+                                targetModule = mod
+                            )
+                        )
+                    }
+                }
+            }
+            val finalPillars = parsedPillars.ifEmpty { fallbackWizard.storyPillars }
+            val archetype = json.optString("storyArchetype", fallbackWizard.storyArchetype).ifBlank { fallbackWizard.storyArchetype }
+            val isSliceOfLife = archetype.contains("Slice of Life", ignoreCase = true) ||
+                cleanIdea.contains("slice of life", ignoreCase = true)
+
             PremiseWizardState(
-                genre = json.optString("genre", "Speculative Fiction"),
-                subgenre = json.optString("subgenre", "High-Stakes Intrigue"),
-                era = json.optString("era", "Custom Era"),
-                vibes = json.optString("vibes", "Atmospheric, layered, high-contrast"),
-                conflict = json.optString("conflict", cleanIdea),
-                strangeFactor = json.optString("strangeFactor", "Anomalous forces reshape power across the realm."),
-                protagonist = json.optString("protagonist", "{{user}} is a pivotal newcomer holding an unrecorded key to the crisis."),
-                hardRules = json.optString("hardRules", "Every invocation of power leaves an indelible trace on the user.")
+                isDetailedMode = true,
+                expansionMode = expansionMode,
+                storyArchetype = archetype,
+                freeformScenario = cleanIdea, // CRITICAL: Never erase the author's original text!
+                genre = json.optString("genre", fallbackWizard.genre).ifBlank { fallbackWizard.genre },
+                subgenre = json.optString("subgenre", fallbackWizard.subgenre).ifBlank { fallbackWizard.subgenre },
+                era = json.optString("era", fallbackWizard.era).ifBlank { fallbackWizard.era },
+                vibes = json.optString("vibes", fallbackWizard.vibes).ifBlank { fallbackWizard.vibes },
+                conflict = json.optString("conflict", fallbackWizard.conflict).ifBlank { fallbackWizard.conflict },
+                strangeFactor = json.optString("strangeFactor", fallbackWizard.strangeFactor).ifBlank { fallbackWizard.strangeFactor },
+                protagonist = json.optString("protagonist", fallbackWizard.protagonist).ifBlank { fallbackWizard.protagonist },
+                mustInclude = if (mergedLocked.isNotEmpty()) {
+                    "Preserve verbatim: ${mergedLocked.joinToString(", ")}"
+                } else {
+                    fallbackWizard.mustInclude
+                },
+                hardRules = json.optString("hardRules", fallbackWizard.hardRules).ifBlank { fallbackWizard.hardRules },
+                speculativeMode = if (isSliceOfLife) SpeculativeMode.STRICT_REALISM else SpeculativeMode.SPECULATIVE,
+                speculativeIntensity = if (isSliceOfLife) SpeculativeIntensity.MINIMAL else SpeculativeIntensity.MODERATE,
+                lockedCanonEntities = mergedLocked,
+                storyPillars = finalPillars
             )
         }.onFailure { e ->
             if (e is CancellationException) throw e
@@ -2511,18 +2768,407 @@ ${wizard.conflict}
         }
     }
 
-    private fun synthesizeMockIdeaSparkWizard(worldName: String, rawIdea: String): PremiseWizardState {
-        val title = worldName.ifBlank { "The Sovereign Expanse" }
-        return PremiseWizardState(
-            genre = "Speculative Worldbuilding",
-            subgenre = "Factional Intrigue & Mystery",
-            era = "Age of Fractured Alliances",
-            vibes = "Vivid sensory contrast, ancient secrets, high-tension alliances",
-            conflict = "$rawIdea Across $title, rival orders compete to control the fallout while concealing the truth from the public.",
-            strangeFactor = "At the heart of $title lies an unstable phenomenon derived from: ${rawIdea.take(110)}",
-            protagonist = "{{user}} is an independent operative caught at the flashpoint of $title's central crisis.",
-            hardRules = "Power within $title obeys strict conservation: every breakthrough demands an equal sacrifice."
+    private fun synthesizeMockIdeaSparkWizard(
+        worldName: String,
+        rawIdea: String,
+        expansionMode: PremiseExpansionMode = PremiseExpansionMode.FLESH_OUT_CANON
+    ): PremiseWizardState {
+        val lockedEntities = extractCanonEntitiesFromText(rawIdea, worldName)
+        val (archetype, pillars) = inferStoryArchetypeAndPillars(
+            worldName = worldName,
+            rawText = rawIdea,
+            genreHint = worldName,
+            lockedEntities = lockedEntities
         )
+        val isSliceOfLife = archetype.contains("Slice of Life", ignoreCase = true)
+        val isAcademy = archetype.contains("Academy", ignoreCase = true)
+        val primaryTitle = lockedEntities.firstOrNull() ?: worldName.ifBlank { "The Sovereign Expanse" }
+        val entitiesSummary = lockedEntities.joinToString(", ").ifBlank { primaryTitle }
+
+        return PremiseWizardState(
+            isDetailedMode = true,
+            expansionMode = expansionMode,
+            storyArchetype = archetype,
+            freeformScenario = rawIdea,
+            genre = when {
+                isAcademy -> "Magic Academy & Arcane Houses"
+                isSliceOfLife -> "Slice of Life & Interpersonal Drama"
+                else -> "Speculative Worldbuilding"
+            },
+            subgenre = when {
+                isAcademy -> "House Rivalries, Arcane Curriculum & Campus Mysteries"
+                isSliceOfLife -> "Everyday Relationships, Hangouts & Character Chemistry"
+                else -> "Factional Intrigue & Mystery"
+            },
+            era = when {
+                isAcademy -> "Academic Term at $primaryTitle"
+                isSliceOfLife -> "Contemporary / Everyday Life"
+                else -> "Era of $primaryTitle"
+            },
+            vibes = when {
+                isAcademy -> "Grand lecture halls, house banners, dueling courtyards, late-night library secrets"
+                isSliceOfLife -> "Warm neighborhood hangouts, grounded dialogue, everyday routines, personal connection"
+                else -> "Rich atmosphere grounded directly in your premise ($entitiesSummary)"
+            },
+            conflict = rawIdea,
+            strangeFactor = pillars.firstOrNull()?.content ?: "Built directly around your core specifics: $entitiesSummary",
+            protagonist = when {
+                isAcademy -> "{{user}} is a student/newcomer navigating the Houses and curriculum of $primaryTitle."
+                isSliceOfLife -> "{{user}} is a central part of the local social circle navigating daily life and relationships."
+                else -> "{{user}} is directly entangled with $entitiesSummary."
+            },
+            mustInclude = if (lockedEntities.isNotEmpty()) {
+                "Strict Verbatim Canon: ${lockedEntities.joinToString(", ")}"
+            } else {
+                "All specifics from the author's premise"
+            },
+            hardRules = when {
+                isSliceOfLife -> "Grounded realistic interpersonal dynamics—no supernatural, fauna, or metaphysical lore bloat."
+                isAcademy -> "All house structures, academy traditions, and magic rules follow the author's premise ($entitiesSummary)."
+                else -> "Preserve all author-defined entities ($entitiesSummary) and world rules verbatim."
+            },
+            speculativeMode = if (isSliceOfLife) SpeculativeMode.STRICT_REALISM else SpeculativeMode.SPECULATIVE,
+            speculativeIntensity = if (isSliceOfLife) SpeculativeIntensity.MINIMAL else SpeculativeIntensity.MODERATE,
+            lockedCanonEntities = lockedEntities,
+            storyPillars = pillars
+        )
+    }
+
+    /**
+     * Extracts proper nouns, named academies/institutions, named houses/factions, and quoted or capitalized
+     * multi-word entities directly from the user's premise text so they are never lost or renamed.
+     */
+    fun extractCanonEntitiesFromText(rawText: String, worldName: String = ""): List<String> {
+        if (rawText.isBlank()) return emptyList()
+        val found = mutableListOf<String>()
+        val cleanWorld = worldName.trim()
+        if (cleanWorld.isNotEmpty() &&
+            !cleanWorld.equals("New Blank World", ignoreCase = true) &&
+            !cleanWorld.equals("Untitled World", ignoreCase = true) &&
+            !cleanWorld.equals("New Spark World", ignoreCase = true)
+        ) {
+            found.add(cleanWorld)
+        }
+
+        // 1. Explicit patterns like "House X", "X House", "X Academy", "Academy of X", "Order of X", "Clan X", "Club X"
+        val namedGroupRegex = Regex(
+            """\b(?:House\s+of\s+[A-Z][a-zA-Z'-]+|House\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+House|[A-Z][a-zA-Z'-]+\s+Academy|Academy\s+of\s+[A-Z][a-zA-Z'\s-]+|[A-Z][a-zA-Z'-]+\s+University|[A-Z][a-zA-Z'-]+\s+Institute|[A-Z][a-zA-Z'-]+\s+College|Order\s+of\s+[A-Z][a-zA-Z'-]+|Clan\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+Guild|[A-Z][a-zA-Z'-]+\s+Court|[A-Z][a-zA-Z'-]+\s+Hall|[A-Z][a-zA-Z'-]+\s+Tower)\b"""
+        )
+        namedGroupRegex.findAll(rawText).forEach { m ->
+            val candidate = m.value.trim()
+            if (candidate.length in 3..45) found.add(candidate)
+        }
+
+        // 2. Quoted or parenthesized proper names: "Ignis", 'Silver Wing', etc.
+        val quotedRegex = Regex("""["'“”‘’]([A-Z][A-Za-z0-9\s'-]{2,36})["'“”‘’]""")
+        quotedRegex.findAll(rawText).forEach { m ->
+            val candidate = m.groupValues[1].trim()
+            if (candidate.split(" ").size <= 5) found.add(candidate)
+        }
+
+        // 3. Capitalized Proper Noun Phrases (1-3 words) that aren't common sentence-start stopwords
+        val stopwords = setOf(
+            "The", "A", "An", "In", "On", "At", "To", "For", "With", "From", "By", "About", "Into",
+            "Through", "During", "Before", "After", "Above", "Below", "Between", "Under", "Again",
+            "Further", "Then", "Once", "Here", "There", "When", "Where", "Why", "How", "All", "Any",
+            "Both", "Each", "Few", "More", "Most", "Other", "Some", "Such", "No", "Nor", "Not",
+            "Only", "Own", "Same", "So", "Than", "Too", "Very", "Can", "Will", "Just", "Should",
+            "Now", "They", "Their", "Them", "This", "That", "These", "Those", "It", "Its", "Every",
+            "While", "Where", "Because", "Although", "Though", "Since", "Unless", "Until", "Whether",
+            "Students", "Magic", "Academy", "School", "Houses", "House", "Four", "Three", "Five", "Two",
+            "One", "Six", "Seven", "Eight", "World", "Story", "Premise", "Idea", "Player", "User"
+        )
+        val capPhraseRegex = Regex("""\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2})\b""")
+        capPhraseRegex.findAll(rawText).forEach { m ->
+            val phrase = m.groupValues[1].trim()
+            val words = phrase.split(Regex("""\s+"""))
+            val cleanedWords = words.dropWhile { it in stopwords }
+            if (cleanedWords.isNotEmpty()) {
+                val cleanPhrase = cleanedWords.joinToString(" ")
+                if (cleanPhrase.length in 3..38 && cleanPhrase !in stopwords) {
+                    found.add(cleanPhrase)
+                }
+            }
+        }
+
+        return found
+            .map { it.trim().trim(',', '.', ';', ':') }
+            .filter { it.length >= 3 }
+            .distinctBy { it.lowercase() }
+            .take(18)
+    }
+
+    /**
+     * Detects the story archetype (e.g., Magic Academy, Slice of Life, Sci-Fi, Dark Fantasy)
+     * and generates 4 to 5 story-specific Pillar Categories tailored to that exact story type.
+     */
+    fun inferStoryArchetypeAndPillars(
+        worldName: String,
+        rawText: String,
+        genreHint: String,
+        lockedEntities: List<String>
+    ): Pair<String, List<StoryPillar>> {
+        val combined = "$worldName $genreHint $rawText".lowercase()
+        val entitiesListStr = lockedEntities.joinToString(", ").ifBlank { worldName.ifBlank { "the setting" } }
+        val housesFound = lockedEntities.filter {
+            it.contains("house", ignoreCase = true) ||
+                it.contains("clan", ignoreCase = true) ||
+                it.contains("order", ignoreCase = true) ||
+                it.contains("wing", ignoreCase = true) ||
+                it.contains("dorm", ignoreCase = true)
+        }
+        val academyFound = lockedEntities.firstOrNull {
+            it.contains("academy", ignoreCase = true) ||
+                it.contains("school", ignoreCase = true) ||
+                it.contains("university", ignoreCase = true) ||
+                it.contains("college", ignoreCase = true) ||
+                it.contains("institute", ignoreCase = true)
+        } ?: lockedEntities.firstOrNull() ?: worldName.ifBlank { "The Magic Academy" }
+
+        val isSliceOfLife = combined.contains("slice of life") ||
+            combined.contains("coffee shop") ||
+            combined.contains("roommate") ||
+            combined.contains("coworker") ||
+            combined.contains("modern day") ||
+            combined.contains("contemporary") ||
+            combined.contains("sitcom") ||
+            (combined.contains("romance") && !combined.contains("magic") && !combined.contains("fantasy"))
+
+        val isMagicAcademy = combined.contains("academy") ||
+            combined.contains("houses") ||
+            combined.contains("magic school") ||
+            combined.contains("hogwarts") ||
+            combined.contains("dorm") ||
+            combined.contains("headmaster") ||
+            combined.contains("spell") && combined.contains("student")
+
+        val isSciFi = combined.contains("cyberpunk") ||
+            combined.contains("starship") ||
+            combined.contains("orbital") ||
+            combined.contains("colony") ||
+            combined.contains("mecha") ||
+            combined.contains("sci-fi") ||
+            combined.contains("galaxy")
+
+        return when {
+            isSliceOfLife -> {
+                "Slice of Life & Interpersonal Drama" to listOf(
+                    StoryPillar(
+                        title = "Everyday Spaces & Local Hangouts",
+                        categoryHint = "HANGOUTS",
+                        content = "Key everyday locations from your premise ($entitiesListStr) where characters meet, work, and unwind—focused on sensory comfort and grounded atmosphere.",
+                        targetModule = ForgeModule.LOCATIONS
+                    ),
+                    StoryPillar(
+                        title = "Social Circle & Relationship Chemistry",
+                        categoryHint = "SOCIAL CIRCLE",
+                        content = "Interpersonal dynamics, friendships, rivalries, and romantic or comedic chemistry among $entitiesListStr and {{user}}.",
+                        targetModule = ForgeModule.CHARACTERS
+                    ),
+                    StoryPillar(
+                        title = "Daily Routines & Seasonal Moments",
+                        categoryHint = "ROUTINES",
+                        content = "Grounded schedules, shared habits, work/school shifts, and slice-of-life events that trigger natural conversations.",
+                        targetModule = ForgeModule.DYNAMICS
+                    ),
+                    StoryPillar(
+                        title = "Personal Stakes & Emotional Arcs",
+                        categoryHint = "PERSONAL STAKES",
+                        content = "Realistic personal ambitions, unspoken feelings, and grounded life challenges—with zero supernatural, fauna, or metaphysical lore bloat.",
+                        targetModule = ForgeModule.SOCIOLOGY
+                    )
+                )
+            }
+            isMagicAcademy -> {
+                val houseText = if (housesFound.isNotEmpty()) {
+                    "Preserves your exact named Houses/Divisions (${housesFound.joinToString(", ")})—their crests, values, dormitories, and inter-house rivalries."
+                } else {
+                    "Preserves all named Houses and student factions from your premise ($entitiesListStr), detailing their traits, dorms, and rivalries."
+                }
+                "Magic Academy & House Intrigue" to listOf(
+                    StoryPillar(
+                        title = "$academyFound: Campus & Founding Lore",
+                        categoryHint = "ACADEMY",
+                        content = "The architecture, history, great halls, dueling grounds, and forbidden wings of $academyFound exactly as established in your premise.",
+                        targetModule = ForgeModule.LOCATIONS
+                    ),
+                    StoryPillar(
+                        title = "The Student Houses & Faction Rivalries",
+                        categoryHint = "HOUSES",
+                        content = houseText,
+                        targetModule = ForgeModule.FACTIONS
+                    ),
+                    StoryPillar(
+                        title = "Arcane Curriculum & Casting Rules",
+                        categoryHint = "MAGIC & CLASSES",
+                        content = "Core magical disciplines, classroom trials, casting mechanics, and the consequences of breaking academic or arcane rules at $academyFound.",
+                        targetModule = ForgeModule.SYSTEMS
+                    ),
+                    StoryPillar(
+                        title = "Faculty, Prefects & Student Rivals",
+                        categoryHint = "FACULTY & CAST",
+                        content = "Professors, headmaster, house prefects, and peer rivals connected to $entitiesListStr and {{user}}'s academic standing.",
+                        targetModule = ForgeModule.CHARACTERS
+                    ),
+                    StoryPillar(
+                        title = "Grimoires, Relics & Campus Mysteries",
+                        categoryHint = "RELICS & SECRETS",
+                        content = "Signature wands/focuses, restricted archives, house trophies, and the underlying mystery unfolding across $academyFound.",
+                        targetModule = ForgeModule.OBJECTS
+                    )
+                )
+            }
+            isSciFi -> {
+                "Speculative Sci-Fi & Faction Intrigue" to listOf(
+                    StoryPillar(
+                        title = "Sectors, Stations & Key Hubs",
+                        categoryHint = "SECTORS",
+                        content = "Core habitats, districts, and vessels anchored to your specifics ($entitiesListStr).",
+                        targetModule = ForgeModule.LOCATIONS
+                    ),
+                    StoryPillar(
+                        title = "Syndicates, Corporations & Factions",
+                        categoryHint = "FACTIONS",
+                        content = "Power blocs, agendas, and rivalries among the named groups in your premise ($entitiesListStr).",
+                        targetModule = ForgeModule.FACTIONS
+                    ),
+                    StoryPillar(
+                        title = "Technology Baseline & Hard Rules",
+                        categoryHint = "TECH SYSTEMS",
+                        content = "Cybernetics, ship systems, FTL/comms constraints, and operational rules from your premise.",
+                        targetModule = ForgeModule.SYSTEMS
+                    ),
+                    StoryPillar(
+                        title = "Key Operatives, Crew & Contacts",
+                        categoryHint = "CAST",
+                        content = "Major NPCs, allies, and antagonists interacting with {{user}}.",
+                        targetModule = ForgeModule.CHARACTERS
+                    )
+                )
+            }
+            else -> {
+                "Custom World & Faction Canon" to listOf(
+                    StoryPillar(
+                        title = "Core Setting & Landmarks ($primaryTitle)",
+                        categoryHint = "LOCATIONS",
+                        content = "Preserves and fleshes out the primary locations and atmosphere from your premise ($entitiesListStr).",
+                        targetModule = ForgeModule.LOCATIONS
+                    ),
+                    StoryPillar(
+                        title = "Named Factions, Houses & Orders",
+                        categoryHint = "FACTIONS",
+                        content = "Preserves every named group/house/faction in your premise ($entitiesListStr) and builds out their goals and rivalries.",
+                        targetModule = ForgeModule.FACTIONS
+                    ),
+                    StoryPillar(
+                        title = "World Mechanics & Core Rules",
+                        categoryHint = "SYSTEMS & RULES",
+                        content = "Fleshes out the magic, power system, or societal laws defined in your premise without altering your rules.",
+                        targetModule = ForgeModule.SYSTEMS
+                    ),
+                    StoryPillar(
+                        title = "Key Characters & Relationships",
+                        categoryHint = "CHARACTERS",
+                        content = "Key figures, leaders, and companions tied to $entitiesListStr and {{user}}.",
+                        targetModule = ForgeModule.CHARACTERS
+                    )
+                )
+            }
+        }
+    }
+
+    private val primaryTitle: String get() = "Canon Setting"
+
+    /**
+     * Builds actionable Stage 2 configuration & module recommendations tailored to the detected Story Archetype.
+     */
+    fun buildStoryTailoredRecommendations(
+        archetype: String,
+        rawText: String,
+        genre: String,
+        pillars: List<StoryPillar>
+    ): List<ConfigRecommendation> {
+        val combined = "$archetype $genre $rawText".lowercase()
+        val isSliceOfLife = combined.contains("slice of life") ||
+            combined.contains("contemporary") ||
+            combined.contains("coffee shop") ||
+            combined.contains("roommate")
+        val isMagicAcademy = combined.contains("academy") ||
+            combined.contains("houses") ||
+            combined.contains("magic school")
+
+        return when {
+            isSliceOfLife -> {
+                val sliceModules = setOf(
+                    ForgeModule.CHARACTERS,
+                    ForgeModule.LOCATIONS,
+                    ForgeModule.DYNAMICS,
+                    ForgeModule.SOCIOLOGY,
+                    ForgeModule.LEXICON
+                )
+                val bloatModules = ForgeModule.entries.toSet() - sliceModules
+                listOf(
+                    ConfigRecommendation(
+                        title = "Configure Slice-of-Life Modules (Disable Lore/Fauna/Metaphysics Bloat)",
+                        rationale = "Focuses 100% of entries on Characters, Hangouts, Social Dynamics & Everyday Routines while turning off irrelevant World Rules, Hazards & Relics.",
+                        impact = "HIGH",
+                        recommendedModulesSet = sliceModules,
+                        modulesToDisable = bloatModules,
+                        recommendedSpeculativeMode = SpeculativeMode.STRICT_REALISM
+                    ),
+                    ConfigRecommendation(
+                        title = "Tune Tone Axes for Grounded Interpersonal Chemistry",
+                        rationale = "Lowers Darkness/Danger and prioritizes character warmth and everyday social tension.",
+                        impact = "HIGH",
+                        sliderKey = "Mystery",
+                        sliderTargetValue = 35
+                    )
+                )
+            }
+            isMagicAcademy -> {
+                val academyModules = setOf(
+                    ForgeModule.FACTIONS,
+                    ForgeModule.LOCATIONS,
+                    ForgeModule.SYSTEMS,
+                    ForgeModule.CHARACTERS,
+                    ForgeModule.OBJECTS,
+                    ForgeModule.HISTORY,
+                    ForgeModule.DYNAMICS
+                )
+                listOf(
+                    ConfigRecommendation(
+                        title = "Configure Magic Academy Modules (Houses, Campus, Magic & Faculty)",
+                        rationale = "Enables Factions (Student Houses), Locations (Campus/Dorms), Systems (Arcane Curriculum), Characters (Faculty/Rivals), and Objects (Grimoires/Relics) while trimming unrelated modules.",
+                        impact = "HIGH",
+                        recommendedModulesSet = academyModules,
+                        recommendedSpeculativeMode = SpeculativeMode.SPECULATIVE
+                    ),
+                    ConfigRecommendation(
+                        title = "Lock Named Academy & Houses into Blueprint First",
+                        rationale = "Guarantees dedicated Lorebook entries for your named Academy and every named House before generating supporting entries.",
+                        impact = "HIGH",
+                        moduleToEnable = ForgeModule.FACTIONS
+                    )
+                )
+            }
+            else -> {
+                val pillarModules = (pillars.map { it.targetModule }.toSet() + ForgeModule.CHARACTERS + ForgeModule.LOCATIONS)
+                listOf(
+                    ConfigRecommendation(
+                        title = "Match Stage 2 Modules to Your ${pillars.size} Story Pillars",
+                        rationale = "Aligns active world-building modules (${pillarModules.joinToString { it.label }}) directly with your generated story pillars.",
+                        impact = "HIGH",
+                        recommendedModulesSet = pillarModules
+                    ),
+                    ConfigRecommendation(
+                        title = "Enable Dynamic Scene Triggers & Idioms",
+                        rationale = "Adds reactive '{{char}} will instantly' hooks and setting-appropriate dialogue cues.",
+                        impact = "MEDIUM",
+                        moduleToEnable = ForgeModule.DYNAMICS
+                    )
+                )
+            }
+        }
     }
 
     /**
