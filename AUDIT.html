@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LoreMaster Flex — Product &amp; Format Audit</title>
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 48px 32px 96px; max-width: 1040px;
+  font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "Helvetica Neue", Arial, sans-serif;
+  background: #fdfdfc; color: #1a1c22;
+}
+h1 { font-size: 2.1em; line-height: 1.2; margin: 0 0 .35em; letter-spacing: -.02em; }
+h2 { font-size: 1.5em; margin: 2.2em 0 .6em; padding-bottom: .28em;
+     border-bottom: 2px solid #e6e3dc; letter-spacing: -.01em; }
+h3 { font-size: 1.18em; margin: 1.8em 0 .5em; }
+h4 { font-size: 1.02em; margin: 1.5em 0 .4em; }
+p, li { color: #23262e; }
+strong { color: #111; }
+a { color: #0b6e99; text-decoration-thickness: 1px; }
+hr { border: 0; border-top: 1px solid #e2dfd8; margin: 2.5em 0; }
+code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: .875em; background: #f3f1ec; padding: .14em .38em;
+  border-radius: 4px; color: #7a2e0e;
+}
+pre {
+  background: #17191f; color: #e8e6e1; padding: 16px 18px; border-radius: 8px;
+  overflow-x: auto; line-height: 1.5; margin: 1.1em 0;
+}
+pre code { background: none; padding: 0; color: inherit; font-size: .84em; }
+table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: .93em; }
+th, td { border: 1px solid #e2dfd8; padding: 8px 11px; text-align: left; vertical-align: top; }
+th { background: #f5f3ee; font-weight: 650; }
+tbody tr:nth-child(even) { background: #fbfaf7; }
+blockquote {
+  margin: 1.2em 0; padding: .7em 1.1em; border-left: 4px solid #c9c2b4;
+  background: #f7f5f0; color: #3a3d45; border-radius: 0 6px 6px 0;
+}
+blockquote code { background: #eae6dd; }
+ul, ol { padding-left: 1.5em; }
+li { margin: .32em 0; }
+h1 + p strong { color: #333; }
+@media print {
+  body { max-width: none; padding: 0; font-size: 10.5pt; background: #fff; }
+  pre { background: #f2f2f2; color: #111; border: 1px solid #ddd; }
+  h2 { page-break-after: avoid; }
+  table, pre, blockquote { page-break-inside: avoid; }
+  a { color: #000; text-decoration: none; }
+}
+@media (prefers-color-scheme: dark) {
+  body { background: #16181d; color: #dfe2e8; }
+  h2 { border-bottom-color: #2e323b; }
+  p, li { color: #c8ccd4; }
+  strong { color: #fff; }
+  a { color: #6fc4e8; }
+  th, td { border-color: #2e323b; }
+  th { background: #1e2128; }
+  tbody tr:nth-child(even) { background: #1a1d23; }
+  code { background: #23262e; color: #f0a882; }
+  blockquote { background: #1c1f26; border-left-color: #3d434f; color: #c2c7d0; }
+  hr { border-top-color: #2e323b; }
+}
+</style>
+</head>
+<body>
+<h1>LoreMaster Flex — Product &amp; Format Audit</h1>
+<p><strong>Repository:</strong> <code>drinkwaterdrink/Lore-master-flex-app-2</code> @ <code>7be4ca9</code> <strong>Audited:</strong> 2026-11-07 <strong>Scope:</strong> Android/Kotlin (Compose) app for authoring SillyTavern V2/V3 lorebooks and Lumiverse character cards + world books. <strong>Method:</strong> Full source read (34.8k LOC across 40 Kotlin files) verified line-by-line against the <em>actual</em> implementations of the two target consumers:</p>
+<ul>
+<li>SillyTavern <code>public/scripts/world-info.js</code> + <code>src/endpoints/worldinfo.js</code> (cloned at HEAD)</li>
+<li>Lumiverse <code>src/services/world-books.service.ts</code>, <code>world-info-activation.service.ts</code>, <code>prompt-assembly.service.ts</code>, <code>src/routes/world-books.routes.ts</code> (cloned at HEAD)</li>
+<li>Character Card V3 spec (<code>kwaroran/character-card-spec-v3</code>), SillyTavern docs, Lumiverse user/developer docs</li>
+</ul>
+<p><strong>Verdict:</strong> the app&#x27;s <em>product thinking</em> is well ahead of most lorebook tooling on the market — the canonicalisation/audit/simulation stack is genuinely differentiated. But it ships an <strong>inverted selective-logic enum that silently corrupts a core lorebook feature in both target platforms</strong>, a <strong>token-budget model that doesn&#x27;t exist in either platform</strong>, and several export payloads that are non-standard in ways that lose data on round-trip. Fix P0-1 through P0-4 and this becomes a tool whose output is trustworthy.</p>
+<hr />
+<h2>0. What the app already does well (don&#x27;t regress this)</h2>
+<table><thead><tr>
+<th>Area</th>
+<th>Assessment</th>
+</tr></thead><tbody>
+<tr>
+<td>Domain model fidelity</td>
+<td><code>STEntry</code> mirrors ~30 real SillyTavern <code>WIScanEntry</code> fields, including the obscure ones (<code>excludeGreeting</code>, <code>useGroupScoring</code>, <code>delayUntilRecursion</code>, <code>outletName</code>, <code>ignoreBudget</code>). Better field coverage than most converters.</td>
+</tr>
+<tr>
+<td>Character-book export</td>
+<td><code>LorebookAndCardCodec.exportCharacterCardV2Json</code> correctly emits <strong>both</strong> <code>keys/secondary_keys/enabled/insertion_order</code> <em>and</em> the ST-flavoured <code>key/keysecondary/disable/order</code>. This is exactly right — ST reads the former, but tolerant readers get both. Rare and impressive.</td>
+</tr>
+<tr>
+<td>PNG card writing</td>
+<td>Real <code>tEXt</code> chunk injection with correct CRC32, writing <strong>both</strong> <code>chara</code> (V2) and <code>ccv3</code> (V3), inserting before <code>IEND</code>. Exports both <code>_card.png</code> and <code>.charx</code> (<code>card.json</code> + <code>assets/{type}/images/</code>). Spec-compliant.</td>
+</tr>
+<tr>
+<td>Post-import consistency</td>
+<td><code>ActivationSimulatorEngine</code>, <code>RecursionLinterEngine</code> (graph + cycle/deep-cascade detection), <code>CrossRefAndAuditEngine</code> (16 issue categories), <code>MultiTurnSimulatorEngine</code> (with budget eviction + reasons) — this is a real QA surface, not vapour.</td>
+</tr>
+<tr>
+<td>Feature breadth</td>
+<td>6 advanced authoring toggles (3-book split, 3-part NPC split, inclusion groups, temporal timers, macros, Lumiverse routing), notion of Lumiverse &quot;Databank&quot; offload, multi-provider BYOK + Firebase AI.</td>
+</tr>
+</tbody></table>
+<hr />
+<h2>1. P0 — Correctness bugs that corrupt output on the target platform</h2>
+<h3>P0-1. <code>SelectiveLogicType</code> codes are <strong>inverted</strong> for AND_ALL / NOT_ANY / AND_ANY</h3>
+<p><code>model/LorebookModels.kt:137-145</code></p>
+<pre><code class="language-kotlin">AND_ALL(0, ...)    // app
+NOT_ANY(1, ...)    // app
+AND_ANY(2, ...)    // app
+NOT_ALL(3, ...)    // app</code></pre>
+<p><strong>Ground truth (verified in both codebases):</strong></p>
+<table><thead><tr>
+<th>Value</th>
+<th>SillyTavern <code>world_info_logic</code></th>
+<th><strong>Lumiverse</strong> (<code>worldBookEntryLabels.ts:56-60</code>, <code>WorldBookEntryDTO</code>)</th>
+</tr></thead><tbody>
+<tr>
+<td>0</td>
+<td>AND_ANY</td>
+<td><strong>AND ALL</strong></td>
+</tr>
+<tr>
+<td>1</td>
+<td>NOT_ALL</td>
+<td><strong>NOT NONE (NOT_ANY)</strong></td>
+</tr>
+<tr>
+<td>2</td>
+<td>NOT_ANY</td>
+<td><strong>OR ANY (AND_ANY)</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td>AND_ALL</td>
+<td><strong>NOT ALL</strong></td>
+</tr>
+</tbody></table>
+<p>The app literally copied the <em>Lumiverse</em> numbering and labelled it with <em>SillyTavern</em> semantics — so <strong>both</strong> platforms get the wrong behaviour:</p>
+<ul>
+<li>An author who wants &quot;primary key + ALL secondary keys&quot; (logical AND) writes <code>3</code> in ST → ST runs <strong>AND_ALL</strong> (works) but the app&#x27;s own simulator, linter and Canon Auditor evaluate it as <strong>NOT_ALL</strong> (wrong verdict).</li>
+<li>The app&#x27;s UI value <code>0</code> (&quot;AND ALL&quot;) exports <code>0</code> → ST runs <strong>AND_ANY</strong> (too permissive) and Lumiverse <em>also</em> runs AND ALL (works there). So the same file behaves differently in the two platforms.</li>
+<li>Every <code>eval</code> site in the app uses the app&#x27;s numbering: <code>ActivationSimulatorEngine.findMatchingKeyword</code> (<code>when(entry.selectiveLogic) { 0 -&gt; all; 1 -&gt; none; 2 -&gt; any; 3 -&gt; !all }</code>) and the AI prompt at <code>DynamicPromptBuilder.kt</code> (&quot;0=AND ALL, 1=NOT ANY, 2=AND ANY, 3=NOT ALL&quot;), which instructs Gemini to emit the wrong numbers.</li>
+</ul>
+<p><strong>Impact:</strong> silent semantic corruption of every selective-logic entry; the app&#x27;s flagship &quot;simulate exactly what SillyTavern will do&quot; promise is wrong for this feature. This is the single highest-value fix in the repo.</p>
+<p><strong>Recommended fix:</strong> keep two explicit codecs and stop passing raw ints around.</p>
+<pre><code class="language-kotlin">enum class SelectiveLogic { AND_ANY, NOT_ALL, NOT_ANY, AND_ALL }
+
+object SelectiveLogicCodec {
+    // SillyTavern: 0 AND_ANY, 1 NOT_ALL, 2 NOT_ANY, 3 AND_ALL
+    fun toSt(l: SelectiveLogic) = when (l) { AND_ANY-&gt;0; NOT_ALL-&gt;1; NOT_ANY-&gt;2; AND_ALL-&gt;3 }
+    fun fromSt(c: Int) = when (c) { 0-&gt;AND_ANY; 1-&gt;NOT_ALL; 2-&gt;NOT_ANY; 3-&gt;AND_ALL; else-&gt;AND_ANY }
+
+    // Lumiverse: 0 AND ALL, 1 NOT NONE, 2 OR ANY, 3 NOT ALL
+    fun toLumiverse(l: SelectiveLogic) = when (l) { AND_ALL-&gt;0; NOT_ANY-&gt;1; AND_ANY-&gt;2; NOT_ALL-&gt;3 }
+    fun fromLumiverse(c: Int) = when (c) { 0-&gt;AND_ALL; 1-&gt;NOT_ANY; 2-&gt;AND_ANY; 3-&gt;NOT_ALL; else-&gt;AND_ALL }
+}</code></pre>
+<p>Store <code>SelectiveLogic</code> on <code>STEntry</code>, convert only at the ST-V2 / Lumiverse-DTO boundaries, and add a regression test asserting both tables.</p>
+<hr />
+<h3>P0-2. <code>tokenBudget</code> (default 3000) is not a SillyTavern concept — it&#x27;s a percentage</h3>
+<p><code>model/LorebookModels.kt</code> <code>STSettings(tokenBudget = 3000)</code>, <code>STLorebookRoot(tokenBudget = 3000)</code>, exported at <code>LorebookAndCardCodec.kt:157</code> and <code>:169</code>.</p>
+<p>SillyTavern&#x27;s lorebook budget is <strong><code>world_info_budget</code> = 25, meaning 25 % of context</strong> (<code>world-info.js:73</code>, and <code>if (world_info_budget &gt; 100) world_info_budget = 25</code> on load; a fixed token ceiling lives in a <em>separate</em> setting, <code>world_info_budget_cap</code>, default <code>0</code> = off). The CCv3 <code>token_budget</code> field is also a token count on the <em>character book</em>, which is a different thing again.</p>
+<p><strong>Impact:</strong> a lorebook exported with <code>tokenBudget: 3000</code> either gets ignored or is misread as a percentage by the platform. Worse, the app&#x27;s own Canon Auditor produces <em>definitive-sounding verdicts built on this fiction</em>:</p>
+<blockquote>&quot;Constant entries consume 4200 tokens (140% of 3000 budget), leaving limited room for dynamic triggers.&quot;</blockquote>
+<p>That percentage is computed against a number no platform uses. The auditor&#x27;s maths is right, its premise is fabricated — which is worse than not auditing at all, because an author will act on it.</p>
+<p><strong>Fix:</strong> split the concept honestly:</p>
+<pre><code class="language-kotlin">data class STSettings(
+  val contextPercent: Int = 25,        // ST world_info_budget
+  val budgetCap: Int = 0,              // ST world_info_budget_cap, 0 = off
+  val scanDepth: Int = 4,              // ST default world_info_depth
+  ...
+)</code></pre>
+<p>Resolve a real token ceiling as <code>min(contextPercent% * ctx, budgetCap ?: ∞)</code> given a user-supplied context size, and make the auditor name the model it assumed.</p>
+<hr />
+<h3>P0-3. <code>scanDepth</code> is additive platform-wide, but it&#x27;s a <strong>per-entry override</strong>; default should be 4, not 100</h3>
+<ul>
+<li><code>STSettings</code> / <code>STLorebookRoot</code> default <code>scanDepth = 100</code>; SillyTavern&#x27;s default depth is <strong>2</strong>, and <code>DEFAULT_DEPTH = 4</code> is the injection depth. <code>100</code> is a plausible &quot;scan the whole chat&quot; value that quietly changes activation behaviour versus a stock install.</li>
+<li>In <strong>SillyTavern</strong> there is <em>no</em> <code>scanDepth</code> key inside a world-info JSON entry — it lives at <code>extensions.scan_depth</code>, and the global depth is an app setting, not a per-book field.</li>
+<li>In <strong>Lumiverse</strong>, <code>WorldBookEntryDTO.scan_depth: number | null</code> <em>is</em> per-entry, and the global setting is separate.</li>
+</ul>
+<p><code>entryToJson</code> writes a <strong>top-level</strong> <code>&quot;scanDepth&quot;</code> on every entry (<code>LorebookAndCardCodec.kt:202</code>). Lumiverse&#x27;s importer does read <code>raw.scan_depth ?? raw.scanDepth</code> (<code>world-books.service.ts:810</code>), so it survives there — but ST&#x27;s schema wants it under <code>extensions</code>.</p>
+<p><strong>Fix:</strong> emit <code>extensions.scan_depth</code> (and <code>extensions.*</code> for the other optional overrides) alongside the flat keys; default the global depth to 4 and surface &quot;explicit override vs inherit&quot; as a tri-state in the UI (already modelled as <code>Int?</code> — just wire it to the export correctly).</p>
+<hr />
+<h3>P0-4. Position 2/3 are <strong>not</strong> &quot;Before/After Examples&quot; — they are <strong>Author&#x27;s Note</strong></h3>
+<p><code>EntryTemplateType.DIALOGUE_PATTERN.defaultPosition = 2</code> and <code>SCENE_EVENT/DYNAMIC_TRIGGER.defaultPosition = 3</code>, with comments and the AI prompt (<code>DynamicPromptBuilder.kt:235</code>) asserting <code>2 = Before Examples, 3 = After Examples</code>.</p>
+<p><strong>Actual enums (identical in both platforms):</strong></p>
+<table><thead><tr>
+<th>Value</th>
+<th>SillyTavern</th>
+<th>Lumiverse (<code>bucketByPosition</code>, <code>world-info-activation.service.ts:971-992</code>)</th>
+</tr></thead><tbody>
+<tr>
+<td>0</td>
+<td>before char</td>
+<td>before</td>
+</tr>
+<tr>
+<td>1</td>
+<td>after char</td>
+<td>after</td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>Author&#x27;s Note top</strong></td>
+<td><strong>anBefore</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>Author&#x27;s Note bottom</strong></td>
+<td><strong>anAfter</strong></td>
+</tr>
+<tr>
+<td>4</td>
+<td>at depth</td>
+<td>depth</td>
+</tr>
+<tr>
+<td>5</td>
+<td>example messages top</td>
+<td>emBefore</td>
+</tr>
+<tr>
+<td>6</td>
+<td>example messages bottom</td>
+<td>emAfter</td>
+</tr>
+<tr>
+<td>7</td>
+<td>outlet</td>
+<td>atMarker/pinned</td>
+</tr>
+</tbody></table>
+<p>So every &quot;Dialogue &amp; Lexicon&quot; entry the app generates is injected at the top of the Author&#x27;s Note, and SillyTavern additionally documents that <strong>A/N positions are ignored entirely if the A/N insertion frequency is 0</strong>. The app&#x27;s intent (put voice exemplars before/after example dialogue) requires <strong>5 and 6</strong>.</p>
+<p><strong>Fix:</strong> rename the enum to <code>BEFORE_CHAR(0), AFTER_CHAR(1), AN_TOP(2), AN_BOTTOM(3), AT_DEPTH(4), EXAMPLE_TOP(5), EXAMPLE_BOTTOM(6), OUTLET(7)</code>; remap <code>DIALOGUE_PATTERN → EXAMPLE_BOTTOM(6)</code>; add 5/6/7 to the position picker; warn when position∈{2,3} and the entry carries no author&#x27;s-note context. Also: the app only ever writes <code>role</code> for depth entries and never exposes 5/6/7 at all, so two insertion slots are unreachable.</p>
+<hr />
+<h3>P0-5. <code>character_book</code> entries are probably dropped by SillyTavern on import</h3>
+<p><code>LorebookCardCodec.exportCharacterCardV2Json</code> emits, for every embedded entry (<code>:334-345</code>): <code>uid</code>, <code>key</code>, <code>keys</code>, <code>keysecondary</code>, <code>secondary_keys</code>, <code>enabled</code>, <code>insertion_order</code>, <code>order</code>, <strong><code>disable</code>,<code>comment</code>,<code>constant</code>,<code>position</code>,<code>selective</code>,<code>selectiveLogic</code>,<code>probability</code>,…</strong> — i.e. ST&#x27;s <em>native field names</em> rather than CCv3&#x27;s <code>extensions.*</code>.</p>
+<p>ST&#x27;s <code>convertCharacterBook()</code> (<code>world-info.js:5617-5673</code>) reads <strong>exactly</strong> <code>characterBook.entries</code> and maps <code>uid: entry.id</code>, <code>key: entry.keys</code>, <code>position: entry.extensions?.position ?? …</code>, <code>selectiveLogic: entry.extensions?.selectiveLogic</code>, <code>depth: entry.extensions?.depth</code>, <code>sticky/cooldown/delay: entry.extensions?.…</code>. <strong>It does not read <code>uid</code>, <code>key</code>, <code>selectiveLogic</code>, <code>position</code> at top level.</strong> Since <code>entryToJson</code> never writes <code>id</code> and never writes <code>extensions</code>, the embedded book imports with:</p>
+<ul>
+<li>all entries colliding on <code>uid = index</code></li>
+<li><code>position</code> collapsed to <code>before_char</code></li>
+<li><strong><code>selectiveLogic</code> reset to AND_ANY for every entry</strong></li>
+<li>scope/<code>constant</code>/<code>probability</code> degraded to defaults</li>
+</ul>
+<p>…while preserving only <code>content</code>, <code>comment</code>, <code>keys</code>, <code>secondary_keys</code>, <code>insertion_order</code>, <code>constant</code>, <code>enabled</code>, <code>selective</code>.</p>
+<p><strong>Fix:</strong> build character-book entries with the spec shape and mirror everything else into <code>extensions</code>:</p>
+<pre><code class="language-kotlin">put(&quot;id&quot;, entry.uid)
+put(&quot;keys&quot;, JSONArray(entry.key))
+put(&quot;secondary_keys&quot;, JSONArray(entry.keysecondary))
+put(&quot;comment&quot;, entry.comment)
+put(&quot;content&quot;, entry.content)
+put(&quot;constant&quot;, entry.constant)
+put(&quot;selective&quot;, entry.selective)
+put(&quot;insertion_order&quot;, entry.order)
+put(&quot;enabled&quot;, !entry.disable)
+put(&quot;position&quot;, if (entry.position == 1) &quot;after_char&quot; else &quot;before_char&quot;)
+put(&quot;case_sensitive&quot;, entry.caseSensitive)
+put(&quot;extensions&quot;, JSONObject().apply {
+    put(&quot;position&quot;, entry.position)            // numeric, for ST
+    put(&quot;selectiveLogic&quot;, SelectiveLogicCodec.toSt(entry.selective))
+    put(&quot;depth&quot;, entry.depth); put(&quot;role&quot;, roleInt(entry.role))
+    put(&quot;probability&quot;, entry.probability); put(&quot;useProbability&quot;, entry.useProbability)
+    put(&quot;scan_depth&quot;, entry.scanDepth); put(&quot;match_whole_words&quot;, entry.matchWholeWords)
+    put(&quot;group&quot;, entry.group); put(&quot;group_weight&quot;, entry.groupWeight)
+    put(&quot;group_override&quot;, entry.groupOverride)
+    put(&quot;prevent_recursion&quot;, entry.preventRecursion); put(&quot;exclude_recursion&quot;, entry.excludeRecursion)
+    put(&quot;delay_until_recursion&quot;, entry.delayUntilRecursion)
+    put(&quot;sticky&quot;, entry.sticky); put(&quot;cooldown&quot;, entry.cooldown); put(&quot;delay&quot;, entry.delay)
+    put(&quot;exclude_greeting&quot;, entry.excludeGreeting); put(&quot;outlet_name&quot;, entry.outletName)
+    put(&quot;use_group_scoring&quot;, entry.useGroupScoring); put(&quot;ignore_budget&quot;, entry.ignoreBudget)
+    put(&quot;display_index&quot;, entry.displayIndex)
+    put(&quot;lumiverse&quot;, /* keep app-only extras namespaced */ ...)
+})</code></pre>
+<p>Keep the flat ST-style aliases the app already writes — they&#x27;re harmless and help tolerant readers — but <code>id</code> + <code>extensions</code> are mandatory for ST.</p>
+<p>Also in the same function: <strong><code>assets</code> ignores <code>card.assets</code></strong> and re-derives them from <code>defaultAssetDescriptors(card.expressions)</code> (<code>:314-316</code>). Any hand-authored or imported asset list (custom icon URI, <code>user_icon</code>, background) is silently replaced on export. Persist and re-emit <code>card.assets</code>.</p>
+<hr />
+<h3>P0-6. Missing ST card extensions → every card exports with no depth prompt / no world binding</h3>
+<p><code>exportCharacterCardV2Json</code> writes <code>extensions</code> containing only <code>{ lumiverse: {...} }</code>. SillyTavern reads several optional-but-important extensions that the model has <strong>no fields for at all</strong> (grep for <code>depth_prompt</code>, <code>talkativeness</code>, <code>&quot;world&quot;</code> in <code>model/</code> returns nothing):</p>
+<table><thead><tr>
+<th>Extension</th>
+<th>Why it matters</th>
+</tr></thead><tbody>
+<tr>
+<td><code>extensions.depth_prompt {prompt, depth, role}</code></td>
+<td>SillyTavern&#x27;s &quot;Character&#x27;s Note&quot; — the standard anti-drift mechanism, injected at depth and constantly. This app&#x27;s own <code>postHistoryInstructions</code> is the natural source. Without it, most cards drift in long chats and the author has no control.</td>
+</tr>
+<tr>
+<td><code>extensions.world</code></td>
+<td>The world-book <em>name</em> binding.</td>
+</tr>
+<tr>
+<td><code>extensions.talkativeness</code>, <code>extensions.fav</code>, <code>extensions.depth_prompt.role</code></td>
+<td>Group-chat behaviour, library curation.</td>
+</tr>
+</tbody></table>
+<p>Add <code>depthPrompt: String</code>, <code>depthPromptDepth: Int = 4</code>, <code>depthPromptRole: String = &quot;system&quot;</code>, <code>worldBookName: String</code>, <code>talkativeness: Float</code> to <code>CharacterCardV2</code> and emit them under <code>extensions</code>, <strong>merged with</strong> (not replacing) the <code>lumiverse</code> block. Note ST will <em>drop</em> unknown <code>extensions</code> keys on its own re-export, so keep Lumiverse data under a namespaced key and don&#x27;t rely on ST to round-trip it.</p>
+<hr />
+<h2>2. P1 — Data-loss and round-trip bugs</h2>
+<table><thead><tr>
+<th>#</th>
+<th>Issue</th>
+<th>Where</th>
+<th>Detail / fix</th>
+</tr></thead><tbody>
+<tr>
+<td>P1-1</td>
+<td><strong>Import drops every <code>extensions.*</code> field</strong></td>
+<td><code>importUniversalBytes</code> → <code>parseImportedJson</code></td>
+<td>A card imported from ST/Chub loses <code>depth_prompt</code>, <code>world</code>, <code>talkativeness</code>, regex scripts, and any vendor extension. Re-exporting silently strips an author&#x27;s setup. Preserve the raw <code>extensions</code> object on the card model (<code>rawExtensions: Map&lt;String,Any&gt;</code>) and merge on export.</td>
+</tr>
+<tr>
+<td>P1-2</td>
+<td><strong><code>use_regex</code> / regex keys unsupported</strong></td>
+<td>absent from <code>STEntry</code></td>
+<td>CCv3 requires <code>use_regex</code> and ST/Lumiverse both support regex keys. Without a field, regex keys get exported as literal strings that can never match, and imported regex lorebooks are silently broken. Add <code>useRegex: Boolean</code> + <code>use_regex</code> on export, and make the linter flag keys that <em>look</em> like regex under non-regex mode.</td>
+</tr>
+<tr>
+<td>P1-3</td>
+<td><strong>Entry order semantics inverted vs both platforms</strong></td>
+<td><code>KanbanPriorityTier</code>, <code>STEntry.order</code> docs (&quot;higher wins&quot;)</td>
+<td>SillyTavern sorts <code>b.order - a.order</code> for <em>scanning</em> priority but the prompt block is emitted <strong>lowest insertion_order first</strong> (<code>world-info.js:88</code>, spec: &quot;the lower the number, it would be added to the prompt earlier&quot;). Lumiverse does <code>a.order_value - b.order_value</code> (ascending) for prompt order (<code>prompt-assembly.service.ts:5078</code>) and <code>b.priority - a.priority</code> then <code>a.order_value</code> ascending for budget (<code>world-info-activation.service.ts:531-536</code>). Net: <strong>higher <code>order</code> = stronger/closer to the reply in ST; ascending = earlier in the prompt in Lumiverse.</strong> The app teaches &quot;higher wins in budget &amp; group overrides&quot; as if universal. Worse, Lumiverse&#x27;s importer uses <code>resolveImportOrder()</code> which prefers <code>displayIndex</code> over <code>insertion_order</code> (<code>world-books.service.ts:2441-2448</code>) — so <strong>the app&#x27;s own <code>displayIndex</code> (list position) silently overwrites the author&#x27;s carefully tuned Order</strong> on Lumiverse import. Fix: don&#x27;t emit <code>displayIndex</code> in world-book exports (or emit it equal to <code>order</code>), and document the two platforms&#x27; order semantics separately.</td>
+</tr>
+<tr>
+<td>P1-4</td>
+<td><strong><code>entryToJson</code> writes app-only fields into the ST world-info payload</strong></td>
+<td><code>:218-222</code> <code>sceneEventType</code>, <code>sceneSeverity</code>, <code>activeInstructionEnabled</code></td>
+<td>Harmless to readers, but it pollutes the file and, per the CCv3 spec, application-specific data &quot;MUST&quot; go in <code>extensions</code>. Namespace them (<code>extensions.loreMaster.*</code>) so other tools can round-trip cleanly.</td>
+</tr>
+<tr>
+<td>P1-5</td>
+<td><strong>Lumiverse &quot;native&quot; export is a guess</strong></td>
+<td><code>UniversalExporter.kt:88-140</code> (<code>LUMIVERSE_WORLDBOOK_DTO</code>)</td>
+<td>Lumiverse&#x27;s real import path is <code>POST /world-books/import</code> with a lorebook-shaped body and <code>payload.type === &quot;lumiverse_world_book&quot;</code> to engage native parsing; every field it reads is snake_case (<code>order_value</code>, <code>group_name</code>, <code>group_override</code>, <code>subtitle</code>…). The app emits <code>platform: &quot;Lumiverse Native&quot;</code>, <code>group</code>, <code>order</code>, <code>entry_type</code>, <code>lore_recall_metadata</code>, and a <code>version</code> — none of which Lumiverse reads, and <code>group</code> maps via alias so it&#x27;s fine, but <code>order</code> loses to <code>displayIndex</code>. Make this export <em>actually</em> Lumiverse-shaped: <code>type: &quot;lumiverse_world_book&quot;</code>, <code>order_value</code>, <code>group_name</code>, <code>folder</code>, <code>tags</code>, <code>priority</code>, <code>use_regex</code>, <code>wi_marker</code>.</td>
+</tr>
+<tr>
+<td>P1-6</td>
+<td><strong>ZIP-scan is O(n) per byte and can mis-fire</strong></td>
+<td><code>findZipHeaderOffset</code> scans every offset for <code>PK\x03\x04</code></td>
+<td>For a 20 MB card this is 20 M iterations, and a PNG/JPEG whose compressed bytes happen to contain the magic number can be mis-parsed as a charx slice. Use <code>0x50 0x4B 0x03 0x04</code> search via <code>indexOf</code> on a <code>ByteArray</code> + a validated local-file-header check, and prefer the polyglot convention: <strong>scan only the first 64 KB</strong> (where every known polyglot places the embedded zip) plus a <code>lastIndexOf</code> check at the tail.</td>
+</tr>
+<tr>
+<td>P1-7</td>
+<td><strong><code>.charx</code> writer omits what the bundle promises</strong></td>
+<td><code>exportCharxArchiveBytes</code></td>
+<td>It writes <code>assets/emotion/images/*.png</code> but <code>assets</code> in <code>card.json</code> also advertises <code>background/images/sanctum.png</code> — which is never written. A strict reader (<code>embeded://</code> resolution) will 404. Either write a real background or drop the descriptor. Also: <code>lumiverse_modules.json</code> is written but <strong>nothing on Earth documents that filename</strong> — Lumiverse&#x27;s own release notes reference <code>lumiverse_modules.json</code> (see §3), so keep it, but make it <em>additive</em> and never a substitute for spec fields.</td>
+</tr>
+<tr>
+<td>P1-8</td>
+<td><strong>Import merges lorebooks with UID collisions unchecked by names</strong></td>
+<td><code>LoreMasterViewModel.importFromBytes</code></td>
+<td>It remaps imported UIDs to <code>maxUid+1…</code>, which is correct, but it <em>appends</em> entries with no duplicate detection (same title/key) and no &quot;merge vs replace&quot; choice. Importing the same book twice doubles it silently.</td>
+</tr>
+<tr>
+<td>P1-9</td>
+<td><strong>Emergency backup is unversioned and shared across projects</strong></td>
+<td><code>LoreMasterViewModel.kt:216,326,667</code></td>
+<td>A single <code>cacheDir/emergency_active_universe.json</code> holding <em>whichever project was last mutated</em>. <code>recoverEmergencyBackup()</code> will happily overwrite a different active project with it. Also <code>.cacheDir</code> is wiped by the OS under storage pressure — that&#x27;s the opposite of an emergency backup. Version the payload (<code>schemaVersion</code>), write per-project (<code>emergency_&lt;id&gt;.json</code>), keep the last N, and put them in <code>filesDir</code>.</td>
+</tr>
+<tr>
+<td>P1-10</td>
+<td><strong>Serialisation is hand-rolled JSON, field by field, twice</strong></td>
+<td><code>serializeProject</code>/<code>deserializeProject</code> (~560 lines)</td>
+<td>Every new model field needs three edits (serialise, deserialise, and the <code>cards</code> branch) and a typo silently drops data (<code>creatorNotes</code> is read as <code>c.optString(&quot;creatorNotes&quot;)</code> but there&#x27;s no <code>.getOrNull</code> guard; <code>assets</code> isn&#x27;t persisted at all). Replace with a <code>@JsonClass(generateAdapter = true)</code> Moshi adapter (Moshi + KSP are already dependencies) or <code>kotlinx.serialization</code>. This alone will retire P1-1, P1-9 and a class of future bugs.</td>
+</tr>
+</tbody></table>
+<hr />
+<h2>3. P1 — Claims in the UI/prompts that aren&#x27;t true (credibility risk)</h2>
+<p>These matter because the app regularly asserts platform facts to the user <em>and</em> to the LLM. Wrong assertions get baked into generated lore.</p>
+<table><thead><tr>
+<th>Claim</th>
+<th>Reality</th>
+</tr></thead><tbody>
+<tr>
+<td><code>&quot;----&quot;</code> delimiter &quot;creates a hard token boundary in Lumiverse &amp; SillyTavern&quot; (<code>DynamicPromptBuilder</code>, <code>CrossRefAndAuditEngine</code>, <code>validateForExport</code>)</td>
+<td><strong>Italics in markdown, nothing more.</strong> Neither platform treats <code>----</code> specially. The <em>advice</em> is defensible (a visible separator helps both humans and models), but the stated mechanism is false, and the auditor treats a missing <code>----</code> as a defect (<code>TOKEN_HYGIENE</code>). Demote to a style hint, or reframe as &quot;separator aids scanability&quot;.</td>
+</tr>
+<tr>
+<td>Folder dividers are &quot;0-token&quot; (<code>isSectionDivider</code>, <code>DreamWeaverBook</code>)</td>
+<td>ST will not insert content for a disabled entry, so 0 tokens is <em>effectively</em> true <strong>for ST</strong>; Lumiverse requires <code>content</code> to be meaningful (<code>hasMeaningfulWorldInfoContent</code>) and skips empty entries at insertion, so also fine. <strong>But</strong> disabled entries with <code>content: &quot;&quot;</code> still count toward entry totals in some UIs and always cost a round-trip. Acceptable; just don&#x27;t call the <em><code>===\u200b===</code> title convention</em> a &quot;Lumiverse feature&quot; — Lumiverse&#x27;s own organisation primitive is <code>folder</code> + <code>tags</code> on the entry (see <code>world-books-organization-charx.test.ts</code>), which the app doesn&#x27;t emit at all. <strong>Adding <code>folder</code>/<code>tags</code> to the Lumiverse export is a cheap, real win.</strong></td>
+</tr>
+<tr>
+<td>&quot;Databank: reference entries with <code>{{databank::slug}}</code>&quot; (<code>UniversalExporter</code> MD export)</td>
+<td>Lumiverse&#x27;s real macros are <code>{{databank}}</code>, <code>{{databank::count}}</code>, <code>{{databankActive}}</code>, <code>{{databankCount}}</code>, <code>{{databankRaw}}</code> — they return <em>retrieved</em> chunks, there is no per-document slug addressing. The generated markdown tells users to type something that expands to nothing. Rename to &quot;Knowledge base source file&quot; and drop the fake macro, or emit the supported macro names.</td>
+</tr>
+<tr>
+<td><code>lore_recall_metadata: { is_vector_ready: true }</code></td>
+<td>Hard-codes <code>true</code> even for entries with no embeddings; and Lore Recall is a third-party Spindle extension (<code>Archkr/Lumiverse-LoreRecall</code>) with its own per-book tree/permissions model — not part of the world-book file format. Cosmetic, but it&#x27;s fabricated metadata in an interchange file.</td>
+</tr>
+<tr>
+<td>Simulator claims to mirror platform activation, but: <strong><code>probability</code> is never evaluated</strong> (grep: only referenced in a prompt string), <code>useProbability</code>, <code>useGroupScoring</code>, <code>excludeGreeting</code> are decorative, and group selection is <em>always</em> &quot;highest order wins&quot; whenever any member sets <code>groupOverride</code></td>
+<td>ST: if any member has Prioritize Inclusion → highest Order wins; <strong>otherwise a weighted random roll on <code>groupWeight</code></strong>. Lumiverse: same idea via <code>applyWorldInfoGroupLogic</code>. The simulator should take a seeded RNG, honour <code>probability</code>, and report &quot;won by weight roll (seed 42)&quot;. Right now it over-reports determinism, which is exactly the wrong error for a QA tool.</td>
+</tr>
+</tbody></table>
+<hr />
+<h2>4. P1 — Token accounting is wrong in a way that misleads every budget decision</h2>
+<ul>
+<li><strong><code>estimateTokens()</code> is <code>(chars+3)/4</code> everywhere</strong> (<code>STEntry</code>, <code>CharacterCardV2</code>, <code>UniversalExporter</code>, <code>MultiTurnSimulatorEngine</code>). That&#x27;s fine as a <em>heuristic</em> — but the app prints it as a number next to a budget and never says it&#x27;s an estimate. Lumiverse itself uses <code>ceil(len/4)</code>; SillyTavern uses the real tokenizer for the model you&#x27;ve selected, which can differ by 20-40 % on non-English text and on CJK by 2-3×. Since a large share of card/lore content is user-written prose (and <code>supportsRtl</code> is on in the manifest), the error is material. <strong>Fix:</strong> ship one tokenizer or make the unit explicit (<code>~1.2k est. tokens</code>), and calibrate per-platform. Cheapest correct move: bundle a small BPE vocab (or <code>jtokkit</code> for cl100k/o200k) and let the user pick &quot;estimate / cl100k&quot;. Also add a <strong>per-entry token column with the real cost of <code>description + personality + scenario</code> treated as <em>permanent</em> tokens</strong> (see §5) — right now the card token view lumps permanent and transient fields together.</li>
+<li><strong>No indication of <em>permanent vs transient</em> card tokens.</strong> Community consensus (and SillyTavern&#x27;s own docs) is: description/personality/scenario are sent every turn → keep permanent fields ~300-600 tokens; <code>first_mes</code> and <code>mes_example</code> are transient/scroll-away but set the writing style. The app&#x27;s <code>estimateCardTokens()</code> adds all of it into one number. A two-part (&quot;permanent 612 / transient 940&quot;) readout would teach the single most valuable budgeting lesson in the hobby.</li>
+</ul>
+<hr />
+<h2>5. Feature gaps vs what the platforms now support</h2>
+<p>Ranked by value ÷ effort. Everything here is verified present in the current Lumiverse/ST code, not speculative.</p>
+<p><strong>High value, low effort</strong></p>
+<ol>
+<li><strong><code>folder</code> + <code>tags</code> in the Lumiverse world-book export</strong> — Lumiverse&#x27;s real organisation model (entries carry <code>folder</code>/<code>tags</code>, its importer reads both). This replaces the app&#x27;s fake <code>===</code> dividers with a native feature. Cheap once P1-5 is done.</li>
+<li><strong><code>character_book</code> spec conformance</strong> (P0-5) + <strong><code>depth_prompt</code></strong> (P0-6) — two fields between them fix the top two &quot;my card drifts / my embedded lore vanished&quot; complaints.</li>
+<li><strong>Position completeness</strong>: expose 5/6/7 (examples top/bottom, outlet) with a one-line explanation of when each wins. The outlet workflow (<code>{{outlet::Name}}</code>) is powerful and almost unused by tooling.</li>
+<li><strong><code>use_regex</code> support + regex-key validator</strong> (P1-2) — plus a &quot;test this key against this text&quot; mini-tool; regexes are the #1 source of silent dead entries.</li>
+<li><strong>Export targets that exist</strong>: <code>lorebook_v3</code> (<code>{spec:&quot;lorebook_v3&quot;, data:{...}}</code>) per CCv3, and a plain <code>{entries:{}}</code> ST file. Both are one-liners given the codec.</li>
+</ol>
+<p><strong>High value, medium effort</strong></p>
+<ol>
+<li><strong>Sticky/cooldown/delay timeline visualiser.</strong> The app already models all three and even has sensible defaults (3/3/2). Show the message-by-message state machine from ST&#x27;s docs (<code>M0 delay → M1 activate → M2-4 sticky → M5-6 cooldown → M7 free</code>) for an entry, plus a &quot;what will be on at turn 12?&quot; projection. Nobody else does this well and it&#x27;s the single most confusing corner of the format.</li>
+<li><strong>Import-provenance &amp; fidelity report.</strong> Lumiverse&#x27;s Weaver shows &quot;what the file carries&quot; before acting. Mirror that: on import, show a diff of <em>what will be preserved / normalised / lost</em> (e.g. &quot;regex keys → will be exported as literals&quot;, &quot;3 extensions dropped&quot;). It directly de-risks P1-1.</li>
+<li><strong>Bulk operations with a real preview</strong>: split oversized entry (the app has <code>autoSplitOversizedEntry</code>, but it naively halves by line count — split on semantic boundaries/headings), merge duplicates, re-key across entries, normalise positions, and &quot;convert legacy <code>keysecondary</code>-only entries to selective&quot;. Lumiverse has a bulk-patch surface (<code>lorebookBulkPatch.ts</code>) for a reason.</li>
+<li><strong>Diff/merge for lorebooks</strong> (A vs B, entry-level). Studio-tier lorebook authors work across iterations; a JSON diff that understands history keys is a genuine differentiator.</li>
+<li><strong>Card &quot;slim-down&quot; already exists</strong> (<code>slimDownCharacterCard</code>) — extend it to output a <strong>card + bound world-book</strong> split (Lumiverse Weaver&#x27;s model: lean card, rules book, lore book), with a token before/after report.</li>
+</ol>
+<p><strong>Worth considering</strong></p>
+<ol>
+<li><strong>Character Card V3 asset pipeline</strong>: real portrait upload → <code>assets[type=icon]</code>, <code>emotion</code> set generation, correct <code>embeded://</code> paths, and <em>archive the original bytes</em> so re-export doesn&#x27;t re-render placeholder art (today <code>renderCharacterPortraitPng</code> generates text-on-gradient, which will overwrite a user&#x27;s real portrait on every export).</li>
+<li><strong>Group-chat readiness check</strong>: <code>group_only_greetings</code>, <code>talkativeness</code>, and &quot;does this card narrate other people?&quot; — the most common quality failure in multi-bot setups.</li>
+<li><strong>Regression suite for the format layer</strong>: golden-file tests that read a <code>sample_book.json</code> + <code>sample_card.png</code> produced by <em>SillyTavern itself</em> and assert byte-for-byte round-trip of every field the app supports. There are only 8 unit tests today; the format layer is the part that must never regress.</li>
+<li><strong>Shareable &quot;audit report&quot;</strong> (PDF/markdown export of the Canon Auditor output). Turns an internal QA tool into something an author can post with a card.</li>
+</ol>
+<hr />
+<h2>6. Android / engineering audit</h2>
+<table><thead><tr>
+<th>Area</th>
+<th>Finding</th>
+<th>Fix</th>
+</tr></thead><tbody>
+<tr>
+<td><strong>Threading</strong></td>
+<td><code>exportCharxArchiveBytes</code> and <code>exportCharacterCardPngBytes</code> are called <strong>directly from Compose click handlers</strong> (<code>MainActivity.kt:769,776</code>). They do <code>Bitmap.createBitmap</code> + <code>Canvas</code> + PNG encode + a full ZIP write for <em>every</em> expression sprite on the main thread. A card with 8 expressions = 9 bitmaps + 1 zip, blocking the frame.</td>
+<td><code>withContext(Dispatchers.Default/IO)</code> behind a <code>producingState</code>/<code>isExporting</code> flag, with a progress indicator.</td>
+</tr>
+<tr>
+<td><strong>Startup work on main</strong></td>
+<td><code>init {}</code> of the ViewModel reads a <code>cacheDir</code> file synchronously; <code>repository.ensureSeededIfEmpty()</code> seeds via <code>serializeProject</code> (JSON) — check it&#x27;s on IO.</td>
+<td>Move the emergency check off the constructor; make seeding a suspend init.</td>
+</tr>
+<tr>
+<td><strong>Threading (rest)</strong></td>
+<td>Only <strong>2</strong> <code>Dispatchers.</code> references in the entire app; everything else rides <code>viewModelScope.launch</code> on <code>Main.immediate</code>. Room&#x27;s suspend DAOs are safe, but <code>serializeProject</code>/<code>deserializeProject</code> (hand-built JSON, potentially large) run on main during every debounced save (180 ms).</td>
+<td>Wrap <code>toEntity</code>/<code>fromEntity</code> in <code>withContext(Dispatchers.IO)</code>; move the emergency-file write off main (it&#x27;s inside the same launch).</td>
+</tr>
+<tr>
+<td><strong>API key storage</strong></td>
+<td>BYOK keys are written to <strong>plain <code>SharedPreferences</code></strong> json (<code>persistConnectionProfiles</code>, <code>prefs.edit()…apiKey</code>). <code>android:allowBackup=&quot;true&quot;</code> with <strong>empty</strong> <code>backup_rules.xml</code>/<code>data_extraction_rules.xml</code> means those keys are eligible for <strong>cloud backup and device transfer</strong>.</td>
+<td>Use <code>EncryptedSharedPreferences</code> (or DataStore + Keystore-wrapped key); add <code>&lt;exclude domain=&quot;sharedpref&quot; path=&quot;loremaster_profiles_prefs.xml&quot;/&gt;</code> to both rule files. This is a real, shippable credential-hygiene bug.</td>
+</tr>
+<tr>
+<td><strong>Cleartext / network</strong></td>
+<td>No <code>networkSecurityConfig</code>; <code>targetSdk 36</code> so cleartext is off by default — fine — but <code>CUSTOM_OPENAI.defaultBaseUrl</code> is user-editable, so a user can point at <code>http://…</code> and get an opaque <code>CLEARTEXT communication not permitted</code>.</td>
+<td>Validate scheme and explain, or ship a config that allows cleartext only for <code>10.0.2.2</code>/localhost (dev).</td>
+</tr>
+<tr>
+<td><strong>Room</strong></td>
+<td><code>fallbackToDestructiveMigration(dropAllTables = true)</code> on a 3.3k-line persistence layer holding every project. A future schema bump = silent total data loss.</td>
+<td>Export the schema, write <code>Migration</code>s, and (until then) keep the JSON mirror + a user-visible &quot;backup all projects&quot; export.</td>
+</tr>
+<tr>
+<td><strong>Undo/redo</strong></td>
+<td><code>undoStack</code> holds full deep copies of <code>UniverseProject</code> (up to 50). With 250 entries × long content × cards, that&#x27;s easily tens of MB and it&#x27;s all on the main-thread state.</td>
+<td>Store diffs or cap by total bytes, not count.</td>
+</tr>
+<tr>
+<td><strong>Giant composables</strong></td>
+<td><code>StudioScreen.kt</code> is <strong>3,671 lines</strong> in one composable file; <code>CanonAndGraphScreen.kt</code> 2,511; <code>SimulatorAndModals.kt</code> 2,624; <code>ForgeWizardScreen.kt</code> 2,367. Expect recomposition storms and unreadable reviews.</td>
+<td>Split by panel; hoist state; add <code>@Immutable</code> to models used as parameters (right now <code>STEntry</code>/<code>UniverseProject</code> are plain <code>data class</code> with <code>List</code> fields → Compose can&#x27;t skip stability) — an easy, measurable perf fix.</td>
+</tr>
+<tr>
+<td><strong>State model</strong></td>
+<td><code>LoreMasterUiState</code> appears to carry <code>projects</code> + <code>activeProject</code> + all audit results; <code>commitProjectMutation</code> rebuilds the whole list on every keystroke-ish event.</td>
+<td>Normalise: active project id + per-panel derived state; derive audits in a <code>snapshotFlow</code>/<code>map</code> rather than writing them back into state.</td>
+</tr>
+<tr>
+<td><strong>a11y</strong></td>
+<td>Actually a <strong>strength</strong>: 175 <code>contentDescription</code> uses vs only 37 <code>IconButton</code>s, i.e. descriptions are attached beyond icon buttons. Residual risk is the custom-drawn &quot;instrument&quot; chrome (chamfered/angled buttons) where hit targets are painter-drawn rather than layout-sized.</td>
+<td>Spot-check the custom chrome with TalkBack for 48 dp targets and focus order; nothing systemic to redo.</td>
+</tr>
+<tr>
+<td><strong>i18n</strong></td>
+<td>10 strings in <code>strings.xml</code>; everything else is hard-coded English across 34k LOC, despite <code>supportsRtl=&quot;true&quot;</code>.</td>
+<td>Decide: either drop the pretense of localisation or extract strings per screen as you touch them.</td>
+</tr>
+<tr>
+<td><strong>Tests</strong></td>
+<td>8 unit tests total (<code>ExampleUnitTest</code> 5, <code>ExampleRobolectricTest</code> 3) for 34.8k LOC; zero tests for the codec&#x27;s export shapes, the selective-logic mapping, or the importer.</td>
+<td>Golden-file round-trip suite (see §5.13). This is the highest-ROI engineering work in the repo.</td>
+</tr>
+<tr>
+<td><strong>Build</strong></td>
+<td>No Gradle wrapper JAR or <code>gradlew</code> script committed (<code>gradle/wrapper/</code> contains only <code>gradle-wrapper.properties</code>) — the project cannot be built from a fresh clone without a local Gradle. <code>metadata.json</code>/<code>.env.example</code> reference AI Studio.</td>
+<td>Commit the wrapper (<code>gradle wrapper --gradle-version X</code>); add a README with build steps and the AI Studio caveat. <strong>There is no README at all</strong> — for a public repo that&#x27;s the difference between &quot;interesting&quot; and &quot;usable&quot;.</td>
+</tr>
+<tr>
+<td><strong>Secrets</strong></td>
+<td><code>.env.example</code> documents that no client key is needed (correct for Firebase AI Logic), but BYOK keys are still client-side — worth one sentence in the README about where they&#x27;re stored.</td>
+<td>Document.</td>
+</tr>
+</tbody></table>
+<hr />
+<h2>7. The two &quot;killer&quot; opportunities</h2>
+<p>Everything above is hygiene. These two are where the app could actually win.</p>
+<h3>7.1 Make <em>fidelity</em> the product: &quot;Export verification, not export guessing&quot;</h3>
+<p>The app&#x27;s entire promise (&quot;will this behave the same in SillyTavern and Lumiverse?&quot;) is currently unproven — and, per P0-1/2/4/5, partly false. A <strong>conformance harness</strong> turns the weakness into the moat:</p>
+<ul>
+<li>Bundle reference fixtures produced by <strong>SillyTavern itself</strong> and <strong>Lumiverse itself</strong>.</li>
+<li>For every export, run an in-app &quot;Conformance&quot; panel: <em>N fields preserved, M normalised, K will be lost in platform X</em> — with the reason and the platform source cited.</li>
+<li>Ship the harness as an open test suite so authors can trust it. Nobody in this ecosystem has a cross-platform conformance checker; the pain is real and chronic (every &quot;my lorebook doesn&#x27;t fire&quot; thread is this).</li>
+</ul>
+<h3>7.2 Teach the craft inside the tool</h3>
+<p>The app already has the audit surface; what it lacks is <strong>pedagogy tied to evidence</strong>:</p>
+<ul>
+<li>A per-entry &quot;why did this (not) fire?&quot; panel: scan window, key match mode, selective logic as a truth table, group competition, budget position.</li>
+<li>A <strong>pre-flight checklist</strong> modelled on the community&#x27;s consensus failure modes (constant-entry count, entry length in tokens, key specificity, permanent vs transient card tokens, greeting-turn bloat) — the app has all the inputs, it just reports them as &quot;issues&quot; rather than &quot;here&#x27;s what will happen&quot;.</li>
+<li><strong>Template library</strong> seeded from real, public high-performing structures (Ali:Chat / PList / plain-prose tradeoffs are already discussed in the community; the app could let an author pick a card <em>dialect</em> and see the token cost of each).</li>
+</ul>
+<hr />
+<h2>8. Suggested order of work</h2>
+<table><thead><tr>
+<th>Sprint</th>
+<th>Items</th>
+</tr></thead><tbody>
+<tr>
+<td><strong>1 — Correctness</strong></td>
+<td>P0-1 selective logic (+ tests) · P0-4 positions · P0-2/P0-3 budget &amp; scan depth · P0-5 <code>character_book</code> shape · P0-6 <code>depth_prompt</code></td>
+</tr>
+<tr>
+<td><strong>2 — Round-trip</strong></td>
+<td>P1-1 extension passthrough · P1-2 <code>use_regex</code> · P1-5 real Lumiverse payload · P1-3 order/<code>displayIndex</code> · P1-10 Moshi serialisation</td>
+</tr>
+<tr>
+<td><strong>3 — Trust</strong></td>
+<td>Fix the false claims in prompts/UI (§3) · real tokenizer or honest estimate · simulator: probability + seeded group rolls · import fidelity report</td>
+</tr>
+<tr>
+<td><strong>4 — Features</strong></td>
+<td>folder/tags · positions 5/6/7 · sticky/cooldown timeline · bulk ops · diff/merge · conformance harness</td>
+</tr>
+<tr>
+<td><strong>5 — Platform</strong></td>
+<td>threading fixes · encrypted prefs + backup rules · Room migrations · composable split + stability annotations · wrapper + README · golden tests</td>
+</tr>
+</tbody></table>
+<hr />
+<h2>9. Sources consulted</h2>
+<ul>
+<li>SillyTavern <code>public/scripts/world-info.js</code> (<code>world_info_logic</code>, <code>world_info_position</code>, <code>convertCharacterBook</code>, <code>sortFn</code>, budget settings), <code>src/endpoints/worldinfo.js</code>, <code>public/script.js</code> (<code>extension_prompt_roles</code>) — cloned at HEAD.</li>
+<li>SillyTavern docs: World Info (keys, selective logic, positions/outlets, timed effects, inclusion groups, budget); character-card docs.</li>
+<li>Lumiverse <code>src/services/world-books.service.ts</code> (<code>normalizeImportedEntryInput</code>, <code>resolveImportOrder</code>), <code>world-info-activation.service.ts</code> (<code>bucketByPosition</code>, <code>finalizeActivatedWorldInfoEntries</code>, budget), <code>prompt-assembly.service.ts</code> (ordering), <code>src/routes/world-books.routes.ts</code> (import endpoints), <code>frontend/src/lib/i18n/worldBookEntryLabels.ts</code> (selective-logic labels), <code>developer-docs/docs/backend-api/world-books.md</code> (<code>WorldBookEntryDTO</code>), <code>user-docs/docs/{characters,weaver}</code>.</li>
+<li>Character Card V3 specification: embedding (PNG <code>ccv3</code>, CHARX <code>card.json</code> + <code>embeded://</code>), <code>assets</code>, <code>group_only_greetings</code>, Lorebook object + <code>lorebook_v3</code> wrapper, decorators.</li>
+<li>Community best-practice write-ups on card fields, permanent vs transient tokens, scan depth/budget, constant-entry discipline, and entry sizing.</li>
+</ul>
+</body>
+</html>
