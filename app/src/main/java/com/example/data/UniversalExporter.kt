@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.model.EntryTemplateType
 import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.UniversalExportTarget
@@ -70,8 +71,8 @@ object UniversalExporter {
             }
             UniversalExportTarget.SILLYTAVERN_V2_ARRAY -> {
                 val arrayPayload = JSONArray()
-                safeBook.entries.forEachIndexed { index, entry ->
-                    arrayPayload.put(LorebookAndCardCodec.entryToJson(entry.copy(displayIndex = index)))
+                safeBook.entries.forEach { entry ->
+                    arrayPayload.put(LorebookAndCardCodec.entryToJson(entry.copy(displayIndex = entry.order)))
                 }
                 UniversalExportResult(
                     target = target,
@@ -83,36 +84,64 @@ object UniversalExporter {
             }
             UniversalExportTarget.LUMIVERSE_WORLDBOOK_DTO -> {
                 val root = JSONObject().apply {
+                    put("type", "lumiverse_world_book")
                     put("name", safeBook.name)
                     put("description", safeBook.description)
                     put("version", "2.0")
                     put("platform", "Lumiverse Native")
                     put("token_budget", safeBook.tokenBudget)
                     put("scan_depth", safeBook.scanDepth)
+                    put("context_percent", safeBook.settings.contextPercent)
                     put("recursive_scanning", safeBook.recursiveScanning)
 
                     val entriesArray = JSONArray()
                     safeBook.entries.forEach { entry ->
                         val dto = JSONObject().apply {
+                            put("id", entry.uid.toString())
                             put("uid", entry.uid)
                             put("name", entry.comment)
                             put("comment", entry.comment)
+                            put("subtitle", entry.detectCategoryTag().label)
                             put("content", entry.content)
                             put("keys", JSONArray(entry.key))
                             put("secondary_keys", JSONArray(entry.keysecondary))
+                            put("selective", entry.selective)
                             put("selective_logic", entry.selectiveLogic)
+                            put("use_regex", entry.useRegex)
                             put("entry_type", if (entry.constant) "constant" else if (entry.vectorized) "vectorized" else "conditional")
+                            put("constant", entry.constant)
+                            put("vectorized", entry.vectorized)
+                            put("enabled", !entry.disable)
+                            put("disable", entry.disable)
                             put("position", entry.position)
+                            put("position_key", EntryTemplateType.lumiversePositionKey(entry.position))
+                            put("depth", entry.depth)
+                            put("role", entry.role)
                             put("order", entry.order)
+                            put("order_value", entry.order)
+                            put("insertion_order", entry.order)
+                            put("priority", entry.order)
+                            put("displayIndex", entry.order)
+                            put("folder", entry.resolvedLumiverseFolder())
+                            put("tags", JSONArray(entry.resolvedLumiverseTags()))
                             put("group", entry.group)
+                            put("group_name", entry.group)
                             put("group_override", entry.groupOverride)
                             put("group_weight", entry.groupWeight)
+                            put("use_group_scoring", entry.useGroupScoring != false)
+                            put("probability", entry.probability)
+                            put("use_probability", entry.useProbability)
                             put("sticky", entry.sticky)
                             put("cooldown", entry.cooldown)
                             put("delay", entry.delay)
                             put("prevent_recursion", entry.preventRecursion)
+                            put("exclude_recursion", entry.excludeRecursion)
+                            put("delay_until_recursion", entry.delayUntilRecursion)
                             put("exclude_greeting", entry.excludeGreeting)
+                            put("ignore_budget", entry.ignoreBudget)
                             put("outlet", entry.outletName)
+                            put("outlet_name", entry.outletName)
+                            put("wi_marker", entry.outletName)
                             put("lore_recall_metadata", JSONObject().apply {
                                 put("is_vector_ready", true)
                                 put("semantic_keys", JSONArray(entry.key + entry.keysecondary))
@@ -134,15 +163,16 @@ object UniversalExporter {
                 val md = buildString {
                     appendLine("# ${safeBook.name} — Lumiverse Databank Offload")
                     appendLine()
-                    appendLine("> Generated by LoreMaster Flex. Reference these entries in Lumiverse using `#slug` or `{{databank::slug}}`.")
+                    appendLine("> Generated by LoreMaster Flex. Import as a Lumiverse Databank document and inject via Lumiverse macros: `{{databank}}`, `{{databankActive}}`, `{{databankRaw}}`, or `{{databankCount}}`.")
                     appendLine()
                     safeBook.entries.forEach { entry ->
                         val slug = entry.comment.lowercase().replace(Regex("""[^a-z0-9]+"""), "-").trim('-')
                         appendLine("---")
                         appendLine("## ${entry.comment}")
-                        appendLine("- **Slug:** `#$slug`")
+                        appendLine("- **Slug:** `#$slug` | **Folder:** `${entry.resolvedLumiverseFolder()}`")
+                        appendLine("- **Tags:** ${entry.resolvedLumiverseTags().joinToString(", ")}")
                         appendLine("- **Keys:** ${entry.key.joinToString(", ")}")
-                        appendLine("- **Type:** ${entry.classifyType().label} | Position: ${entry.position} | Order: ${entry.order}")
+                        appendLine("- **Type:** ${entry.classifyType().label} | Position: ${EntryTemplateType.lumiversePositionKey(entry.position)} (${entry.position}) | Order: ${entry.order}")
                         appendLine()
                         appendLine(entry.content)
                         appendLine()
@@ -160,24 +190,36 @@ object UniversalExporter {
     }
 
     /**
-     * Splits an oversized entry (>1,500 tokens) into modular linked sub-entries.
+     * Splits an oversized entry (>1,500 tokens) into modular linked sub-entries along paragraph boundaries.
      */
     fun autoSplitOversizedEntry(entry: STEntry, nextAvailableUid: Int): List<STEntry> {
-        val lines = entry.content.lines()
-        val half = lines.size / 2
-        val part1Lines = lines.take(half)
-        val part2Lines = lines.drop(half)
+        val cleanBody = entry.content.removePrefix("----\n").removePrefix("----").trim()
+        val paragraphs = cleanBody.split(Regex("""\n\s*\n""")).filter { it.isNotBlank() }
+        val (part1Body, part2Body) = if (paragraphs.size >= 2) {
+            val mid = paragraphs.size / 2
+            paragraphs.take(mid).joinToString("\n\n") to paragraphs.drop(mid).joinToString("\n\n")
+        } else {
+            val lines = cleanBody.lines()
+            val half = (lines.size / 2).coerceAtLeast(1)
+            lines.take(half).joinToString("\n") to lines.drop(half).joinToString("\n")
+        }
 
         val baseTitle = entry.comment.ifBlank { "Entry #${entry.uid}" }
+        val entityHeader = "[Entity: ${entry.extractCoreEntityName()} (${entry.detectCategoryTag().label})]"
+        val part2WithHeader = if (part2Body.contains("[Entity:", ignoreCase = true)) {
+            "----\n$part2Body"
+        } else {
+            "----\n$entityHeader\n$part2Body"
+        }
         val entry1 = entry.copy(
             comment = "$baseTitle (Part 1: Overview)",
-            content = (if (part1Lines.firstOrNull()?.startsWith("----") == true) "" else "----\n") + part1Lines.joinToString("\n"),
+            content = "----\n$part1Body",
             keysecondary = (entry.keysecondary + listOf("overview")).distinct()
         )
         val entry2 = entry.copy(
             uid = nextAvailableUid,
             comment = "$baseTitle (Part 2: Deep Chronicles)",
-            content = "----\n" + part2Lines.joinToString("\n"),
+            content = part2WithHeader,
             keysecondary = (entry.keysecondary + listOf("chronicles", "details")).distinct(),
             order = entry.order - 5
         )

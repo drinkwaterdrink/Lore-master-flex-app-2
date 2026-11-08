@@ -4,6 +4,8 @@ import android.util.Log
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
 import com.example.model.ArchitectMessage
+import com.example.model.ArchitectPrefillPlacement
+import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
 import com.example.model.BlueprintEntryPlan
 import com.example.model.CanonProfile
@@ -951,9 +953,17 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 .filter { it.isNotEmpty() }
                 .distinct()
 
+            val activeCustomModules = config.customModules.filter { it.id in config.enabledCustomModuleIds }
+            val allModuleDescs = config.enabledModules.map { it.id } + activeCustomModules.map { it.name.uppercase() }
             val systemPrompt = "You are the SillyTavern V2 & Lumiverse Lorebook Architect.\n$NENS_NAMING_DIRECTIVE\n\n$wizardPromptRules"
             val userPrompt = buildString {
-                appendLine("Design a tightly interconnected blueprint of $llmSeedCount Lorebook entries across these enabled modules: ${config.enabledModules.joinToString { it.id }}.")
+                appendLine("Design a tightly interconnected blueprint of $llmSeedCount Lorebook entries across these enabled modules: ${allModuleDescs.joinToString()}.")
+                if (activeCustomModules.isNotEmpty()) {
+                    appendLine("\nCUSTOM WORLD-BUILDING MODULES REQUESTED BY AUTHOR:")
+                    activeCustomModules.forEach { mod ->
+                        appendLine("- ${mod.name}: ${mod.description.ifBlank { "Distinctive entries tailored to this specific category." }} (module='${mod.name.lowercase().replace(" ", "_")}', templateType='${mod.defaultType.name}')")
+                    }
+                }
                 if (lockedCanonList.isNotEmpty()) {
                     appendLine("\nCRITICAL — MANDATORY AUTHOR CANON ENTITIES (DO NOT RENAME OR REROLL):")
                     appendLine("The author explicitly created these specific names/houses/institutions/entities: ${lockedCanonList.joinToString(", ")}.")
@@ -1147,20 +1157,25 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         activeEntry: STEntry?,
         activeCard: CharacterCardV2?,
         userPrompt: String,
-        useMockMode: Boolean
+        useMockMode: Boolean,
+        promptSettings: ArchitectPromptSettings = ArchitectPromptSettings()
     ): Result<ArchitectMessage> {
         val targetCard = activeCard ?: project.characterCards.firstOrNull()
         if (useMockMode) {
             val mockReasoning = buildString {
                 appendLine("1. Parsing user request: \"$userPrompt\"")
-                appendLine("2. Inspecting active context: World '${project.name}' (${project.lorebook.entries.size} entries, ${project.characterCards.size} cards).")
+                appendLine("2. Active Persona: ${promptSettings.personaPreset.label} | Prefill Placement: ${promptSettings.prefillPlacement.shortLabel}")
+                appendLine("3. Inspecting universal surface state for '${project.name}':")
+                appendLine("   • premise/*: ${project.wizardState.storyPillars.size} story pillars, ${project.wizardState.lockedCanonEntities.size} locked names, mode=${project.wizardState.expansionMode.name}, gate=${project.wizardState.speculativeMode.name}")
+                appendLine("   • forge/*: ${project.forgeConfig.enabledModules.size} active modules, targetEntries=${project.forgeConfig.targetEntryCount}, inclusionGroups=${project.forgeConfig.enableInclusionGroups}")
+                appendLine("   • wb/*: ${project.lorebook.entries.size} lorebook entries | char/*: ${project.characterCards.size} character cards")
                 if (targetCard != null) {
-                    appendLine("3. Target Character Card: '${targetCard.name}' (${targetCard.alternateGreetings.size} existing alternate greetings).")
+                    appendLine("4. Target Character Card: '${targetCard.name}' (${targetCard.alternateGreetings.size} alternate greetings).")
                 }
                 if (activeEntry != null) {
-                    appendLine("4. Selected Lorebook Entry: #${activeEntry.uid} '${activeEntry.comment}'.")
+                    appendLine("5. Selected Lorebook Entry: #${activeEntry.uid} '${activeEntry.comment}'.")
                 }
-                appendLine("5. Synthesizing strictly relevant 1-tap proposals tailored to the user's request.")
+                appendLine("6. Synthesizing surface-matched Confirmation Diff Cards.")
             }.trim()
             val proposals = buildSmartArchitectProposals(
                 project = project,
@@ -1169,87 +1184,169 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 userPrompt = userPrompt,
                 aiReply = ""
             )
+            val baseReply = synthesizeArchitectReplyText(project, activeEntry, targetCard, userPrompt, proposals)
+            val finalReply = if (
+                promptSettings.prefillPlacement == ArchitectPrefillPlacement.ASSISTANT_PREFILL &&
+                promptSettings.prefillText.isNotBlank()
+            ) {
+                "${promptSettings.prefillText.trim()}\n\n$baseReply"
+            } else {
+                baseReply
+            }
             return Result.success(
                 ArchitectMessage(
                     isUser = false,
-                    text = synthesizeArchitectReplyText(project, activeEntry, targetCard, userPrompt, proposals),
+                    text = finalReply,
                     reasoningText = mockReasoning,
                     proposals = proposals
                 )
             )
         }
         return runCatching {
-            val entrySummary = project.lorebook.entries.take(20).joinToString("\n") {
-                "- [UID #${it.uid} | ${it.detectCategoryTag().code}] ${it.comment} (keys: ${it.key.joinToString(", ")})"
+            val entrySummary = project.lorebook.entries.joinToString("\n") {
+                "- [UID #${it.uid} | ${it.detectCategoryTag().code} | folder='${it.resolvedLumiverseFolder()}' | pos=${it.position} | ord=${it.order} | const=${it.constant} | group='${it.group}' (override=${it.groupOverride}, weight=${it.groupWeight}) | prob=${it.probability}% | sticky=${it.sticky} | cd=${it.cooldown}] ${it.comment} (keys: ${it.key.joinToString(", ")}${if (it.keysecondary.isNotEmpty()) " | secKeys(logic=${it.selectiveLogic}): ${it.keysecondary.joinToString(", ")}" else ""})"
             }
             val cardSummary = project.characterCards.joinToString("\n") {
-                "- [Card ID: ${it.id}] ${it.name} (${it.roleTitle}, Faction: ${it.factionAffiliation}, Alt Greetings: ${it.alternateGreetings.size})"
+                "- [Card ID: ${it.id}] ${it.name} (${it.roleTitle}, Faction: ${it.factionAffiliation}, Alt Greetings: ${it.alternateGreetings.size}, ${it.tokenBreakdownSummary()})"
             }
+            val pillarsSummary = if (project.wizardState.storyPillars.isEmpty()) {
+                "(No custom story pillars yet)"
+            } else {
+                project.wizardState.storyPillars.joinToString("\n") {
+                    "- [Pillar: ${it.categoryHint} → Module: ${it.targetModule.name}] ${it.title}: ${it.content}"
+                }
+            }
+            val toneAxesSummary = project.forgeConfig.toneAxes.entries.joinToString(", ") { "${it.key}=${it.value}" }
             val taxonomyRules = DynamicPromptBuilder.buildNamingTaxonomyPromptRules(
                 enableSmartNaming = project.forgeConfig.enableSmartNaming,
                 namingStyle = project.forgeConfig.namingStyle,
                 insertSectionHeaders = project.forgeConfig.insertSectionHeaders
             )
             val fullPrompt = buildString {
-                appendLine("Active Universe: ${project.name} (${project.genre} — ${project.tone})")
-                appendLine("Lorebook Entries (${project.lorebook.entries.size} total):\n$entrySummary")
-                appendLine("Character Cards (${project.characterCards.size} total):\n$cardSummary")
+                appendLine("=== ACTIVE UNIVERSE SURFACE STATE ===")
+                appendLine("Universe: ${project.name} (${project.genre} — ${project.tone})")
+                appendLine("\n[SURFACE 1: premise/* (Seed, Locked Canon & Story Pillars)]")
+                appendLine("- Expansion Mode: ${project.wizardState.expansionMode.name} (${project.wizardState.expansionMode.label})")
+                appendLine("- Realism Gate: ${project.wizardState.speculativeMode.name} (${project.wizardState.speculativeMode.label})")
+                appendLine("- Story Archetype: ${project.wizardState.storyArchetype.ifBlank { project.genre }}")
+                appendLine("- Genre: ${project.wizardState.genre} | Subgenre: ${project.wizardState.subgenre} | Era: ${project.wizardState.era}")
+                appendLine("- Vibes: ${project.wizardState.vibes} | Conflict: ${project.wizardState.conflict} | Strange Factor: ${project.wizardState.strangeFactor}")
+                appendLine("- Protagonist Role: ${project.wizardState.protagonist}")
+                appendLine("- Locked Canon Specifics (${project.wizardState.lockedCanonEntities.size}): ${project.wizardState.lockedCanonEntities.joinToString(", ").ifBlank { "(none)" }}")
+                appendLine("- Hard Rules: ${project.wizardState.hardRules.ifBlank { "(none)" }}")
+                appendLine("- Must Include: ${project.wizardState.mustInclude.ifBlank { "(none)" }} | Avoid: ${project.wizardState.avoid.ifBlank { "(none)" }}")
+                appendLine("- Current Story-Tailored Pillar Categories (${project.wizardState.storyPillars.size}):\n$pillarsSummary")
+
+                appendLine("\n[SURFACE 2: forge/* (Blueprint, Generation Config & Lorebook Root Settings)]")
+                appendLine("- Generation Target: ${project.forgeConfig.generationTarget.name} | Card Concept: ${project.forgeConfig.cardConceptType.name} (${project.forgeConfig.cardConceptType.label})")
+                appendLine("- Target Entry Count: ${project.forgeConfig.targetEntryCount} | Lorebook NPC Count: ${project.forgeConfig.lorebookNpcCount} | Cast Size: ${project.forgeConfig.castSize}")
+                appendLine("- Enabled Modules: ${project.forgeConfig.enabledModules.joinToString(", ") { it.name }}")
+                appendLine("- Procedural Systems: ${project.forgeConfig.enabledProcedural.joinToString(", ") { it.name }} (randomnessLevel=${project.forgeConfig.randomnessLevel}%, contentDensity=${project.forgeConfig.contentDensity.name}, persistenceMode=${project.forgeConfig.persistenceMode.name}, weightDistribution=${project.forgeConfig.weightDistribution.name})")
+                appendLine("- Tone Axes (0..100): $toneAxesSummary")
+                appendLine("- Advanced Mechanics: targetPlatform=${project.forgeConfig.targetPlatform.name}, enableInclusionGroups=${project.forgeConfig.enableInclusionGroups}, enableStateOverrides=${project.forgeConfig.enableStateOverrides}, enableLocationLockBypass=${project.forgeConfig.enableLocationLockBypass}, enableWeightedRandom=${project.forgeConfig.enableWeightedRandom}, enableTemporalTimers=${project.forgeConfig.enableTemporalTimers} (defaultPresenceSticky=${project.forgeConfig.defaultPresenceSticky}, defaultCombatSticky=${project.forgeConfig.defaultCombatSticky}), enableThreeBookSplit=${project.forgeConfig.enableThreeBookSplit}, enableNpcSplit=${project.forgeConfig.enableNpcSplit}, enableTokenDiet=${project.forgeConfig.enableTokenDiet}, enableSmartNaming=${project.forgeConfig.enableSmartNaming} (${project.forgeConfig.namingStyle.name}), insertSectionHeaders=${project.forgeConfig.insertSectionHeaders}, enableMacros=${project.forgeConfig.enableMacros}, enableLumiverseRouting=${project.forgeConfig.enableLumiverseRouting}")
+                appendLine("- Lorebook Root Scanner & Budget: tokenBudget=${project.lorebook.tokenBudget}, effectiveCeiling=${project.lorebook.effectiveTokenCeiling()}, scanDepth=${project.lorebook.scanDepth}, contextPercent=${project.lorebook.settings.contextPercent}%, budgetCap=${project.lorebook.settings.budgetCap}, recursiveScanning=${project.lorebook.recursiveScanning}")
+                project.activeBlueprint?.let { bp ->
+                    appendLine("- Active Blueprint Plans (${bp.plannedEntries.size}): ${bp.plannedEntries.joinToString(", ") { it.title }}")
+                }
+
+                appendLine("\n[SURFACE 3: wb/* (Lorebook Entries — ${project.lorebook.entries.size} total)]")
+                appendLine(entrySummary)
                 if (activeEntry != null) {
                     appendLine("\nCurrently Selected Lorebook Entry (UID #${activeEntry.uid}): ${activeEntry.comment}")
-                    appendLine("- Keys: ${activeEntry.key.joinToString(", ")} | Secondary Keys: ${activeEntry.keysecondary.joinToString(", ")} (selective=${activeEntry.selective}, selectiveLogic=${activeEntry.selectiveLogic})")
-                    appendLine("- Injection: constant=${activeEntry.constant}, disable=${activeEntry.disable}, position=${activeEntry.position}, order=${activeEntry.order}, depth=${activeEntry.depth}, role=${activeEntry.role}")
+                    appendLine("- Folder: '${activeEntry.resolvedLumiverseFolder()}' | Tags: ${activeEntry.resolvedLumiverseTags().joinToString(", ")}")
+                    appendLine("- Keys: ${activeEntry.key.joinToString(", ")} | Secondary Keys: ${activeEntry.keysecondary.joinToString(", ")} (selective=${activeEntry.selective}, selectiveLogic=${activeEntry.selectiveLogic}, useRegex=${activeEntry.useRegex})")
+                    appendLine("- Injection: constant=${activeEntry.constant}, disable=${activeEntry.disable}, position=${activeEntry.position}, order=${activeEntry.order}, depth=${activeEntry.depth}, role=${activeEntry.role}, outletName='${activeEntry.outletName}'")
                     appendLine("- Mechanics: sticky=${activeEntry.sticky}, cooldown=${activeEntry.cooldown}, delay=${activeEntry.delay}, probability=${activeEntry.probability} (useProbability=${activeEntry.useProbability})")
-                    appendLine("- Group & Recursion: group='${activeEntry.group}', groupOverride=${activeEntry.groupOverride}, groupWeight=${activeEntry.groupWeight}, preventRecursion=${activeEntry.preventRecursion}, excludeRecursion=${activeEntry.excludeRecursion}, excludeGreeting=${activeEntry.excludeGreeting}, ignoreBudget=${activeEntry.ignoreBudget}")
+                    appendLine("- Group & Recursion: group='${activeEntry.group}', groupOverride=${activeEntry.groupOverride}, groupWeight=${activeEntry.groupWeight}, preventRecursion=${activeEntry.preventRecursion}, excludeRecursion=${activeEntry.excludeRecursion}, delayUntilRecursion=${activeEntry.delayUntilRecursion}, excludeGreeting=${activeEntry.excludeGreeting}, ignoreBudget=${activeEntry.ignoreBudget}")
                     appendLine("- Content:\n${activeEntry.content}")
                 }
+
+                appendLine("\n[SURFACE 4: char/* (Character Cards — ${project.characterCards.size} total)]")
+                appendLine(cardSummary)
                 if (targetCard != null) {
-                    appendLine("\nActive Character Card (${targetCard.name} — ID: ${targetCard.id}):")
+                    appendLine("\nActive Character Card (${targetCard.name} — ID: ${targetCard.id} — ${targetCard.tokenBreakdownSummary()}):")
                     appendLine("- Nickname: ${targetCard.nickname} | Role: ${targetCard.roleTitle} | Faction: ${targetCard.factionAffiliation} | Creator: ${targetCard.creator} | Version: ${targetCard.characterVersion}")
-                    appendLine("- Description: ${targetCard.description.take(300)}")
-                    appendLine("- Personality: ${targetCard.personality.take(240)}")
-                    appendLine("- Scenario: ${targetCard.scenario.take(240)}")
-                    appendLine("- Opening Greeting (first_mes): ${targetCard.firstMes.take(350)}")
+                    appendLine("- Tags: ${targetCard.tags.joinToString(", ")} | World Book Link: ${targetCard.worldBookName} | Talkativeness: ${targetCard.talkativeness}")
                     appendLine("- Archetype: ${targetCard.archetype} | Voice Cadence: ${targetCard.voiceCadence} | Hidden Agenda: ${targetCard.hiddenAgenda}")
+                    appendLine("- Description:\n${targetCard.description}")
+                    appendLine("- Personality:\n${targetCard.personality}")
+                    appendLine("- Scenario:\n${targetCard.scenario}")
+                    appendLine("- System Prompt: ${targetCard.systemPrompt.ifBlank { "(none)" }} | Post-History Instructions: ${targetCard.postHistoryInstructions.ifBlank { "(none)" }}")
+                    appendLine("- Character Depth Prompt (depth=${targetCard.depthPromptDepth}, role=${targetCard.depthPromptRole}): ${targetCard.depthPrompt.ifBlank { "(none)" }}")
+                    appendLine("- Opening Greeting (first_mes):\n${targetCard.firstMes}")
+                    appendLine("- Example Dialogue (mes_example):\n${targetCard.mesExample.take(600)}")
                     appendLine("- Lumiverse Module: ${targetCard.lumiverseModules.moduleName} (HUD: ${targetCard.lumiverseModules.stateTrackerFields.joinToString(", ")}; Quick Replies: ${targetCard.lumiverseModules.customActions.joinToString(", ") { it.label }})")
                     appendLine("- Existing Alternate Greetings (${targetCard.alternateGreetings.size}):")
                     targetCard.alternateGreetings.forEachIndexed { i, g ->
-                        appendLine("  [${i + 1}] ${g.take(180)}")
+                        appendLine("  [${i + 1}] ${g.take(320)}")
                     }
                 }
                 appendLine("\n$taxonomyRules")
                 appendLine(
                     """
-                    INSTRUCTIONS FOR LIVE WORLD ARCHITECT:
-                    1. Answer the user's request directly and helpfully in Markdown.
-                    2. You have FULL POWER to inspect and propose edits to any field in the Character Card (alternate_greetings, groupOnlyGreetings, first_mes, description, personality, scenario, mes_example, creatorNotes, system_prompt, post_history_instructions, roleTitle, factionAffiliation, nickname, creator, characterVersion, archetype, voiceCadence, hiddenAgenda, tags, lumiversePresetName, customQuickReplies, statusHudTemplate) AND any of the 39 fields in the Lorebook Entry (creating entries, updating existing entries by UID, deleting entries, or formatting titles).
-                    3. At the VERY END of your response, emit a `<<<ARCHITECT_ACTIONS>>>` JSON array containing ONLY the exact actions that fulfill the user's request (NEVER include unrelated suggestions!):
+                    UNIVERSAL ACTION PROTOCOL (`<<<ARCHITECT_ACTIONS>>>`):
+                    1. Respond to the user's request with insightful creative worldbuilding or clear technical explanation in Markdown.
+                    2. At the VERY END of your response, emit a `<<<ARCHITECT_ACTIONS>>>` JSON array containing ONLY the exact confirmation proposals that match the user's request:
+                       - If the user asks for Story Pillar categories or premise structure → use `"ADD_STORY_PILLARS"` or `"REPLACE_STORY_PILLARS"`.
+                       - If the user asks to lock canon names, change realism gate, or edit premise rules → use `"UPDATE_PREMISE_SETTINGS"`.
+                       - If the user asks to tweak Forge modules, entry counts, or lorebook architecture toggles → use `"TUNE_FORGE_CONFIG"`.
+                       - If the user asks to add blueprint plans → use `"ADD_BLUEPRINT_PLANS"`.
+                       - If the user asks for an Inclusion Group, Probability table, Weather/Encounter table, or State Override system → use `"CREATE_INCLUSION_GROUP_SYSTEM"`.
+                       - If the user asks to audit or expand trigger keywords/synonyms → use `"EXPAND_ENTRY_KEYWORDS"`.
+                       - If the user asks to create/update/delete a Lorebook entry or Character Card → use `"CREATE_ENTRY"`, `"UPDATE_ENTRY"`, `"DELETE_ENTRY"`, `"UPDATE_CHARACTER_CARD"`, `"CREATE_CHARACTER_CARD"`, `"ADD_ALTERNATE_GREETINGS"`, `"REPLACE_ALTERNATE_GREETINGS"`.
                     <<<ARCHITECT_ACTIONS>>>
                     [
                       {
-                        "action": "ADD_ALTERNATE_GREETINGS" | "REPLACE_ALTERNATE_GREETINGS" | "UPDATE_CHARACTER_CARD" | "CREATE_CHARACTER_CARD" | "CREATE_ENTRY" | "UPDATE_ENTRY" | "DELETE_ENTRY" | "AUTO_LINK_UNIVERSE" | "BATCH_FORMAT_TITLES",
-                        "title": "Short button title",
-                        "summary": "1-sentence description of what this applies",
+                        "action": "ADD_STORY_PILLARS" | "REPLACE_STORY_PILLARS" | "UPDATE_PREMISE_SETTINGS" | "TUNE_FORGE_CONFIG" | "ADD_BLUEPRINT_PLANS" | "CREATE_INCLUSION_GROUP_SYSTEM" | "EXPAND_ENTRY_KEYWORDS" | "ADD_ALTERNATE_GREETINGS" | "REPLACE_ALTERNATE_GREETINGS" | "UPDATE_CHARACTER_CARD" | "CREATE_CHARACTER_CARD" | "CREATE_ENTRY" | "UPDATE_ENTRY" | "DELETE_ENTRY" | "AUTO_LINK_UNIVERSE" | "REPAIR_CANON_ISSUES" | "BATCH_FORMAT_TITLES",
+                        "title": "Short confirmation card title",
+                        "summary": "1-sentence description of what this confirmation card applies",
                         "targetEntryUid": 101,
-                        "alternateGreetings": ["Full text of new alternate greeting 1...", "Full text of new alternate greeting 2..."],
+                        "storyPillars": [
+                          {
+                            "title": "House Rivalries & Dormitory Politics",
+                            "categoryHint": "HOUSES",
+                            "content": "Details the traditions, crests, and rivalries of the named houses...",
+                            "targetModule": "FACTIONS"
+                          }
+                        ],
+                        "premiseUpdates": {
+                          "genre": "...",
+                          "vibes": "...",
+                          "hardRules": "...",
+                          "mustInclude": "...",
+                          "avoid": "...",
+                          "protagonist": "...",
+                          "speculativeMode": "SPECULATIVE",
+                          "expansionMode": "FLESH_OUT_CANON"
+                        },
+                        "lockedEntitiesToAdd": ["Exact Name 1", "Exact Name 2"],
+                        "forgeConfigUpdates": {
+                          "targetEntryCount": "40",
+                          "lorebookNpcCount": "8",
+                          "enabledModules": "CHARACTERS, LOCATIONS, FACTIONS, SYSTEMS, DYNAMICS",
+                          "enableInclusionGroups": "true",
+                          "enableWeightedRandom": "true",
+                          "enableTemporalTimers": "true",
+                          "enableThreeBookSplit": "false",
+                          "enableTokenDiet": "true"
+                        },
+                        "blueprintPlans": [
+                          {
+                            "title": "[FAC] House Ignis — Dormitory & Doctrine",
+                            "module": "FACTIONS",
+                            "templateType": "FACTION",
+                            "primaryKeys": ["House Ignis", "Ignis"],
+                            "briefDirective": "Core doctrine, prefects, and rivalry with rival houses."
+                          }
+                        ],
+                        "keywordsToAdd": ["synonym 1", "plural 2", "colloquial 3"],
+                        "alternateGreetings": ["Full text of new alternate greeting 1..."],
                         "cardUpdates": {
                           "name": "...",
-                          "nickname": "...",
-                          "roleTitle": "...",
-                          "factionAffiliation": "...",
                           "description": "...",
                           "personality": "...",
                           "scenario": "...",
-                          "firstMes": "...",
-                          "mesExample": "...",
-                          "creatorNotes": "...",
-                          "systemPrompt": "...",
-                          "postHistoryInstructions": "...",
-                          "archetype": "...",
-                          "voiceCadence": "...",
-                          "hiddenAgenda": "...",
-                          "tags": "tag1, tag2",
-                          "customQuickReplies": "Action 1, Action 2",
-                          "statusHudTemplate": "HP, Sanity, Standing"
+                          "firstMes": "..."
                         },
                         "entry": {
                           "uid": 101,
@@ -1260,11 +1357,9 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                           "selectiveLogic": 0,
                           "content": "----\n[Entity: Name (Character)]\n...",
                           "constant": false,
-                          "disable": false,
                           "position": 1,
                           "order": 78,
                           "depth": 4,
-                          "role": "system",
                           "sticky": 0,
                           "cooldown": 0,
                           "delay": 0,
@@ -1274,23 +1369,48 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                           "groupOverride": false,
                           "groupWeight": 100,
                           "useGroupScoring": false,
-                          "preventRecursion": true,
-                          "excludeRecursion": false,
-                          "delayUntilRecursion": false,
-                          "excludeGreeting": false,
-                          "ignoreBudget": false
-                        }
+                          "preventRecursion": true
+                        },
+                        "entriesBatch": []
                       }
                     ]
                     <<<END_ACTIONS>>>
                     """.trimIndent()
                 )
                 appendLine("\nUSER REQUEST: $userPrompt")
+                if (promptSettings.prefillText.isNotBlank() &&
+                    promptSettings.prefillPlacement == ArchitectPrefillPlacement.END_OF_USER
+                ) {
+                    appendLine("\n${promptSettings.prefillText.trim()}")
+                }
+                if (promptSettings.prefillText.isNotBlank() &&
+                    promptSettings.prefillPlacement == ArchitectPrefillPlacement.ASSISTANT_PREFILL
+                ) {
+                    appendLine("\nASSISTANT PREFILL DIRECTIVE: Begin your response seamlessly from this exact opening text: \"${promptSettings.prefillText.trim()}\"")
+                }
+            }
+
+            val assembledSystemInstruction = buildString {
+                if (promptSettings.personaPrompt.isNotBlank()) {
+                    appendLine(promptSettings.personaPrompt.trim())
+                    appendLine()
+                }
+                if (promptSettings.systemPromptInstructions.isNotBlank()) {
+                    appendLine(promptSettings.systemPromptInstructions.trim())
+                }
+                if (promptSettings.prefillText.isNotBlank() &&
+                    promptSettings.prefillPlacement == ArchitectPrefillPlacement.END_OF_SYSTEM
+                ) {
+                    appendLine()
+                    appendLine(promptSettings.prefillText.trim())
+                }
+            }.trim().ifBlank {
+                "You are the Live World Architect inside LoreMaster Flex with full authority to inspect and propose confirmation edits across Premise Pillars, Forge Config, Lorebook Entries, Inclusion Groups, and Character Cards."
             }
 
             val rawReply = executeModelCall(
                 taskTitle = "World Architect Co-Pilot Reasoning",
-                systemInstruction = "You are the Live World Architect inside LoreMaster Flex, an expert SillyTavern V2, CCV3 & Lumiverse `.charx` assistant with full authority to edit Character Cards and Lorebooks.",
+                systemInstruction = assembledSystemInstruction,
                 userPrompt = fullPrompt,
                 firebaseModel = textModel,
                 expectJson = false
@@ -1304,20 +1424,27 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     appendLine(telemetrySnap.reasoningText.trim())
                 } else {
                     appendLine("• Analyzed user request: \"${userPrompt.take(120)}\"")
+                    appendLine("• Surface Scope: '${project.name}' (${project.wizardState.storyPillars.size} pillars, ${project.lorebook.entries.size} entries, ${project.characterCards.size} cards).")
                     if (targetCard != null) {
-                        appendLine("• Inspected active Character Card '${targetCard.name}' (${targetCard.alternateGreetings.size} alternate greetings, ~${targetCard.estimateCardTokens()} tokens).")
+                        appendLine("• Active Card: '${targetCard.name}' (${targetCard.alternateGreetings.size} alternate greetings, ~${targetCard.estimateCardTokens()} tokens).")
                     }
                     if (activeEntry != null) {
-                        appendLine("• Inspected selected Lorebook Entry #${activeEntry.uid} '${activeEntry.comment}'.")
+                        appendLine("• Selected Entry: #${activeEntry.uid} '${activeEntry.comment}'.")
                     }
                     appendLine("• Steps executed: ${telemetrySnap.steps.joinToString(" → ")}")
                 }
             }.trim()
 
             // Strip <<<ARCHITECT_ACTIONS>>>...<<<END_ACTIONS>>> from the visible chat text
-            val visibleReply = cleanedReplyWithActions
+            var visibleReply = cleanedReplyWithActions
                 .substringBefore("<<<ARCHITECT_ACTIONS>>>")
                 .trim()
+            if (promptSettings.prefillPlacement == ArchitectPrefillPlacement.ASSISTANT_PREFILL &&
+                promptSettings.prefillText.isNotBlank() &&
+                !visibleReply.startsWith(promptSettings.prefillText.trim())
+            ) {
+                visibleReply = "${promptSettings.prefillText.trim()}\n\n$visibleReply".trim()
+            }
 
             val proposals = buildSmartArchitectProposals(
                 project = project,
@@ -1342,8 +1469,8 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
     }
 
     /**
-     * Parses structured `<<<ARCHITECT_ACTIONS>>>` JSON emitted by the AI, or extracts greetings/edits
-     * directly from the AI's markdown reply & user intent so ONLY relevant proposals are shown.
+     * Parses structured `<<<ARCHITECT_ACTIONS>>>` JSON emitted by the AI, or extracts surface-matched
+     * confirmation proposals directly from the AI's markdown reply & user intent.
      */
     private fun buildSmartArchitectProposals(
         project: UniverseProject,
@@ -1359,6 +1486,68 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         val smartNaming = project.forgeConfig.enableSmartNaming
         val namingStyle = project.forgeConfig.namingStyle
 
+        fun arrToStrList(ja: JSONArray?): List<String> =
+            if (ja == null) emptyList() else (0 until ja.length()).mapNotNull { ja.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+
+        fun parseSingleEntryFromJson(entryObj: JSONObject, fallbackUid: Int): STEntry {
+            val targetUid = entryObj.optInt("uid", fallbackUid)
+            val existing = project.lorebook.entries.find { it.uid == targetUid }
+            val rawComment = entryObj.safeStr("comment").ifBlank { existing?.comment ?: "New Lore Entry" }
+            val rawContent = entryObj.safeStr("content").ifBlank { existing?.content ?: "" }
+            val keys = arrToStrList(entryObj.optJSONArray("key")).ifEmpty { existing?.key ?: listOf(rawComment.substringBefore("—").trim()) }
+            val secKeys = arrToStrList(entryObj.optJSONArray("keysecondary")).ifEmpty { existing?.keysecondary ?: emptyList() }
+            val triggersList = arrToStrList(entryObj.optJSONArray("triggers")).ifEmpty { existing?.triggers ?: emptyList() }
+            val charNames = arrToStrList(entryObj.optJSONArray("characterFilterNames")).ifEmpty { existing?.characterFilter?.names ?: emptyList() }
+            val charTags = arrToStrList(entryObj.optJSONArray("characterFilterTags")).ifEmpty { existing?.characterFilter?.tags ?: emptyList() }
+            val charIsExclude = entryObj.optBoolean("characterFilterIsExclude", existing?.characterFilter?.isExclude ?: false)
+
+            val parsedTags = arrToStrList(entryObj.optJSONArray("tags")).ifEmpty { existing?.tags ?: emptyList() }
+            val draftEntry = (existing ?: STEntry(uid = targetUid)).copy(
+                comment = rawComment,
+                key = keys,
+                keysecondary = secKeys,
+                selective = entryObj.optBoolean("selective", secKeys.isNotEmpty() || (existing?.selective ?: true)),
+                selectiveLogic = entryObj.optInt("selectiveLogic", existing?.selectiveLogic ?: 0).coerceIn(0, 3),
+                useRegex = entryObj.optBoolean("useRegex", entryObj.optBoolean("use_regex", existing?.useRegex ?: false)),
+                folder = entryObj.safeStr("folder").ifBlank { existing?.folder ?: "" },
+                tags = parsedTags,
+                content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent",
+                constant = entryObj.optBoolean("constant", existing?.constant ?: false),
+                disable = entryObj.optBoolean("disable", existing?.disable ?: false),
+                position = entryObj.optInt("position", existing?.position ?: 0).coerceIn(0, 7),
+                order = entryObj.optInt("order", existing?.order ?: 75).coerceIn(0, 1000),
+                depth = entryObj.optInt("depth", existing?.depth ?: 4).coerceIn(0, 999),
+                role = entryObj.safeStr("role").ifBlank { existing?.role ?: "" },
+                outletName = entryObj.safeStr("outletName").ifBlank { entryObj.safeStr("outlet").ifBlank { existing?.outletName ?: "" } },
+                sticky = entryObj.optInt("sticky", existing?.sticky ?: 0).coerceAtLeast(0),
+                cooldown = entryObj.optInt("cooldown", existing?.cooldown ?: 0).coerceAtLeast(0),
+                delay = entryObj.optInt("delay", existing?.delay ?: 0).coerceAtLeast(0),
+                probability = entryObj.optInt("probability", existing?.probability ?: 100).coerceIn(1, 100),
+                useProbability = entryObj.optBoolean("useProbability", existing?.useProbability ?: true),
+                group = entryObj.safeStr("group").ifBlank { existing?.group ?: "lore" },
+                groupOverride = entryObj.optBoolean("groupOverride", existing?.groupOverride ?: false),
+                groupWeight = entryObj.optInt("groupWeight", existing?.groupWeight ?: 100).coerceIn(1, 1000),
+                useGroupScoring = entryObj.optBoolean("useGroupScoring", existing?.useGroupScoring ?: false),
+                preventRecursion = entryObj.optBoolean("preventRecursion", existing?.preventRecursion ?: true),
+                excludeRecursion = entryObj.optBoolean("excludeRecursion", existing?.excludeRecursion ?: false),
+                delayUntilRecursion = entryObj.optBoolean("delayUntilRecursion", existing?.delayUntilRecursion ?: false),
+                vectorized = entryObj.optBoolean("vectorized", existing?.vectorized ?: false),
+                triggers = triggersList,
+                addMemo = entryObj.optBoolean("addMemo", existing?.addMemo ?: true),
+                characterFilter = STCharacterFilter(
+                    isExclude = charIsExclude,
+                    names = charNames,
+                    tags = charTags
+                ),
+                ignoreBudget = entryObj.optBoolean("ignoreBudget", existing?.ignoreBudget ?: false),
+                excludeGreeting = entryObj.optBoolean("excludeGreeting", existing?.excludeGreeting ?: false)
+            )
+            return draftEntry.copy(
+                comment = draftEntry.formatTitleWithTaxonomy(smartNaming, namingStyle),
+                content = draftEntry.autoContextualizeContent()
+            )
+        }
+
         // 1. Parse explicit <<<ARCHITECT_ACTIONS>>> JSON array if the AI emitted one
         if (aiReply.contains("<<<ARCHITECT_ACTIONS>>>")) {
             val actionsBlock = aiReply
@@ -1373,15 +1562,196 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 val summary = obj.optString("summary", "Applies the requested modification.")
 
                 when (actionStr) {
-                    "ADD_ALTERNATE_GREETINGS", "REPLACE_ALTERNATE_GREETINGS" -> {
-                        val greetArr = obj.optJSONArray("alternateGreetings")
-                        val greets = mutableListOf<String>()
-                        if (greetArr != null) {
-                            for (gIdx in 0 until greetArr.length()) {
-                                val g = greetArr.optString(gIdx).trim()
-                                if (g.isNotBlank()) greets.add(g)
+                    "ADD_STORY_PILLARS", "REPLACE_STORY_PILLARS" -> {
+                        val pArr = obj.optJSONArray("storyPillars")
+                        val parsedPillars = mutableListOf<StoryPillar>()
+                        if (pArr != null) {
+                            for (pIdx in 0 until pArr.length()) {
+                                val pObj = pArr.optJSONObject(pIdx) ?: continue
+                                val pTitle = pObj.safeStr("title").trim()
+                                val pContent = pObj.safeStr("content").trim()
+                                if (pTitle.isNotBlank() && pContent.isNotBlank()) {
+                                    val modStr = pObj.safeStr("targetModule").uppercase()
+                                    val mod = runCatching { ForgeModule.valueOf(modStr) }.getOrDefault(ForgeModule.LOCATIONS)
+                                    parsedPillars.add(
+                                        StoryPillar(
+                                            title = pTitle,
+                                            categoryHint = pObj.safeStr("categoryHint").ifBlank { mod.name }.uppercase(),
+                                            content = pContent,
+                                            targetModule = mod
+                                        )
+                                    )
+                                }
                             }
                         }
+                        if (parsedPillars.isNotEmpty()) {
+                            val actType = if (actionStr == "REPLACE_STORY_PILLARS") {
+                                ArchitectActionType.REPLACE_STORY_PILLARS
+                            } else {
+                                ArchitectActionType.ADD_STORY_PILLARS
+                            }
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = actType,
+                                    title = title.ifBlank {
+                                        if (actType == ArchitectActionType.REPLACE_STORY_PILLARS)
+                                            "Replace with ${parsedPillars.size} Story Pillar Categories"
+                                        else
+                                            "Add ${parsedPillars.size} Story Pillar Categor${if (parsedPillars.size == 1) "y" else "ies"}"
+                                    },
+                                    summary = summary,
+                                    beforePreview = "Current Story Pillars: ${project.wizardState.storyPillars.size} (${project.wizardState.storyPillars.joinToString(", ") { it.title }.ifBlank { "none" }})",
+                                    afterPreview = parsedPillars.joinToString("\n") { "• [${it.categoryHint} → ${it.targetModule.label}] ${it.title}: ${it.content.take(120)}" },
+                                    proposedStoryPillars = parsedPillars
+                                )
+                            )
+                            // If 2+ pillars were proposed in a single bundle, also offer individual 1-tap pillar cards so the user can cherry-pick!
+                            if (parsedPillars.size > 1 && actType == ArchitectActionType.ADD_STORY_PILLARS) {
+                                parsedPillars.forEach { singlePillar ->
+                                    proposals.add(
+                                        ArchitectProposal(
+                                            actionType = ArchitectActionType.ADD_STORY_PILLARS,
+                                            title = "Add Story Pillar: ${singlePillar.title}",
+                                            summary = "Adds [${singlePillar.categoryHint}] '${singlePillar.title}' (mapped to ${singlePillar.targetModule.label}) to Stage 1.",
+                                            beforePreview = "Pillar Category: ${singlePillar.categoryHint}",
+                                            afterPreview = "${singlePillar.title}\n${singlePillar.content}",
+                                            proposedStoryPillars = listOf(singlePillar)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "UPDATE_PREMISE_SETTINGS" -> {
+                        val premObj = obj.optJSONObject("premiseUpdates")
+                        val map = mutableMapOf<String, String>()
+                        premObj?.keys()?.forEach { k ->
+                            val v = premObj.safeStr(k).trim()
+                            if (v.isNotBlank()) map[k] = v
+                        }
+                        val lockedToAdd = arrToStrList(obj.optJSONArray("lockedEntitiesToAdd"))
+                        if (map.isNotEmpty() || lockedToAdd.isNotEmpty()) {
+                            val afterLines = mutableListOf<String>()
+                            if (lockedToAdd.isNotEmpty()) {
+                                afterLines.add("• Lock Canon Specifics: ${lockedToAdd.joinToString(", ")}")
+                            }
+                            map.forEach { (k, v) -> afterLines.add("• $k: ${v.take(140)}") }
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = ArchitectActionType.UPDATE_PREMISE_SETTINGS,
+                                    title = title.ifBlank { "Update Premise & Locked Canon Settings" },
+                                    summary = summary,
+                                    beforePreview = "Genre: ${project.wizardState.genre} | Mode: ${project.wizardState.expansionMode.label} | Gate: ${project.wizardState.speculativeMode.label}",
+                                    afterPreview = afterLines.joinToString("\n"),
+                                    premiseFieldUpdates = map,
+                                    lockedEntitiesToAdd = lockedToAdd
+                                )
+                            )
+                        }
+                    }
+                    "TUNE_FORGE_CONFIG" -> {
+                        val cfgObj = obj.optJSONObject("forgeConfigUpdates")
+                        val map = mutableMapOf<String, String>()
+                        cfgObj?.keys()?.forEach { k ->
+                            val v = cfgObj.safeStr(k).trim()
+                            if (v.isNotBlank()) map[k] = v
+                        }
+                        if (map.isNotEmpty()) {
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = ArchitectActionType.TUNE_FORGE_CONFIG,
+                                    title = title.ifBlank { "Apply Forge & Module Configuration" },
+                                    summary = summary,
+                                    beforePreview = "Target: ${project.forgeConfig.targetEntryCount} entries (${project.forgeConfig.lorebookNpcCount} NPCs) • Modules: ${project.forgeConfig.enabledModules.size}",
+                                    afterPreview = map.entries.joinToString("\n") { (k, v) -> "• $k = $v" },
+                                    forgeConfigUpdates = map
+                                )
+                            )
+                        }
+                    }
+                    "ADD_BLUEPRINT_PLANS" -> {
+                        val bpArr = obj.optJSONArray("blueprintPlans")
+                        val plans = mutableListOf<BlueprintEntryPlan>()
+                        if (bpArr != null) {
+                            for (bIdx in 0 until bpArr.length()) {
+                                val bObj = bpArr.optJSONObject(bIdx) ?: continue
+                                val bTitle = bObj.safeStr("title").trim()
+                                if (bTitle.isNotBlank()) {
+                                    val mod = runCatching { ForgeModule.valueOf(bObj.safeStr("module").uppercase()) }.getOrDefault(ForgeModule.LOCATIONS)
+                                    val tmpl = runCatching { EntryTemplateType.valueOf(bObj.safeStr("templateType").uppercase()) }.getOrDefault(EntryTemplateType.CONCEPT)
+                                    plans.add(
+                                        BlueprintEntryPlan(
+                                            title = bTitle,
+                                            module = mod,
+                                            templateType = tmpl,
+                                            primaryKeys = arrToStrList(bObj.optJSONArray("primaryKeys")).ifEmpty { listOf(bTitle.substringAfter("]").substringBefore("—").trim()) },
+                                            secondaryKeys = arrToStrList(bObj.optJSONArray("secondaryKeys")),
+                                            shouldMentionEntities = arrToStrList(bObj.optJSONArray("shouldMentionEntities")),
+                                            briefDirective = bObj.safeStr("briefDirective").ifBlank { summary }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        if (plans.isNotEmpty()) {
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = ArchitectActionType.ADD_BLUEPRINT_PLANS,
+                                    title = title.ifBlank { "Add ${plans.size} Entry Plan(s) to Stage 2 Blueprint" },
+                                    summary = summary,
+                                    beforePreview = "Current Blueprint Plans: ${project.activeBlueprint?.plannedEntries?.size ?: 0}",
+                                    afterPreview = plans.joinToString("\n") { "• [${it.module.label}] ${it.title} (keys: ${it.primaryKeys.joinToString(", ")})" },
+                                    proposedBlueprintPlans = plans
+                                )
+                            )
+                        }
+                    }
+                    "CREATE_INCLUSION_GROUP_SYSTEM" -> {
+                        val batchArr = obj.optJSONArray("entriesBatch")
+                        val batchEntries = mutableListOf<STEntry>()
+                        if (batchArr != null) {
+                            for (eIdx in 0 until batchArr.length()) {
+                                val eObj = batchArr.optJSONObject(eIdx) ?: continue
+                                batchEntries.add(parseSingleEntryFromJson(eObj, nextUid + i * 10 + eIdx))
+                            }
+                        }
+                        if (batchEntries.isNotEmpty()) {
+                            val groupName = batchEntries.first().group.ifBlank { "inclusion_group" }
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = ArchitectActionType.CREATE_INCLUSION_GROUP_SYSTEM,
+                                    title = title.ifBlank { "Create Inclusion Group System: '$groupName' (${batchEntries.size} entries)" },
+                                    summary = summary,
+                                    beforePreview = "Inclusion Group '$groupName' (New Coordinated System)",
+                                    afterPreview = batchEntries.joinToString("\n") {
+                                        "• ${it.comment} [group='${it.group}', weight=${it.groupWeight}, prob=${it.probability}%, override=${it.groupOverride}, sticky=${it.sticky}, cd=${it.cooldown}]"
+                                    },
+                                    proposedEntriesBatch = batchEntries
+                                )
+                            )
+                        }
+                    }
+                    "EXPAND_ENTRY_KEYWORDS" -> {
+                        val targetUid = obj.optInt("targetEntryUid", activeEntry?.uid ?: project.lorebook.entries.firstOrNull()?.uid ?: -1)
+                        val target = project.lorebook.entries.find { it.uid == targetUid } ?: activeEntry
+                        val kws = arrToStrList(obj.optJSONArray("keywordsToAdd"))
+                        if (target != null && kws.isNotEmpty()) {
+                            proposals.add(
+                                ArchitectProposal(
+                                    actionType = ArchitectActionType.EXPAND_ENTRY_KEYWORDS,
+                                    title = title.ifBlank { "Add ${kws.size} Trigger Keywords to '${target.comment}'" },
+                                    summary = summary,
+                                    beforePreview = "Current Keys (#${target.uid}): ${target.key.joinToString(", ")}",
+                                    afterPreview = "+ Added Keys: ${kws.joinToString(", ")}",
+                                    targetEntryUid = target.uid,
+                                    keywordAdditions = kws
+                                )
+                            )
+                        }
+                    }
+                    "ADD_ALTERNATE_GREETINGS", "REPLACE_ALTERNATE_GREETINGS" -> {
+                        val greetArr = obj.optJSONArray("alternateGreetings")
+                        val greets = arrToStrList(greetArr)
                         if (greets.isNotEmpty() && targetCard != null) {
                             val actType = if (actionStr == "REPLACE_ALTERNATE_GREETINGS") {
                                 ArchitectActionType.REPLACE_ALTERNATE_GREETINGS
@@ -1404,11 +1774,9 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     "UPDATE_CHARACTER_CARD" -> {
                         val updatesObj = obj.optJSONObject("cardUpdates")
                         val map = mutableMapOf<String, String>()
-                        if (updatesObj != null) {
-                            updatesObj.keys().forEach { k ->
-                                val v = updatesObj.safeStr(k).trim()
-                                if (v.isNotBlank()) map[k] = v
-                            }
+                        updatesObj?.keys()?.forEach { k ->
+                            val v = updatesObj.safeStr(k).trim()
+                            if (v.isNotBlank()) map[k] = v
                         }
                         if (map.isNotEmpty() && targetCard != null) {
                             val beforeSummary = map.keys.joinToString("\n") { k ->
@@ -1448,6 +1816,9 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     "CREATE_CHARACTER_CARD" -> {
                         val updatesObj = obj.optJSONObject("cardUpdates")
                         val newName = updatesObj?.safeStr("name")?.ifBlank { "New Character" } ?: "New Character"
+                        val tagsCsv = updatesObj?.safeStr("tags").orEmpty()
+                            .split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+                        val altGreets = arrToStrList(obj.optJSONArray("alternateGreetings"))
                         val card = CharacterCardV2(
                             name = newName,
                             nickname = updatesObj?.safeStr("nickname")?.ifBlank { newName.substringBefore(" ") } ?: newName.substringBefore(" "),
@@ -1456,11 +1827,21 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                             description = updatesObj?.safeStr("description").orEmpty(),
                             personality = updatesObj?.safeStr("personality").orEmpty(),
                             scenario = updatesObj?.safeStr("scenario").orEmpty(),
-                            firstMes = updatesObj?.safeStr("firstMes").orEmpty(),
-                            mesExample = updatesObj?.safeStr("mesExample").orEmpty(),
-                            creatorNotes = updatesObj?.safeStr("creatorNotes").orEmpty(),
-                            systemPrompt = updatesObj?.safeStr("systemPrompt").orEmpty(),
-                            postHistoryInstructions = updatesObj?.safeStr("postHistoryInstructions").orEmpty()
+                            firstMes = updatesObj?.safeStr("firstMes").orEmpty().ifBlank { updatesObj?.safeStr("first_mes").orEmpty() },
+                            mesExample = updatesObj?.safeStr("mesExample").orEmpty().ifBlank { updatesObj?.safeStr("mes_example").orEmpty() },
+                            creatorNotes = updatesObj?.safeStr("creatorNotes").orEmpty().ifBlank { updatesObj?.safeStr("creator_notes").orEmpty() },
+                            systemPrompt = updatesObj?.safeStr("systemPrompt").orEmpty().ifBlank { updatesObj?.safeStr("system_prompt").orEmpty() },
+                            postHistoryInstructions = updatesObj?.safeStr("postHistoryInstructions").orEmpty().ifBlank { updatesObj?.safeStr("post_history_instructions").orEmpty() },
+                            depthPrompt = updatesObj?.safeStr("depthPrompt").orEmpty().ifBlank { updatesObj?.safeStr("depth_prompt").orEmpty() },
+                            depthPromptDepth = updatesObj?.optInt("depthPromptDepth", 4) ?: 4,
+                            depthPromptRole = updatesObj?.safeStr("depthPromptRole").orEmpty().ifBlank { "system" },
+                            worldBookName = updatesObj?.safeStr("worldBookName").orEmpty().ifBlank { project.lorebook.name },
+                            talkativeness = updatesObj?.optDouble("talkativeness", 0.5)?.toFloat() ?: 0.5f,
+                            archetype = updatesObj?.safeStr("archetype").orEmpty(),
+                            voiceCadence = updatesObj?.safeStr("voiceCadence").orEmpty(),
+                            hiddenAgenda = updatesObj?.safeStr("hiddenAgenda").orEmpty(),
+                            tags = tagsCsv,
+                            alternateGreetings = altGreets
                         )
                         proposals.add(
                             ArchitectProposal(
@@ -1468,7 +1849,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                                 title = title.ifBlank { "Create Character Card: $newName" },
                                 summary = summary,
                                 beforePreview = "(New Character Card)",
-                                afterPreview = "Card: ${card.name} (${card.roleTitle})\nFirst Mes: ${card.firstMes.take(160)}",
+                                afterPreview = "Card: ${card.name} (${card.roleTitle}) • ${card.tokenBreakdownSummary()}\nFirst Mes: ${card.firstMes.take(160)}",
                                 proposedCard = card
                             )
                         )
@@ -1476,58 +1857,11 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     "CREATE_ENTRY", "UPDATE_ENTRY" -> {
                         val entryObj = obj.optJSONObject("entry")
                         if (entryObj != null) {
-                            fun arrToList(ja: JSONArray?): List<String> =
-                                if (ja == null) emptyList() else (0 until ja.length()).mapNotNull { ja.optString(it).takeIf { s -> s.isNotBlank() } }
-                            val targetUid = obj.optInt("targetEntryUid", entryObj.optInt("uid", activeEntry?.uid ?: nextUid))
+                            val targetUid = obj.optInt("targetEntryUid", entryObj.optInt("uid", activeEntry?.uid ?: (nextUid + i)))
                             val existing = project.lorebook.entries.find { it.uid == targetUid }
-                            val rawComment = entryObj.safeStr("comment").ifBlank { existing?.comment ?: "New Lore Entry" }
-                            val rawContent = entryObj.safeStr("content").ifBlank { existing?.content ?: "" }
-                            val keys = arrToList(entryObj.optJSONArray("key")).ifEmpty { existing?.key ?: listOf(rawComment.substringBefore("—").trim()) }
-                            val secKeys = arrToList(entryObj.optJSONArray("keysecondary")).ifEmpty { existing?.keysecondary ?: emptyList() }
-                            val triggersList = arrToList(entryObj.optJSONArray("triggers")).ifEmpty { existing?.triggers ?: emptyList() }
-                            val charNames = arrToList(entryObj.optJSONArray("characterFilterNames")).ifEmpty { existing?.characterFilter?.names ?: emptyList() }
-                            val charTags = arrToList(entryObj.optJSONArray("characterFilterTags")).ifEmpty { existing?.characterFilter?.tags ?: emptyList() }
-                            val charIsExclude = entryObj.optBoolean("characterFilterIsExclude", existing?.characterFilter?.isExclude ?: false)
-
-                            val draftEntry = (existing ?: STEntry(uid = if (actionStr == "CREATE_ENTRY") nextUid + i else targetUid)).copy(
-                                comment = rawComment,
-                                key = keys,
-                                keysecondary = secKeys,
-                                selective = entryObj.optBoolean("selective", secKeys.isNotEmpty() || (existing?.selective ?: true)),
-                                selectiveLogic = entryObj.optInt("selectiveLogic", existing?.selectiveLogic ?: 0).coerceIn(0, 3),
-                                content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent",
-                                constant = entryObj.optBoolean("constant", existing?.constant ?: false),
-                                disable = entryObj.optBoolean("disable", existing?.disable ?: false),
-                                position = entryObj.optInt("position", existing?.position ?: 0).coerceIn(0, 7),
-                                order = entryObj.optInt("order", existing?.order ?: 75).coerceIn(0, 1000),
-                                depth = entryObj.optInt("depth", existing?.depth ?: 4).coerceIn(0, 999),
-                                role = entryObj.safeStr("role").ifBlank { existing?.role ?: "" },
-                                sticky = entryObj.optInt("sticky", existing?.sticky ?: 0).coerceAtLeast(0),
-                                cooldown = entryObj.optInt("cooldown", existing?.cooldown ?: 0).coerceAtLeast(0),
-                                delay = entryObj.optInt("delay", existing?.delay ?: 0).coerceAtLeast(0),
-                                probability = entryObj.optInt("probability", existing?.probability ?: 100).coerceIn(1, 100),
-                                useProbability = entryObj.optBoolean("useProbability", existing?.useProbability ?: true),
-                                group = entryObj.safeStr("group").ifBlank { existing?.group ?: "lore" },
-                                groupOverride = entryObj.optBoolean("groupOverride", existing?.groupOverride ?: false),
-                                groupWeight = entryObj.optInt("groupWeight", existing?.groupWeight ?: 100).coerceIn(1, 1000),
-                                useGroupScoring = entryObj.optBoolean("useGroupScoring", existing?.useGroupScoring ?: false),
-                                preventRecursion = entryObj.optBoolean("preventRecursion", existing?.preventRecursion ?: true),
-                                excludeRecursion = entryObj.optBoolean("excludeRecursion", existing?.excludeRecursion ?: false),
-                                delayUntilRecursion = entryObj.optBoolean("delayUntilRecursion", existing?.delayUntilRecursion ?: false),
-                                vectorized = entryObj.optBoolean("vectorized", existing?.vectorized ?: false),
-                                triggers = triggersList,
-                                addMemo = entryObj.optBoolean("addMemo", existing?.addMemo ?: true),
-                                characterFilter = STCharacterFilter(
-                                    isExclude = charIsExclude,
-                                    names = charNames,
-                                    tags = charTags
-                                ),
-                                ignoreBudget = entryObj.optBoolean("ignoreBudget", existing?.ignoreBudget ?: false),
-                                excludeGreeting = entryObj.optBoolean("excludeGreeting", existing?.excludeGreeting ?: false)
-                            )
-                            val formattedEntry = draftEntry.copy(
-                                comment = draftEntry.formatTitleWithTaxonomy(smartNaming, namingStyle),
-                                content = draftEntry.autoContextualizeContent()
+                            val formattedEntry = parseSingleEntryFromJson(
+                                entryObj,
+                                if (actionStr == "CREATE_ENTRY") nextUid + i else targetUid
                             )
                             val isUpdate = actionStr == "UPDATE_ENTRY" && existing != null
                             proposals.add(
@@ -1541,7 +1875,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                                     beforePreview = existing?.let {
                                         "Title: ${it.comment}\nKeys: ${it.key.joinToString(", ")} | Pos ${it.position} • Ord ${it.order}\n${it.content.take(140)}"
                                     } ?: "(New Entry UID #${formattedEntry.uid})",
-                                    afterPreview = "Title: ${formattedEntry.comment}\nKeys: ${formattedEntry.key.joinToString(", ")} | Pos ${formattedEntry.position} • Ord ${formattedEntry.order}\n${formattedEntry.content.take(200)}",
+                                    afterPreview = "Title: ${formattedEntry.comment}\nKeys: ${formattedEntry.key.joinToString(", ")} | Pos ${formattedEntry.position} • Ord ${formattedEntry.order} • Group '${formattedEntry.group}' (prob=${formattedEntry.probability}%)\n${formattedEntry.content.take(200)}",
                                     targetEntryUid = formattedEntry.uid,
                                     proposedEntry = formattedEntry
                                 )
@@ -1586,16 +1920,219 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                             )
                         )
                     }
+                    "REPAIR_CANON_ISSUES" -> {
+                        proposals.add(
+                            ArchitectProposal(
+                                actionType = ArchitectActionType.REPAIR_CANON_ISSUES,
+                                title = title.ifBlank { "Auto-Repair Canon & Recursion Issues" },
+                                summary = summary,
+                                beforePreview = "Scans & repairs recursion loops, missing delimiters, and anonymous headers.",
+                                afterPreview = "Applies preventRecursion guards, `----` delimiters, and `[Entity: ...]` headers."
+                            )
+                        )
+                    }
                 }
             }
-        }
-
-        if (proposals.isNotEmpty()) {
+            // If the model explicitly included an <<<ARCHITECT_ACTIONS>>> block (including `[]` for pure Q&A/brainstorming),
+            // return `proposals` directly rather than forcing heuristic fallback cards.
             return proposals
         }
 
-        // 2. Smart Fallback Extraction based on User Intent + AI Markdown Reply (NEVER spam unrelated proposals!)
+        // 2. Smart Surface-Aware Fallback Extraction based on User Intent + AI Markdown Reply
         val cleanText = aiReply.substringBefore("<<<ARCHITECT_ACTIONS>>>").trim()
+
+        // CASE 0A: User asked for Story Pillar Categories (`premise/story_pillars`)
+        if (lowerPrompt.contains("pillar")) {
+            val (_, inferredPillars) = inferStoryArchetypeAndPillars(
+                worldName = project.name,
+                rawText = "${project.wizardState.freeformScenario} ${project.description} $userPrompt",
+                genreHint = project.genre,
+                lockedEntities = project.wizardState.lockedCanonEntities
+            )
+            val customPillars = listOf(
+                StoryPillar(
+                    title = "Factional Leverage & Unspoken Treaties",
+                    categoryHint = "POLITICS & STAKES",
+                    content = "Tracks who holds debt, blackmail, or institutional authority across ${project.name}, and what happens when truce lines are crossed.",
+                    targetModule = ForgeModule.FACTIONS
+                ),
+                StoryPillar(
+                    title = "Everyday Rituals, Contraband & Social Currency",
+                    categoryHint = "CULTURE & ECONOMY",
+                    content = "What people trade, eat, wear, and whisper about in ${project.name}—grounding scenes in tactile daily life.",
+                    targetModule = ForgeModule.SOCIOLOGY
+                ),
+                StoryPillar(
+                    title = "Threshold Spaces & Forbidden Zones",
+                    categoryHint = "THRESHOLD LOCATIONS",
+                    content = "Neutral meeting grounds, after-hours hangouts, and restricted sectors where characters drop their public masks.",
+                    targetModule = ForgeModule.LOCATIONS
+                )
+            )
+            val combinedPillars = (customPillars + inferredPillars).distinctBy { it.title }.take(4)
+            proposals.add(
+                ArchitectProposal(
+                    actionType = ArchitectActionType.ADD_STORY_PILLARS,
+                    title = "Add All ${combinedPillars.size} Suggested Story Pillar Categories",
+                    summary = "Adds these ${combinedPillars.size} story-tailored pillar categories directly to Stage 1 (Premise & Story Pillars).",
+                    beforePreview = "Existing Story Pillars: ${project.wizardState.storyPillars.size}",
+                    afterPreview = combinedPillars.joinToString("\n") { "• [${it.categoryHint} → ${it.targetModule.label}] ${it.title}: ${it.content.take(100)}…" },
+                    proposedStoryPillars = combinedPillars
+                )
+            )
+            combinedPillars.forEach { pillar ->
+                proposals.add(
+                    ArchitectProposal(
+                        actionType = ArchitectActionType.ADD_STORY_PILLARS,
+                        title = "Add Pillar Category: ${pillar.title}",
+                        summary = "Adds [${pillar.categoryHint}] mapped to Stage 2 module '${pillar.targetModule.label}'.",
+                        beforePreview = "Target Surface: premise/story_pillars",
+                        afterPreview = "${pillar.title}\n${pillar.content}",
+                        proposedStoryPillars = listOf(pillar)
+                    )
+                )
+            }
+            return proposals
+        }
+
+        // CASE 0B: User asked for Inclusion Groups, Probability Weights, Random Encounters, Weather, or State Overrides (`wb/mechanics`)
+        if (lowerPrompt.contains("inclusion") ||
+            lowerPrompt.contains("probability") ||
+            lowerPrompt.contains("weighted") ||
+            lowerPrompt.contains("state machine") ||
+            lowerPrompt.contains("state override") ||
+            lowerPrompt.contains("random encounter") ||
+            lowerPrompt.contains("weather") ||
+            lowerPrompt.contains("sticky") ||
+            lowerPrompt.contains("cooldown")
+        ) {
+            val groupSlug = when {
+                lowerPrompt.contains("weather") -> "weather_atmosphere_group"
+                lowerPrompt.contains("alert") || lowerPrompt.contains("curfew") || lowerPrompt.contains("combat") -> "security_alert_state"
+                else -> "dynamic_scene_events"
+            }
+            val batch = listOf(
+                STEntry(
+                    uid = nextUid,
+                    comment = "[EVT] ${project.name} — Baseline Calm & Routine (50%)",
+                    key = listOf("street", "grounds", "hallway", "outside", "morning"),
+                    content = "----\n[Entity: ${project.name} Baseline Atmosphere (Inclusion Group: $groupSlug)]\nState: Routine Cadence (50% Weight)\nAtmosphere: Everyday activity flows smoothly across ${project.name}; locals converse openly while keeping an eye on passing patrols.",
+                    position = 2,
+                    order = 45,
+                    probability = 100,
+                    useProbability = true,
+                    group = groupSlug,
+                    groupWeight = 50,
+                    groupOverride = false,
+                    useGroupScoring = true,
+                    sticky = 2,
+                    cooldown = 2,
+                    preventRecursion = true
+                ).let { it.copy(comment = it.formatTitleWithTaxonomy(smartNaming, namingStyle)) },
+                STEntry(
+                    uid = nextUid + 1,
+                    comment = "[EVT] ${project.name} — Whispered Rumor & Tension Spike (35%)",
+                    key = listOf("street", "grounds", "hallway", "outside", "night"),
+                    content = "----\n[Entity: ${project.name} Tension Spike (Inclusion Group: $groupSlug)]\nState: Heightened Suspicion (35% Weight)\nAtmosphere: Hushed rumors circulate about a recent incident in ${project.name}; bystanders glance over their shoulders and conversations cut short when strangers approach.",
+                    position = 2,
+                    order = 50,
+                    probability = 100,
+                    useProbability = true,
+                    group = groupSlug,
+                    groupWeight = 35,
+                    groupOverride = false,
+                    useGroupScoring = true,
+                    sticky = 3,
+                    cooldown = 3,
+                    preventRecursion = true
+                ).let { it.copy(comment = it.formatTitleWithTaxonomy(smartNaming, namingStyle)) },
+                STEntry(
+                    uid = nextUid + 2,
+                    comment = "[STATE] ${project.name} — High-Alert Override (Priority Override)",
+                    key = listOf("alarm", "duel", "lockdown", "emergency", "breach"),
+                    content = "----\n[Entity: ${project.name} High-Alert Override (Inclusion Group: $groupSlug)]\nState: Priority Override (Overrides ambient states for 5 turns)\nDirective: Seals access points, escalates NPC vigilance, and suspends normal routine across ${project.name}.",
+                    position = 3,
+                    order = 95,
+                    probability = 100,
+                    useProbability = true,
+                    group = groupSlug,
+                    groupWeight = 100,
+                    groupOverride = true,
+                    useGroupScoring = true,
+                    sticky = 5,
+                    cooldown = 4,
+                    preventRecursion = true
+                ).let { it.copy(comment = it.formatTitleWithTaxonomy(smartNaming, namingStyle)) }
+            )
+            proposals.add(
+                ArchitectProposal(
+                    actionType = ArchitectActionType.CREATE_INCLUSION_GROUP_SYSTEM,
+                    title = "Create 3-Part Inclusion Group & Probability System ('$groupSlug')",
+                    summary = "Creates 2 weighted probability variants (50% / 35%) + 1 high-priority State Override entry sharing inclusion group '$groupSlug' with sticky/cooldown timers.",
+                    beforePreview = "Surface: wb/mechanics • Enables Inclusion Groups & Temporal Timers",
+                    afterPreview = batch.joinToString("\n") {
+                        "• ${it.comment} [group='${it.group}', weight=${it.groupWeight}, override=${it.groupOverride}, sticky=${it.sticky}, cd=${it.cooldown}]"
+                    },
+                    proposedEntriesBatch = batch
+                )
+            )
+            return proposals
+        }
+
+        // CASE 0C: User asked to tweak Forge Settings, Modules, Entry Counts, or Token Diet (`forge/config`)
+        if (lowerPrompt.contains("forge") ||
+            lowerPrompt.contains("module") ||
+            lowerPrompt.contains("entry count") ||
+            lowerPrompt.contains("token diet") ||
+            lowerPrompt.contains("three-book") ||
+            lowerPrompt.contains("3-book")
+        ) {
+            val updates = mutableMapOf(
+                "enableInclusionGroups" to "true",
+                "enableWeightedRandom" to "true",
+                "enableTemporalTimers" to "true",
+                "enableTokenDiet" to "true"
+            )
+            if (lowerPrompt.contains("slice of life")) {
+                updates["enabledModules"] = "CHARACTERS, LOCATIONS, DYNAMICS, SOCIOLOGY, LEXICON"
+            }
+            proposals.add(
+                ArchitectProposal(
+                    actionType = ArchitectActionType.TUNE_FORGE_CONFIG,
+                    title = "Update AI Forge & Lorebook Architecture Settings",
+                    summary = "Applies the recommended module and mechanical toggles directly to your world's Forge Configuration.",
+                    beforePreview = "Current Modules: ${project.forgeConfig.enabledModules.size} • Inclusion Groups: ${project.forgeConfig.enableInclusionGroups}",
+                    afterPreview = updates.entries.joinToString("\n") { (k, v) -> "• $k = $v" },
+                    forgeConfigUpdates = updates
+                )
+            )
+            return proposals
+        }
+
+        // CASE 0D: User asked to expand/audit trigger keywords or synonyms (`audit/keywords`)
+        if (lowerPrompt.contains("keyword") ||
+            lowerPrompt.contains("trigger") ||
+            lowerPrompt.contains("synonym") ||
+            lowerPrompt.contains("blind spot") ||
+            lowerPrompt.contains("tighten")
+        ) {
+            val target = activeEntry ?: project.lorebook.entries.firstOrNull { !it.isSectionDivider() }
+            if (target != null) {
+                val newKeys = buildDeterministicSynonymKeys(target)
+                proposals.add(
+                    ArchitectProposal(
+                        actionType = ArchitectActionType.EXPAND_ENTRY_KEYWORDS,
+                        title = "Add ${newKeys.size} Natural Trigger Synonyms to '${target.comment}'",
+                        summary = "Expands '#${target.uid} ${target.comment}' with natural roleplay phrasing variations and inflections.",
+                        beforePreview = "Existing Keys: ${target.key.joinToString(", ")}",
+                        afterPreview = "+ Added Keys: ${newKeys.joinToString(", ")}",
+                        targetEntryUid = target.uid,
+                        keywordAdditions = newKeys
+                    )
+                )
+                return proposals
+            }
+        }
 
         // CASE A: User asked for Alternate Greetings / Opening Messages
         val asksForGreetings = lowerPrompt.contains("greeting") ||
@@ -1677,7 +2214,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         }
 
         // CASE C: User asked to promote an NPC to a Character Card
-        if (lowerPrompt.contains("promote") || lowerPrompt.contains("create card") || lowerPrompt.contains("charx")) {
+        if (lowerPrompt.contains("promote") || lowerPrompt.contains("create card") || lowerPrompt.contains("charx") || lowerPrompt.contains("convert this note")) {
             val sourceEntry = activeEntry ?: project.lorebook.entries.firstOrNull { it.detectCategoryTag() == LoreCategoryTag.NPC }
                 ?: project.lorebook.entries.firstOrNull()
             if (sourceEntry != null) {
@@ -1711,15 +2248,15 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             return proposals
         }
 
-        // CASE E: User asked to audit plot holes or link the universe
-        if (lowerPrompt.contains("audit") || lowerPrompt.contains("link") || lowerPrompt.contains("plot hole")) {
+        // CASE E: User asked to audit plot holes, recursion loops, or link the universe
+        if (lowerPrompt.contains("audit") || lowerPrompt.contains("link") || lowerPrompt.contains("plot hole") || lowerPrompt.contains("recursion")) {
             proposals.add(
                 ArchitectProposal(
-                    actionType = ArchitectActionType.AUTO_LINK_UNIVERSE,
-                    title = "Auto-Link All Entity Mentions & Repair Canon Warnings",
-                    summary = "Binds missing cross-reference secondary keys and auto-contextualizes anonymous entries.",
+                    actionType = if (lowerPrompt.contains("recursion")) ArchitectActionType.REPAIR_CANON_ISSUES else ArchitectActionType.AUTO_LINK_UNIVERSE,
+                    title = "Auto-Link Entity Mentions & Repair Recursion/Canon Warnings",
+                    summary = "Binds missing cross-reference secondary keys, enforces `----` delimiters, and repairs recursion hazards.",
                     beforePreview = "Entries: ${project.lorebook.entries.size} • Cards: ${project.characterCards.size}",
-                    afterPreview = "All entity mentions linked & anonymous entries contextualized."
+                    afterPreview = "All entity mentions linked & recursion/delimiter issues repaired."
                 )
             )
             return proposals
@@ -1762,7 +2299,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             else -> LoreCategoryTag.LORE
         }
         val extractedTopic = userPrompt
-            .replace(Regex("""^(?:please\s+)?(?:create|add|forge|write|make|generate)\s+(?:a\s+|an\s+|new\s+)?""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(?:please\s+)?(?:create|add|forge|write|make|generate|find)\s+(?:a\s+|an\s+|new\s+|missing\s+)?""", RegexOption.IGNORE_CASE), "")
             .trim()
             .take(42)
             .replaceFirstChar { it.uppercase() }
@@ -1813,7 +2350,6 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         project: UniverseProject
     ): List<String> {
         val results = mutableListOf<String>()
-        // Split by headings like "**Alternate Greeting", "### Alternate Greeting", "## Alternate Greeting", or "**Greeting"
         val headingRegex = Regex("""(?m)^(?:#{1,4}\s*|\*\*)(?:Alternate\s+Greeting|Greeting|Opening\s+Scene)[^\n]*?(?:\*\*|\n)""", RegexOption.IGNORE_CASE)
         val matches = headingRegex.findAll(markdown).toList()
         if (matches.isNotEmpty()) {
@@ -1860,14 +2396,26 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         userPrompt: String,
         proposals: List<ArchitectProposal>
     ): String {
-        val contextFocus = when {
-            activeCard != null && userPrompt.lowercase().contains("greeting") ->
-                "for Character Card '${activeCard.name}' (${activeCard.alternateGreetings.size} existing alternate greetings)"
-            activeEntry != null -> "focusing on '${activeEntry.comment}' (#${activeEntry.uid})"
-            activeCard != null -> "focusing on Character Card '${activeCard.name}'"
-            else -> "across '${project.name}' (${project.lorebook.entries.size} entries, ${project.characterCards.size} character cards)"
+        val lower = userPrompt.lowercase()
+        val surfaceDesc = when {
+            lower.contains("pillar") -> "Story-Tailored Pillar Categories (`premise/story_pillars`)"
+            lower.contains("inclusion") || lower.contains("probability") || lower.contains("weather") -> "Inclusion Group & Probability State Machine (`wb/mechanics`)"
+            lower.contains("forge") || lower.contains("module") -> "Forge Configuration & Modules (`forge/config`)"
+            lower.contains("keyword") || lower.contains("trigger") || lower.contains("tighten") -> "Keyword Trigger & Synonym Audit (`audit/keywords`)"
+            activeCard != null && lower.contains("greeting") -> "Character Card '${activeCard.name}' (`char/alternate_greetings`)"
+            activeEntry != null -> "Lorebook Entry '${activeEntry.comment}' (#${activeEntry.uid})"
+            activeCard != null -> "Character Card '${activeCard.name}'"
+            else -> "Universe '${project.name}' (${project.lorebook.entries.size} entries, ${project.wizardState.storyPillars.size} pillars)"
         }
-        return "I analyzed your request (\"$userPrompt\") $contextFocus and prepared ${proposals.size} directly relevant action(s) below. Tap **Apply Change to World** on any card below to commit it immediately."
+        return buildString {
+            appendLine("Here is my analysis and recommendation for **$surfaceDesc** based on your request:")
+            appendLine()
+            proposals.take(4).forEachIndexed { idx, p ->
+                appendLine("${idx + 1}. **${p.title}** (`${p.surfacePath}`) — ${p.summary}")
+            }
+            appendLine()
+            append("Nothing has been written yet. Review the **Confirmation Diff Cards** below and tap **Apply** on any change you want to commit (or **Apply All** to commit the full bundle).")
+        }
     }
 
     private fun synthesizeMockPremiseSeed(wizard: PremiseWizardState): String = """
@@ -2331,10 +2879,13 @@ ${wizard.conflict}
             )
         }
 
+        val activeCustomModules = config.customModules.filter { it.id in config.enabledCustomModuleIds }
         var fillIdx = 0
         while (currentList.size < targetTotal) {
+            val isCustomSlot = activeCustomModules.isNotEmpty() && (fillIdx % 3 == 2)
+            val customMod = if (isCustomSlot) activeCustomModules[(fillIdx / 3) % activeCustomModules.size] else null
             val mod = nonCharModules[fillIdx % nonCharModules.size]
-            val tpl = mod.defaultType
+            val tpl = customMod?.defaultType ?: mod.defaultType
             val anchorEntity = if (allLockedCanon.isNotEmpty()) {
                 allLockedCanon[fillIdx % allLockedCanon.size]
             } else if (wizard.storyPillars.isNotEmpty()) {
@@ -2342,8 +2893,12 @@ ${wizard.conflict}
             } else {
                 project.name
             }
-            val aspect = expansionAspects[fillIdx % expansionAspects.size]
-            val candidateTitle = "$anchorEntity: $aspect"
+            val aspect = if (customMod != null) {
+                "${customMod.name} Specimen ${fillIdx + 1}"
+            } else {
+                expansionAspects[fillIdx % expansionAspects.size]
+            }
+            val candidateTitle = if (customMod != null) "$anchorEntity: ${customMod.name}" else "$anchorEntity: $aspect"
             val finalTitle = if (currentList.any { it.title.equals(candidateTitle, ignoreCase = true) }) {
                 "$anchorEntity — $aspect (${fillIdx + 1})"
             } else {
@@ -2353,11 +2908,16 @@ ${wizard.conflict}
                 BlueprintEntryPlan(
                     title = finalTitle,
                     module = mod,
+                    customModuleName = customMod?.name,
                     templateType = tpl,
-                    primaryKeys = listOf(anchorEntity.lowercase(), aspect.substringBefore("&").trim().lowercase()).distinct(),
+                    primaryKeys = listOf(anchorEntity.lowercase(), aspect.substringBefore("&").substringBefore(":").trim().lowercase()).distinct(),
                     secondaryKeys = listOf(anchorEntity, project.name),
                     shouldMentionEntities = listOf(anchorEntity),
-                    briefDirective = "Flesh out the '$aspect' of '$anchorEntity' in ${project.name}, staying 100% faithful to the author's premise.",
+                    briefDirective = if (customMod != null) {
+                        "Detail the '${customMod.name}' facet of '$anchorEntity' in ${project.name}: ${customMod.description}"
+                    } else {
+                        "Flesh out the '$aspect' of '$anchorEntity' in ${project.name}, staying 100% faithful to the author's premise."
+                    },
                     isCharacterCardCandidate = false
                 )
             )

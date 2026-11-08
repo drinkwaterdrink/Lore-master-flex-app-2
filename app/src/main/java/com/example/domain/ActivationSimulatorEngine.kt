@@ -33,6 +33,8 @@ object ActivationSimulatorEngine {
 
             val match = findMatchingKeyword(entry, sampleInput, project.lorebook.settings.matchWholeWords)
             if (match != null) {
+                val probRoll = evaluateProbabilityRoll(entry, sampleInput)
+                if (!probRoll.first) continue
                 activatedUids.add(entry.uid)
                 runningTriggeredTokens += entry.estimateTokens()
                 steps.add(
@@ -40,7 +42,7 @@ object ActivationSimulatorEngine {
                         entry = entry,
                         depthLevel = 0,
                         matchedKeyword = match,
-                        triggeredBySource = "Chat Input (Direct Match)",
+                        triggeredBySource = "Chat Input (Direct Match)${probRoll.second}",
                         cumulativeTokens = runningTriggeredTokens
                     )
                 )
@@ -65,6 +67,8 @@ object ActivationSimulatorEngine {
                             project.lorebook.settings.matchWholeWords
                         )
                         if (match != null) {
+                            val probRoll = evaluateProbabilityRoll(candidate, sampleInput)
+                            if (!probRoll.first) continue
                             activatedUids.add(candidate.uid)
                             runningTriggeredTokens += candidate.estimateTokens()
                             steps.add(
@@ -72,7 +76,7 @@ object ActivationSimulatorEngine {
                                     entry = candidate,
                                     depthLevel = depth,
                                     matchedKeyword = match,
-                                    triggeredBySource = parent.comment.ifBlank { "Entry #${parent.uid}" },
+                                    triggeredBySource = "${parent.comment.ifBlank { "Entry #${parent.uid}" }}${probRoll.second}",
                                     cumulativeTokens = runningTriggeredTokens
                                 )
                             )
@@ -86,9 +90,10 @@ object ActivationSimulatorEngine {
             }
         }
 
-        // Lumiverse / ST Inclusion Group Filtering:
-        // When multiple entries in the same group trigger, if any has groupOverride == true,
-        // only the highest-order entry in that group is retained!
+        // Lumiverse / ST Inclusion Group Filtering (`applyWorldInfoGroupLogic`):
+        // When multiple entries in the same inclusion group trigger:
+        // - If any has groupOverride == true, the highest-order entry wins.
+        // - Otherwise, a weighted roll across `groupWeight` selects the single group winner!
         val resolvedSteps = mutableListOf<ActivatedEntryStep>()
         val groupedCandidates = steps.groupBy { it.entry.group.trim().lowercase() }
         for ((groupKey, groupSteps) in groupedCandidates) {
@@ -97,11 +102,32 @@ object ActivationSimulatorEngine {
             } else {
                 val hasOverride = groupSteps.any { it.entry.groupOverride }
                 if (hasOverride) {
-                    // Highest order wins!
                     val winner = groupSteps.maxByOrNull { it.entry.order }
-                    if (winner != null) resolvedSteps.add(winner)
+                    if (winner != null) {
+                        resolvedSteps.add(
+                            winner.copy(
+                                triggeredBySource = "${winner.triggeredBySource} • Group Override Winner"
+                            )
+                        )
+                    }
                 } else {
-                    resolvedSteps.addAll(groupSteps)
+                    val totalWeight = groupSteps.sumOf { it.entry.groupWeight.coerceAtLeast(1) }.coerceAtLeast(1)
+                    val seed = kotlin.math.abs(sampleInput.hashCode() xor groupKey.hashCode())
+                    val targetRoll = seed % totalWeight
+                    var cumulative = 0
+                    var chosen = groupSteps.first()
+                    for (candidate in groupSteps) {
+                        cumulative += candidate.entry.groupWeight.coerceAtLeast(1)
+                        if (targetRoll < cumulative) {
+                            chosen = candidate
+                            break
+                        }
+                    }
+                    resolvedSteps.add(
+                        chosen.copy(
+                            triggeredBySource = "${chosen.triggeredBySource} • Inclusion Group Winner (Weight ${chosen.entry.groupWeight}/$totalWeight)"
+                        )
+                    )
                 }
             }
         }
@@ -118,27 +144,35 @@ object ActivationSimulatorEngine {
             activatedSteps = finalTriggeredSteps,
             totalConstantTokens = constantTokens,
             totalTriggeredTokens = finalTriggeredSteps.sumOf { it.entry.estimateTokens() },
-            tokenBudget = project.lorebook.tokenBudget,
+            tokenBudget = project.lorebook.effectiveTokenCeiling(),
             simulatedRoleplayReply = previewReply
         )
+    }
+
+    private fun evaluateProbabilityRoll(entry: STEntry, sampleInput: String): Pair<Boolean, String> {
+        if (!entry.useProbability || entry.probability >= 100) return true to ""
+        if (entry.probability <= 0) return false to ""
+        val roll = (kotlin.math.abs(sampleInput.hashCode() xor (entry.uid * 31)) % 100) + 1
+        val passed = roll <= entry.probability
+        return passed to " (Prob Roll $roll% ≤ ${entry.probability}%)"
     }
 
     private fun findMatchingKeyword(entry: STEntry, text: String, defaultMatchWholeWords: Boolean): String? {
         if (text.isBlank() || entry.key.isEmpty()) return null
         val matchWhole = entry.matchWholeWords ?: defaultMatchWholeWords
         val primaryMatch = entry.key.firstOrNull { key ->
-            matchesKey(text, key, entry.caseSensitive, matchWhole)
+            matchesKey(text, key, entry.caseSensitive, matchWhole, entry.useRegex)
         } ?: return null
 
         if (entry.selective && entry.keysecondary.isNotEmpty()) {
             val secondaryMatches = entry.keysecondary.map { sec ->
-                matchesKey(text, sec, entry.caseSensitive, matchWhole)
+                matchesKey(text, sec, entry.caseSensitive, matchWhole, entry.useRegex)
             }
             val passesSelective = when (entry.selectiveLogic) {
-                0 -> secondaryMatches.all { it } // AND ALL: All secondary keys must match
-                1 -> secondaryMatches.none { it } // NOT ANY (NOT NONE): None of the secondary keys may match
-                2 -> secondaryMatches.any { it } // AND ANY (OR ANY): At least one secondary key matches
-                3 -> !secondaryMatches.all { it } // NOT ALL: Not all secondary keys match together
+                0 -> secondaryMatches.all { it } // Lumiverse 0 = AND ALL: All secondary keys must match
+                1 -> secondaryMatches.none { it } // Lumiverse 1 = NOT ANY (NOT NONE): None of the secondary keys may match
+                2 -> secondaryMatches.any { it } // Lumiverse 2 = AND ANY (OR ANY): At least one secondary key matches
+                3 -> !secondaryMatches.all { it } // Lumiverse 3 = NOT ALL: Not all secondary keys match together
                 else -> secondaryMatches.any { it }
             }
             if (!passesSelective) return null
@@ -146,9 +180,28 @@ object ActivationSimulatorEngine {
         return primaryMatch
     }
 
-    private fun matchesKey(text: String, key: String, caseSensitive: Boolean, wholeWord: Boolean): Boolean {
+    private fun matchesKey(
+        text: String,
+        key: String,
+        caseSensitive: Boolean,
+        wholeWord: Boolean,
+        useRegex: Boolean = false
+    ): Boolean {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty()) return false
+        val isSlashRegex = cleanKey.length > 2 && cleanKey.startsWith("/") &&
+            cleanKey.lastIndexOf('/') > 0
+        if (useRegex || isSlashRegex) {
+            return runCatching {
+                val pattern = if (isSlashRegex) {
+                    cleanKey.substring(1, cleanKey.lastIndexOf('/'))
+                } else {
+                    cleanKey
+                }
+                val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                Regex(pattern, opts).containsMatchIn(text)
+            }.getOrDefault(false)
+        }
         return if (wholeWord) {
             val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
             Regex("""\b${Regex.escape(cleanKey)}\b""", opts).containsMatchIn(text)

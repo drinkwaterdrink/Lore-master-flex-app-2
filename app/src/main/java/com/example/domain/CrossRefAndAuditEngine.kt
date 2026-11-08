@@ -225,15 +225,16 @@ object CrossRefAndAuditEngine {
         val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
         val cards = project.characterCards
 
-        // 1. Check Token Budget Overflow
+        // 1. Check Token Budget Overflow against effectiveTokenCeiling() (respects contextPercent & budgetCap)
         val constantTokens = entries.filter { it.constant && !it.disable }.sumOf { it.estimateTokens() }
-        if (constantTokens > project.lorebook.tokenBudget * 0.65) {
+        val effectiveBudget = project.lorebook.effectiveTokenCeiling()
+        if (constantTokens > effectiveBudget * 0.65) {
             issues.add(
                 CanonIssue(
                     severity = IssueSeverity.MAJOR,
                     category = IssueCategory.BUDGET_OVERFLOW,
                     targetTitle = "Lorebook Token Budget",
-                    description = "Constant entries consume $constantTokens tokens (${(constantTokens * 100) / maxOf(1, project.lorebook.tokenBudget)}% of ${project.lorebook.tokenBudget} budget), leaving limited room for dynamic triggers.",
+                    description = "Constant entries consume $constantTokens tokens (${(constantTokens * 100) / maxOf(1, effectiveBudget)}% of $effectiveBudget effective ceiling), leaving limited room for dynamic triggers.",
                     proposedFixSummary = "Increase Lorebook Token Budget to ${maxOf(3500, constantTokens * 2)} or convert non-essential constants to keyword-triggered entries.",
                     autoFixAction = "INCREASE_BUDGET"
                 )
@@ -327,8 +328,8 @@ object CrossRefAndAuditEngine {
                         category = IssueCategory.TOKEN_HYGIENE,
                         targetTitle = title,
                         entryUid = entry.uid,
-                        description = "Missing '----' delimiter on line 1. In Lumiverse & SillyTavern, leading '----' creates a hard token boundary to prevent prompt bleeding.",
-                        proposedFixSummary = "Prepend '----' delimiter boundary at the top of '$title'.",
+                        description = "Missing '----' entry separator on line 1. Because Lumiverse and SillyTavern concatenate active entries with '\\n', a leading '----' provides a clean visual and semantic boundary between adjacent injected entries.",
+                        proposedFixSummary = "Prepend '----' entry separator at the top of '$title'.",
                         autoFixAction = "INSERT_FOUR_DASH_DELIMITER"
                     )
                 )

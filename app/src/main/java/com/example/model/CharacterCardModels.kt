@@ -101,6 +101,13 @@ data class CharacterCardV2(
     val archetype: String = "",
     val voiceCadence: String = "",
     val hiddenAgenda: String = "",
+    // SillyTavern & Lumiverse Extensions (P0-6, P1-1: Character's Note depth_prompt, world binding, talkativeness, raw passthrough)
+    val depthPrompt: String = "",
+    val depthPromptDepth: Int = 4,
+    val depthPromptRole: String = "system",
+    val worldBookName: String = "",
+    val talkativeness: Float = 0.5f,
+    val rawExtensionsJson: String = "{}",
     // CHARX / CCV3 Assets, Expressions & Lumiverse Modules (`lumiverse_modules.json`)
     val expressions: List<CharxExpressionAsset> = defaultExpressions(),
     val assets: List<CharxAssetDescriptor> = defaultAssetDescriptors(defaultExpressions()),
@@ -108,14 +115,34 @@ data class CharacterCardV2(
     val creationDate: Long = System.currentTimeMillis() / 1000L,
     val modificationDate: Long = System.currentTimeMillis() / 1000L
 ) {
+    /**
+     * Permanent tokens sent on EVERY prompt turn:
+     * `description + personality + scenario + systemPrompt + postHistoryInstructions + depthPrompt + systemExtensionScript`.
+     */
+    fun estimatePermanentTokens(): Int {
+        val effectiveDepthPrompt = depthPrompt.ifBlank { postHistoryInstructions }
+        val permanentChars = description.length + personality.length + scenario.length +
+            systemPrompt.length + effectiveDepthPrompt.length + lumiverseModules.systemExtensionScript.length
+        return maxOf(1, (permanentChars + 3) / 4)
+    }
+
+    /**
+     * Transient tokens that scroll out of context or only fire on greeting/example turns:
+     * `firstMes + mesExample`.
+     */
+    fun estimateTransientTokens(): Int {
+        val transientChars = firstMes.length + mesExample.length
+        return if (transientChars == 0) 0 else maxOf(1, (transientChars + 3) / 4)
+    }
+
     fun estimateTokens(): Int {
-        val totalChars = description.length + personality.length + scenario.length +
-            firstMes.length + mesExample.length + systemPrompt.length +
-            postHistoryInstructions.length + lumiverseModules.systemExtensionScript.length
-        return maxOf(1, (totalChars + 3) / 4)
+        return estimatePermanentTokens() + estimateTransientTokens()
     }
 
     fun estimateCardTokens(): Int = estimateTokens()
+
+    fun tokenBreakdownSummary(): String =
+        "~${estimatePermanentTokens()} perm / ~${estimateTransientTokens()} trans tokens"
 
     /**
      * Converts this Character Card into a condensed, high-signal SillyTavern V2 Lorebook Entry
@@ -169,12 +196,6 @@ data class CharacterCardV2(
                 CharxAssetDescriptor(
                     type = "icon",
                     uri = "embeded://assets/icon/images/main.png",
-                    name = "main",
-                    ext = "png"
-                ),
-                CharxAssetDescriptor(
-                    type = "background",
-                    uri = "embeded://assets/background/images/sanctum.png",
                     name = "main",
                     ext = "png"
                 )

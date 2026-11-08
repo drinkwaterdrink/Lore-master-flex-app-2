@@ -27,15 +27,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -47,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -227,6 +231,9 @@ fun ForgeWizardScreen(
                 config = project.forgeConfig,
                 blueprint = project.activeBlueprint,
                 onUpdateConfig = viewModel::updateForgeConfig,
+                onAddCustomModule = { name, desc -> viewModel.addCustomWorldModule(name, desc) },
+                onToggleCustomModule = viewModel::toggleCustomWorldModule,
+                onDeleteCustomModule = viewModel::deleteCustomWorldModule,
                 onGenerateBlueprint = viewModel::generateForgeBlueprint,
                 onProceedToBatchForge = { viewModel.setForgeStage(2) }
             )
@@ -1276,16 +1283,135 @@ private fun ForgeStageOneSeedAndDna(
     }
 }
 
+private data class SwitchInfoDetails(
+    val title: String,
+    val subtitle: String,
+    val explanation: String,
+    val recommendation: String
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ForgeStageTwoConfigAndBlueprint(
     config: ForgeConfig,
     blueprint: ForgeBlueprint?,
     onUpdateConfig: (ForgeConfig) -> Unit,
+    onAddCustomModule: (String, String) -> Unit,
+    onToggleCustomModule: (String) -> Unit,
+    onDeleteCustomModule: (String) -> Unit,
     onGenerateBlueprint: () -> Unit,
     onProceedToBatchForge: () -> Unit
 ) {
     val c = LoreMasterThemeTokens.colors
+    var activeSwitchInfoDialog by remember { mutableStateOf<SwitchInfoDetails?>(null) }
+    var showAddCustomModuleDialog by remember { mutableStateOf(false) }
+    var newCustomModuleName by remember { mutableStateOf("") }
+    var newCustomModuleDesc by remember { mutableStateOf("") }
+
+    if (activeSwitchInfoDialog != null) {
+        val details = activeSwitchInfoDialog!!
+        AlertDialog(
+            onDismissRequest = { activeSwitchInfoDialog = null },
+            title = {
+                Text(
+                    text = details.title,
+                    style = InstrumentTypeScale.SectionHeader,
+                    color = c.copperPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = details.subtitle.uppercase(),
+                        style = InstrumentTypeScale.MonoBadge,
+                        color = c.accentCopper
+                    )
+                    Text(
+                        text = details.explanation,
+                        style = InstrumentTypeScale.BodyCopy,
+                        color = c.textPrimary
+                    )
+                    Surface(
+                        color = c.surface2,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, c.copperPrimary.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "PRO-TIP: ${details.recommendation}",
+                            style = InstrumentTypeScale.CaptionMeta,
+                            color = c.eucalyptusReady,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { activeSwitchInfoDialog = null }) {
+                    Text("Got it", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = c.copperPrimary)
+                }
+            }
+        )
+    }
+
+    if (showAddCustomModuleDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddCustomModuleDialog = false },
+            title = {
+                Text(
+                    text = "Add Custom World-Building Module",
+                    style = InstrumentTypeScale.SectionHeader,
+                    color = c.copperPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Custom modules are persisted globally across all worlds. The AI Architect will generate matching lorebook entries tailored to this category.",
+                        style = InstrumentTypeScale.CaptionLabel,
+                        color = c.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = newCustomModuleName,
+                        onValueChange = { newCustomModuleName = it },
+                        label = { Text("Module Name (e.g. Fauna, Spells, Cyberware)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("custom_module_name_input")
+                    )
+                    OutlinedTextField(
+                        value = newCustomModuleDesc,
+                        onValueChange = { newCustomModuleDesc = it },
+                        label = { Text("What kinds of entries to generate") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("custom_module_desc_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = newCustomModuleName.trim()
+                        if (clean.isNotBlank()) {
+                            onAddCustomModule(clean, newCustomModuleDesc.trim())
+                            newCustomModuleName = ""
+                            newCustomModuleDesc = ""
+                            showAddCustomModuleDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = c.copperPrimary),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("confirm_add_custom_module_button")
+                ) {
+                    Text("Add Module", color = Color(0xFF17120E), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCustomModuleDialog = false }) {
+                    Text("Cancel", color = c.textSecondary)
+                }
+            }
+        )
+    }
 
     // Primary Stage 02 Panel (.forge-panel + .choice-stack)
     InstrumentSurfaceCard(
@@ -1716,6 +1842,36 @@ private fun ForgeStageTwoConfigAndBlueprint(
                     label = { Text(mod.label) }
                 )
             }
+
+            // Custom modules chips (persisted globally across all worlds)
+            config.customModules.forEach { mod ->
+                val active = mod.id in config.enabledCustomModuleIds
+                FilterChip(
+                    selected = active,
+                    onClick = { onToggleCustomModule(mod.id) },
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(mod.name)
+                            Text("★", fontSize = 10.sp, color = c.copperPrimary)
+                        }
+                    }
+                )
+            }
+
+            // "+ Custom Module" creation action button
+            OutlinedButton(
+                onClick = { showAddCustomModuleDialog = true },
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, c.copperPrimary.copy(alpha = 0.65f)),
+                modifier = Modifier.testTag("add_custom_module_button")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = c.copperPrimary, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("+ Custom Module", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = c.copperPrimary)
+            }
         }
 
         HorizontalDivider(color = c.borderStroke)
@@ -1921,9 +2077,28 @@ private fun ForgeStageTwoConfigAndBlueprint(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-Contextualize Entries ([Entity: Name])", style = InstrumentTypeScale.BodyCopy, color = c.brassConstant)
-                    Text("Prepends '----' and '[Entity: Name]' if content omits its own subject", style = InstrumentTypeScale.CaptionMeta, color = c.textMuted)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Contextualize Entries ([Entity: Name])", style = InstrumentTypeScale.BodyCopy, color = c.brassConstant)
+                        Text("Prepends '----' and '[Entity: Name]' if content omits its own subject", style = InstrumentTypeScale.CaptionMeta, color = c.textMuted)
+                    }
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "Auto-Contextualize Entries",
+                                subtitle = "Entity Header Conditioning",
+                                explanation = "When lorebook entries are retrieved by an LLM during conversation, entries that start with pronouns like 'He' or 'The city' can confuse the model. This feature prepends '----\\n[Entity: EntryName]' to anchor the model's attention to the exact entity.",
+                                recommendation = "Keep enabled for higher retrieval accuracy and fewer entity-confusion errors."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain Auto-Contextualize", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
                 }
                 Switch(
                     checked = config.enableTokenDiet,
@@ -1947,58 +2122,178 @@ private fun ForgeStageTwoConfigAndBlueprint(
                 }
             }
 
+            // 1. 3-Part NPC Architecture
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("1. 3-Part NPC Architecture (Identity / Presence / Secrets)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("1. 3-Part NPC Architecture (Identity / Presence / Secrets)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "1. 3-Part NPC Architecture",
+                                subtitle = "Identity • Presence • Secrets Triad",
+                                explanation = "Splits major characters into 3 distinct, keyword-triggered entries:\n• 1. Identity & Core Concept (name trigger)\n• 2. Presence & Demeanor (mannerism & speech triggers)\n• 3. Secrets & Hidden Lore (selective secondary triggers)\n\nThis prevents the model from blurting out a character's secret identity or hidden trauma in casual greetings.",
+                                recommendation = "Enable for mystery, drama, complex supporting casts, or long-form RP."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain 3-Part NPC Architecture", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Switch(checked = config.enableNpcSplit, onCheckedChange = { onUpdateConfig(config.copy(enableNpcSplit = it)) })
             }
 
+            // 2. 3-Book 'Dream Weaver' Split
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("2. 3-Book 'Dream Weaver' Split", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("2. 3-Book 'Dream Weaver' Split", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "2. 3-Book 'Dream Weaver' Split",
+                                subtitle = "Tri-Modular Architectural Partition",
+                                explanation = "Partitions the world's lore into 3 separate, selectively attachable books:\n• Book 1: Axioms & Immutable Reality (Core laws, magic, physics)\n• Book 2: Locations & Factions (Atlas, politics, factions)\n• Book 3: Events, Encounters & Secrets (Weighted tables, complications)\n\nIn Lumiverse and SillyTavern, this lets you attach Book 1 universally while swapping Books 2 and 3 per scenario or chapter.",
+                                recommendation = "Best for large universes (30+ entries) and multi-chapter adventures."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain Dream Weaver Split", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Switch(checked = config.enableThreeBookSplit, onCheckedChange = { onUpdateConfig(config.copy(enableThreeBookSplit = it)) })
             }
 
+            // 3. Inclusion Groups & State Machines
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("3. Inclusion Groups & State Machines", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("3. Inclusion Groups & State Machines", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "3. Inclusion Groups & State Machines",
+                                subtitle = "Mutually Exclusive Entry Clusters",
+                                explanation = "Assigns related entries to the same group ID (e.g. 'weather_deck' or 'court_faction_mood') with priority ranking. Only 1 entry from the group can inject into the context window at any given moment.\n\nThis prevents contradictory states from firing simultaneously (e.g. 'Blizzard' and 'Scorching Heat') and enables game-like state machine transitions.",
+                                recommendation = "Essential for dynamic weather, fluctuating relationships, and narrative chapters."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain Inclusion Groups", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Switch(checked = config.enableInclusionGroups, onCheckedChange = { onUpdateConfig(config.copy(enableInclusionGroups = it)) })
             }
 
+            // 4. Temporal State Timers (Sticky & Cooldown)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("4. Temporal State Timers (Sticky & Cooldown)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("4. Temporal State Timers (Sticky & Cooldown)", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "4. Temporal State Timers",
+                                subtitle = "Sticky Duration & Cooldown Delays",
+                                explanation = "Controls how long entries stay in memory:\n• Sticky: When triggered, the entry remains pinned in context for N consecutive turns, even if its trigger keyword isn't repeated.\n• Cooldown: Once expired, the entry is locked from re-triggering for N turns to prevent repetitive lore spam.\n\nProvides fluid continuity for environmental hazards, injuries, or lingering moods.",
+                                recommendation = "Highly recommended for combat states, weather, and active spells."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain Temporal Timers", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Switch(checked = config.enableTemporalTimers, onCheckedChange = { onUpdateConfig(config.copy(enableTemporalTimers = it)) })
             }
 
+            // 5. Dynamic Macros & Variable Scripting
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("5. Dynamic Macros & Variable Scripting", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("5. Dynamic Macros & Variable Scripting", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(
+                        onClick = {
+                            activeSwitchInfoDialog = SwitchInfoDetails(
+                                title = "5. Dynamic Macros & Variable Scripting",
+                                subtitle = "Engine Placeholders & Dynamic Variables",
+                                explanation = "Embeds runtime engine macros into entries and keys:\n• {{user}} and {{char}} (dynamic names)\n• {{random::entry1,entry2,entry3}} (procedural table rolls)\n• {{getvar::gold}}, {{setvar::reputation+1}} (in engines supporting variable arithmetic)\n\nAllows character cards and lorebooks to adapt to the player's custom persona name and stats automatically.",
+                                recommendation = "Enable if you share character cards with other users or use stat trackers."
+                            )
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Explain Dynamic Macros", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                    }
+                }
                 Switch(checked = config.enableMacros, onCheckedChange = { onUpdateConfig(config.copy(enableMacros = it)) })
             }
 
             if (config.targetPlatform != TargetPlatform.SILLYTAVERN_V2_V3) {
+                // 6. Greeting Scan Suppression & <wi-exclude> Guard
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("6. Greeting Scan Suppression & <wi-exclude> Guard", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("6. Greeting Scan Suppression & <wi-exclude> Guard", style = InstrumentTypeScale.BodyCopy, color = c.textPrimary, modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = {
+                                activeSwitchInfoDialog = SwitchInfoDetails(
+                                    title = "6. Greeting Scan Suppression",
+                                    subtitle = "<wi-exclude> Opening Protection",
+                                    explanation = "Opening greetings (`first_mes`) are often descriptive and mention dozens of cities, deities, or historical figures. Without protection, all those lorebook entries activate on Turn 1 and waste 2,000+ tokens before the user types a single word!\n\nThis wraps casual opening mentions in `<wi-exclude>` tags, ensuring lore only activates when the user or AI actually enters that location or initiates a topic.",
+                                    recommendation = "Essential for Lumiverse cards with atmospheric first messages."
+                                )
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.HelpOutline, contentDescription = "Explain Greeting Scan Guard", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                        }
+                    }
                     Switch(checked = config.enableLumiverseRouting, onCheckedChange = { onUpdateConfig(config.copy(enableLumiverseRouting = it)) })
                 }
             }
@@ -2055,6 +2350,21 @@ private fun ForgeStageThreeBatchForge(
 
     // Primary Concept Card Editor when generating a Character Card or Card + Attached Lorebook
     blueprint.plannedPrimaryCard?.let { primaryCard ->
+        val manuscriptTextFieldColors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color(0xFF17120E),
+            unfocusedTextColor = Color(0xFF17120E),
+            focusedContainerColor = Color(0xFFFAF7F2).copy(alpha = 0.65f),
+            unfocusedContainerColor = Color(0xFFFAF7F2).copy(alpha = 0.40f),
+            focusedBorderColor = c.copperPrimary,
+            unfocusedBorderColor = Color(0xFFD4C8B8),
+            focusedLabelColor = c.copperPrimary,
+            unfocusedLabelColor = Color(0xFF6B5E52),
+            cursorColor = c.copperPrimary,
+            selectionColors = androidx.compose.foundation.text.selection.TextSelectionColors(
+                handleColor = c.copperPrimary,
+                backgroundColor = c.copperPrimary.copy(alpha = 0.35f)
+            )
+        )
         PorcelainManuscriptCard {
             Text(
                 text = "FORGED PRIMARY CARD · ${blueprint.cardConceptType.title.uppercase()}",
@@ -2067,6 +2377,7 @@ private fun ForgeStageThreeBatchForge(
                 onValueChange = { onUpdatePrimaryCard(primaryCard.copy(name = it)) },
                 label = { Text("Card / World / Engine Name") },
                 singleLine = true,
+                colors = manuscriptTextFieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -2077,6 +2388,7 @@ private fun ForgeStageThreeBatchForge(
                 minLines = 3,
                 maxLines = 7,
                 textStyle = InstrumentTypeScale.MonoCode,
+                colors = manuscriptTextFieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -2086,6 +2398,7 @@ private fun ForgeStageThreeBatchForge(
                 label = { Text("Scenario & Active State") },
                 minLines = 2,
                 maxLines = 5,
+                colors = manuscriptTextFieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -2095,6 +2408,7 @@ private fun ForgeStageThreeBatchForge(
                 label = { Text("Opening Greeting (first_mes)") },
                 minLines = 3,
                 maxLines = 6,
+                colors = manuscriptTextFieldColors,
                 modifier = Modifier.fillMaxWidth()
             )
         }

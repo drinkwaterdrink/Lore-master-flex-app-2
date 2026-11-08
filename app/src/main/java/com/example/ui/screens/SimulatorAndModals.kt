@@ -1,10 +1,21 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +23,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
@@ -37,14 +54,21 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,8 +81,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,7 +93,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -75,9 +103,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import com.example.data.ExportValidationReport
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
+import com.example.model.ArchitectPersonaPreset
+import com.example.model.ArchitectPrefillPlacement
+import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
 import com.example.model.ConnectionProfile
 import com.example.model.DeltaUpdateType
+import com.example.model.SavedArchitectPromptTemplate
+import kotlinx.coroutines.delay
 import com.example.ui.components.ArcaneSectionCard
 import com.example.ui.components.EntityTypeBadge
 import com.example.ui.components.InstrumentSectionHeader
@@ -1059,6 +1092,7 @@ fun ActivationSimulatorScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveArchitectCoPilotDialog(
     uiState: LoreMasterUiState,
@@ -1066,65 +1100,186 @@ fun LiveArchitectCoPilotDialog(
     onDismiss: () -> Unit
 ) {
     var inputPrompt by remember { mutableStateOf("") }
-    var showLiveReasoningExpanded by remember { mutableStateOf(true) }
+    // Keep live reasoning stream collapsed by default so chat replies & diff cards get 80%+ of screen height
+    var showLiveReasoningExpanded by remember { mutableStateOf(false) }
+    // Auto-collapse quick prompts drawer once conversation has started, with 1-tap toggle in header
+    var showQuickPromptsDrawer by remember {
+        mutableStateOf(uiState.architectMessages.size <= 1)
+    }
+    var showPromptStudioModal by remember { mutableStateOf(false) }
+
     val activeProject = uiState.activeProject
     val activeCard = uiState.activeCard
     val activeEntry = uiState.activeEntry
     val telemetry = uiState.reasoningTelemetry
     val palette = LoreMasterThemeTokens.colors
+    val chatScrollState = rememberScrollState()
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    // Live elapsed timer during thinking/processing
+    var elapsedDeciseconds by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(uiState.isBusy) {
+        if (uiState.isBusy) {
+            elapsedDeciseconds = 0L
+            while (true) {
+                delay(100L)
+                elapsedDeciseconds += 1L
+            }
+        }
+    }
+
+    // Auto-scroll to bottom when new messages arrive
+    LaunchedEffect(uiState.architectMessages.size, uiState.isBusy) {
+        chatScrollState.animateScrollTo(chatScrollState.maxValue)
+    }
+
+    BackHandler(enabled = !showPromptStudioModal) {
+        onDismiss()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
             color = palette.bgCanvas,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, palette.borderStrong),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .height(700.dp)
-                .padding(vertical = 10.dp)
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-                // Prototype Architect Sheet Header: GLOBAL ASSISTANT / ARCHITECT ("Make a request.")
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp)
+            ) {
+                // Compact Top Bar: Title + Scope Pill + Quick Prompts Toggle + Prompt Studio + Undo + Close
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
+                        .padding(bottom = 8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "WORLD ARCHITECT",
+                                style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.accentCopper
+                            )
+                            Surface(
+                                color = palette.surface1,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, palette.borderSubtle)
+                            ) {
+                                Text(
+                                    text = uiState.architectPromptSettings.personaPreset.label.uppercase(),
+                                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                    color = palette.accentSage,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "GLOBAL ASSISTANT / ARCHITECT",
-                            style = InstrumentTypeScale.MonoBadge,
-                            color = palette.accentCopper
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = "Make a request.",
-                            style = InstrumentTypeScale.SectionHeader,
-                            color = palette.textPrimary
+                            text = "Scope: ${activeProject?.name ?: "World"} · ${activeEntry?.comment?.take(22) ?: "All Surfaces"}",
+                            style = InstrumentTypeScale.CaptionLabel,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        // Collapsible Quick-Prompts Toggle Chip
+                        Surface(
+                            color = if (showQuickPromptsDrawer) palette.copperSoft else palette.surface1,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (showQuickPromptsDrawer) palette.accentCopper else palette.borderStrong
+                            ),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clickable { showQuickPromptsDrawer = !showQuickPromptsDrawer }
+                                .testTag("toggle_architect_quick_prompts_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp)
+                            ) {
+                                Text(
+                                    text = "Prompts",
+                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = if (showQuickPromptsDrawer) palette.accentCopper else palette.textSecondary
+                                )
+                                Icon(
+                                    imageVector = if (showQuickPromptsDrawer) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Toggle Quick Prompts",
+                                    tint = if (showQuickPromptsDrawer) palette.accentCopper else palette.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+
+                        // Prompt Studio Button (Persona / System Prompt / Prefill customization)
+                        Surface(
+                            color = palette.surface1,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.borderStrong),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clickable { showPromptStudioModal = true }
+                                .testTag("architect_prompt_studio_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Customize Architect Persona & System Prompt",
+                                    tint = palette.accentSage,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Prompt",
+                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.textPrimary
+                                )
+                            }
+                        }
+
                         if (uiState.canUndo) {
                             Surface(
                                 color = palette.surface1,
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, palette.borderStrong),
                                 modifier = Modifier
-                                    .height(36.dp)
+                                    .height(34.dp)
                                     .clickable(onClick = viewModel::undoLastMutation)
                                     .testTag("undo_architect_change_button")
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp)
                                 ) {
                                     Text(
                                         text = "Undo",
@@ -1134,13 +1289,15 @@ fun LiveArchitectCoPilotDialog(
                                 }
                             }
                         }
+
                         Surface(
                             color = palette.surface1,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, palette.borderStrong),
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clickable(onClick = onDismiss)
+                                .testTag("close_architect_dialog_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -1161,101 +1318,153 @@ fun LiveArchitectCoPilotDialog(
                         .background(palette.borderStrong)
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Prototype Warm Porcelain .ai-stage-header ("The author stays in control.")
-                Surface(
-                    color = palette.paperSurface,
-                    shape = RoundedCornerShape(
-                        topStart = 12.dp,
-                        topEnd = 10.dp,
-                        bottomEnd = 24.dp,
-                        bottomStart = 10.dp
-                    ),
-                    border = BorderStroke(1.dp, palette.paperBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                // Collapsible Scope Banner + 6 Universal Surface Quick-Prompts
+                AnimatedVisibility(visible = showQuickPromptsDrawer) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "SCOPE / ${(activeProject?.name ?: "WORLD").uppercase()} · SELECTED ENTRY",
-                            style = InstrumentTypeScale.MonoBadge,
-                            color = palette.inkSecondary
-                        )
-                        Text(
-                            text = "The author stays in control.",
-                            style = InstrumentTypeScale.SectionHeader.copy(
-                                fontWeight = FontWeight.ExtraBold
+                        Surface(
+                            color = palette.paperSurface,
+                            shape = RoundedCornerShape(
+                                topStart = 10.dp,
+                                topEnd = 8.dp,
+                                bottomEnd = 18.dp,
+                                bottomStart = 8.dp
                             ),
-                            color = palette.inkPrimary
-                        )
-                        Text(
-                            text = "Ask for edits across entries, triggers, or cards. Nothing is written until you approve the diff.",
-                            style = InstrumentTypeScale.BodyProse,
-                            color = palette.inkSecondary
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Prototype 2x2 .quick-prompts Grid
-                val quickPrompts = listOf(
-                    "Tighten trigger keys for the active entry",
-                    "Add 3 alternate greetings for ${activeCard?.name ?: "active card"}",
-                    "Find missing faction rivalries",
-                    "Convert this note into a character card"
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (rowIdx in 0 until 2) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            border = BorderStroke(1.dp, palette.paperBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            for (colIdx in 0 until 2) {
-                                val promptText = quickPrompts[rowIdx * 2 + colIdx]
-                                Surface(
-                                    color = palette.surface1,
-                                    shape = RoundedCornerShape(9.dp),
-                                    border = BorderStroke(1.dp, palette.borderStrong),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { viewModel.sendArchitectPrompt(promptText) }
-                                ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = promptText,
-                                        style = InstrumentTypeScale.CaptionLabel.copy(
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = palette.textPrimary,
-                                        modifier = Modifier.padding(11.dp)
+                                        text = "The author stays in control.",
+                                        style = InstrumentTypeScale.SectionTitle.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = palette.inkPrimary
                                     )
+                                    Text(
+                                        text = "Every edit across Story Pillars, Forge, Entries, Mechanics, or Cards is proposed as a confirmation diff card.",
+                                        style = InstrumentTypeScale.CaptionLabel,
+                                        color = palette.inkSecondary
+                                    )
+                                }
+                                if (uiState.architectMessages.size > 1) {
+                                    TextButton(onClick = viewModel::clearArchitectHistory) {
+                                        Text(
+                                            text = "Clear Chat",
+                                            style = InstrumentTypeScale.MonoBadge,
+                                            color = palette.inkSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val quickPrompts = listOf(
+                            "Design custom Story Pillars for this world" to "premise/story_pillars",
+                            "Build a weighted Inclusion Group event deck" to "wb/mechanics",
+                            "Audit & expand trigger keywords" to "audit/keywords",
+                            "Add 3 alternate greetings for ${activeCard?.name ?: "active card"}" to "char/greetings",
+                            "Tune AI Forge modules & token budget" to "forge/config",
+                            "Find missing faction rivalries & entries" to "wb/entry"
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (rowIdx in 0 until 3) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    for (colIdx in 0 until 2) {
+                                        val (promptText, surfaceTag) = quickPrompts[rowIdx * 2 + colIdx]
+                                        Surface(
+                                            color = palette.surface1,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, palette.borderStrong),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    showQuickPromptsDrawer = false
+                                                    viewModel.sendArchitectPrompt(promptText)
+                                                }
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
+                                                Text(
+                                                    text = surfaceTag,
+                                                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 8.5.sp),
+                                                    color = palette.accentCopper
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = promptText,
+                                                    style = InstrumentTypeScale.CaptionLabel.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 11.sp
+                                                    ),
+                                                    color = palette.textPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Live Agent Reasoning Stream Box inside the Architect Modal when busy or when reasoning exists
+                // Live Animated Thinking / Processing Banner inside the Chat Screen
                 if (uiState.isBusy || telemetry.thinkingStreamText.isNotBlank()) {
                     var isLiveReasoningTall by remember { mutableStateOf(false) }
                     val liveReasoningScroll = rememberScrollState()
+                    val busyTransition = rememberInfiniteTransition(label = "architect_chat_busy")
+                    val waveDot1 by busyTransition.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1.0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(520, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "wave_dot_1"
+                    )
+                    val waveDot2 by busyTransition.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1.0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(520, delayMillis = 160, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "wave_dot_2"
+                    )
+                    val waveDot3 by busyTransition.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1.0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(520, delayMillis = 320, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "wave_dot_3"
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
                     Surface(
                         color = palette.bgWell,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (uiState.isBusy) palette.copperPrimary.copy(alpha = 0.65f) else palette.borderHairline
+                            if (uiState.isBusy) palette.copperPrimary.copy(alpha = 0.75f) else palette.borderHairline
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("architect_live_reasoning_box")
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1267,29 +1476,50 @@ fun LiveArchitectCoPilotDialog(
                                         .weight(1f)
                                         .clickable { showLiveReasoningExpanded = !showLiveReasoningExpanded }
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (uiState.isBusy) palette.copperPrimary else palette.eucalyptusNote)
-                                    )
+                                    if (uiState.isBusy) {
+                                        // 3-node animated waveform indicator while processing/generating
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            listOf(waveDot1, waveDot2, waveDot3).forEach { scale ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(4.dp)
+                                                        .height((6f + 10f * scale).dp)
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .background(palette.copperPrimary.copy(alpha = scale))
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.eucalyptusNote)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val elapsedSec = "%.1fs".format(elapsedDeciseconds / 10.0)
                                     Text(
                                         text = if (uiState.isBusy) {
-                                            "AGENT REASONING STREAM • ${telemetry.stageLabel.ifBlank { uiState.busyStepLabel }}"
+                                            "ARCHITECT THINKING ($elapsedSec) • ${telemetry.stageLabel.ifBlank { uiState.busyStepLabel }}"
                                         } else {
-                                            "LAST AGENT REASONING TRACE (${telemetry.modelName})"
+                                            "LAST REASONING TRACE (${telemetry.modelName})"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                                         color = if (uiState.isBusy) palette.copperPrimary else palette.eucalyptusNote,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (showLiveReasoningExpanded) {
+                                    if (showLiveReasoningExpanded && telemetry.thinkingStreamText.isNotBlank()) {
                                         Text(
                                             text = if (isLiveReasoningTall) "Compact" else "⤢ Tall",
                                             style = MaterialTheme.typography.labelSmall,
@@ -1298,11 +1528,39 @@ fun LiveArchitectCoPilotDialog(
                                         )
                                     }
                                     Text(
-                                        text = if (showLiveReasoningExpanded) "Hide" else "Show",
+                                        text = if (showLiveReasoningExpanded) "▾ Hide Stream" else "▸ Live Stream",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textMuted,
+                                        color = palette.textSecondary,
                                         modifier = Modifier.clickable { showLiveReasoningExpanded = !showLiveReasoningExpanded }
                                     )
+                                    if (uiState.isBusy) {
+                                        Surface(
+                                            color = RoseError.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, RoseError.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .clickable(onClick = viewModel::cancelActiveGeneration)
+                                                .testTag("architect_banner_stop_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.StopCircle,
+                                                    contentDescription = "Stop Generation",
+                                                    tint = RoseError,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "STOP",
+                                                    style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = RoseError
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if (showLiveReasoningExpanded && telemetry.thinkingStreamText.isNotBlank()) {
@@ -1310,7 +1568,7 @@ fun LiveArchitectCoPilotDialog(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 54.dp, max = if (isLiveReasoningTall) 280.dp else 145.dp)
+                                        .heightIn(min = 48.dp, max = if (isLiveReasoningTall) 240.dp else 110.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(palette.bgElevated.copy(alpha = 0.6f))
                                         .verticalScroll(liveReasoningScroll)
@@ -1325,20 +1583,24 @@ fun LiveArchitectCoPilotDialog(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Spacious Primary Chat Stream (80%+ of viewport height)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(chatScrollState)
                 ) {
-                    uiState.architectMessages.forEach { msg ->
-                        var isMsgReasoningOpen by remember(msg.id) { mutableStateOf(true) }
+                    uiState.architectMessages.forEachIndexed { msgIndex, msg ->
+                        // Collapsed by default so reasoning traces never crowd out the Architect's answer or diff cards!
+                        var isMsgReasoningOpen by remember(msg.id) { mutableStateOf(false) }
                         var isMsgReasoningTall by remember(msg.id) { mutableStateOf(false) }
                         val msgReasoningScroll = rememberScrollState()
+
                         Surface(
                             color = if (msg.isUser) palette.copperSoft else palette.bgSurface,
                             shape = RoundedCornerShape(14.dp),
@@ -1359,28 +1621,17 @@ fun LiveArchitectCoPilotDialog(
                                         style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
                                         color = if (msg.isUser) palette.copperPrimary else palette.eucalyptusNote
                                     )
-                                    if (!msg.isUser && msg.reasoningText.isNotBlank()) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            if (isMsgReasoningOpen) {
-                                                Text(
-                                                    text = if (isMsgReasoningTall) "Compact" else "⤢ Tall",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.copperPrimary,
-                                                    modifier = Modifier.clickable { isMsgReasoningTall = !isMsgReasoningTall }
-                                                )
-                                            }
-                                            Text(
-                                                text = if (isMsgReasoningOpen) "▾ Hide Reasoning" else "▸ Show Reasoning",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textSecondary,
-                                                modifier = Modifier.clickable { isMsgReasoningOpen = !isMsgReasoningOpen }
-                                            )
-                                        }
+                                    if (!msg.isUser && msg.proposals.isNotEmpty()) {
+                                        Text(
+                                            text = "${msg.proposals.size} PROPOSAL(S)",
+                                            style = InstrumentTypeScale.MonoBadge,
+                                            color = palette.accentCopper
+                                        )
                                     }
                                 }
 
-                                // Per-Message Scrollable Agent Reasoning Box
-                                if (!msg.isUser && msg.reasoningText.isNotBlank() && isMsgReasoningOpen) {
+                                // Sleek 1-Line Collapsible Reasoning Pill (Collapsed by Default)
+                                if (!msg.isUser && msg.reasoningText.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Surface(
                                         color = palette.bgWell,
@@ -1388,35 +1639,60 @@ fun LiveArchitectCoPilotDialog(
                                         border = BorderStroke(1.dp, palette.borderHairline),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(8.dp)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                        ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = "ARCHITECT REASONING (SCROLLABLE)",
-                                                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = palette.copperPrimary
-                                                )
-                                                Text(
-                                                    text = "${msg.reasoningText.length} chars",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.textMuted
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 48.dp, max = if (isMsgReasoningTall) 320.dp else 160.dp)
-                                                    .verticalScroll(msgReasoningScroll)
+                                                    .clickable { isMsgReasoningOpen = !isMsgReasoningOpen }
                                             ) {
                                                 Text(
-                                                    text = msg.reasoningText,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                                    color = palette.textSecondary
+                                                    text = if (isMsgReasoningOpen) {
+                                                        "▾ Reasoning Trace (${msg.reasoningText.length} chars)"
+                                                    } else {
+                                                        "▸ Reasoning Trace (${msg.reasoningText.length} chars) • Tap to inspect"
+                                                    },
+                                                    style = InstrumentTypeScale.MonoCode.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp
+                                                    ),
+                                                    color = palette.copperPrimary
                                                 )
+                                                if (isMsgReasoningOpen) {
+                                                    Text(
+                                                        text = if (isMsgReasoningTall) "Compact" else "⤢ Tall",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.eucalyptusNote,
+                                                        modifier = Modifier.clickable {
+                                                            isMsgReasoningTall = !isMsgReasoningTall
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (isMsgReasoningOpen) {
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(
+                                                            min = 48.dp,
+                                                            max = if (isMsgReasoningTall) 320.dp else 150.dp
+                                                        )
+                                                        .verticalScroll(msgReasoningScroll)
+                                                ) {
+                                                    Text(
+                                                        text = msg.reasoningText,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = JetBrainsMonoFontFamily
+                                                        ),
+                                                        color = palette.textSecondary
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1431,6 +1707,63 @@ fun LiveArchitectCoPilotDialog(
 
                                 if (msg.proposals.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(10.dp))
+                                    val pendingCount = msg.proposals.count { !it.isApplied && !it.isRejected }
+                                    if (pendingCount > 1) {
+                                        // Batch Confirmation Bar for Multi-Proposal Turn
+                                        Surface(
+                                            color = palette.surface1,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, palette.copperPrimary.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "$pendingCount PENDING DIFFS",
+                                                    style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.accentCopper
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    TextButton(
+                                                        onClick = { viewModel.rejectAllArchitectProposals(msg.id) }
+                                                    ) {
+                                                        Text(
+                                                            text = "Reject All",
+                                                            style = InstrumentTypeScale.CaptionLabel,
+                                                            color = palette.textSecondary
+                                                        )
+                                                    }
+                                                    Button(
+                                                        onClick = { viewModel.applyAllArchitectProposals(msg.id) },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.testTag("apply_all_architect_proposals_${msg.id}")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.CheckCircle,
+                                                            contentDescription = null,
+                                                            tint = Color(0xFF1A110C),
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "Apply All ($pendingCount)",
+                                                            color = Color(0xFF1A110C),
+                                                            style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     msg.proposals.forEach { proposal ->
                                         ArchitectProposalCard(
                                             proposal = proposal,
@@ -1439,44 +1772,950 @@ fun LiveArchitectCoPilotDialog(
                                         )
                                     }
                                 }
+
+                                // Regenerate latest Architect message action
+                                if (!msg.isUser && msgIndex == uiState.architectMessages.lastIndex && !uiState.isBusy && uiState.architectMessages.size > 1) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        Surface(
+                                            color = palette.surface1,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, palette.copperPrimary.copy(alpha = 0.55f)),
+                                            modifier = Modifier
+                                                .clickable { viewModel.regenerateLatestArchitectMessage() }
+                                                .testTag("regenerate_architect_response_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = "Regenerate Architect Response",
+                                                    tint = palette.copperPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Regenerate",
+                                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.copperPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active thinking indicator card at bottom of chat stream so user always sees immediate feedback
+                    if (uiState.isBusy) {
+                        Surface(
+                            color = palette.bgSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, palette.copperPrimary.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = palette.copperPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Architect is synthesizing proposals...",
+                                        style = InstrumentTypeScale.SectionTitle.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = telemetry.stageLabel.ifBlank { uiState.busyStepLabel },
+                                        style = InstrumentTypeScale.MonoBadge,
+                                        color = palette.copperPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "%.1fs".format(elapsedDeciseconds / 10.0),
+                                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.accentSage
+                                )
+                                Surface(
+                                    color = RoseError.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, RoseError.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .clickable(onClick = viewModel::cancelActiveGeneration)
+                                        .testTag("architect_stream_card_stop_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.StopCircle,
+                                            contentDescription = "Stop Generation",
+                                            tint = RoseError,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Stop",
+                                            style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                            color = RoseError
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
+                // Prompt Composer Row (with proper bottom safe padding and instant Stop / Send toggle)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
                 ) {
                     OutlinedTextField(
                         value = inputPrompt,
                         onValueChange = { inputPrompt = it },
-                        placeholder = { Text("Describe the change you want to propose...") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("architect_prompt_input")
+                        placeholder = {
+                            Text(
+                                "Ask to add Story Pillars, build Inclusion Groups, edit entries/cards...",
+                                style = InstrumentTypeScale.CaptionLabel
+                            )
+                        },
+                        minLines = 1,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("architect_prompt_input")
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            if (inputPrompt.isNotBlank()) {
-                                viewModel.sendArchitectPrompt(inputPrompt)
-                                inputPrompt = ""
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(50.dp).testTag("send_architect_prompt_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color(0xFF1A110C))
+                    if (uiState.isBusy) {
+                        Button(
+                            onClick = viewModel::cancelActiveGeneration,
+                            colors = ButtonDefaults.buttonColors(containerColor = RoseError),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("stop_architect_generation_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.StopCircle,
+                                contentDescription = "Stop Generation",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Stop",
+                                color = Color.White,
+                                style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.ExtraBold)
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (inputPrompt.isNotBlank()) {
+                                    showQuickPromptsDrawer = false
+                                    viewModel.sendArchitectPrompt(inputPrompt)
+                                    inputPrompt = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("send_architect_prompt_button")
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                                tint = Color(0xFF1A110C)
+                            )
+                        }
                     }
                 }
             }
         }
+
+        if (showPromptStudioModal) {
+            ArchitectPromptStudioModal(
+                currentSettings = uiState.architectPromptSettings,
+                onSave = { updated ->
+                    viewModel.updateArchitectPromptSettings(updated)
+                    showPromptStudioModal = false
+                },
+                onResetDefaults = {
+                    viewModel.resetArchitectPromptSettingsToDefault()
+                },
+                onDismiss = { showPromptStudioModal = false }
+            )
+        }
     }
 }
 
+/**
+ * LumiAgent-inspired Persona, System Instructions & Prefill Customization Studio Modal.
+ * Gives the author full control over how the Architect thinks, speaks, and formats proposals.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArchitectPromptStudioModal(
+    currentSettings: ArchitectPromptSettings,
+    onSave: (ArchitectPromptSettings) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LoreMasterThemeTokens.colors
+    var selectedPreset by remember(currentSettings) { mutableStateOf(currentSettings.personaPreset) }
+    var personaText by remember(currentSettings) { mutableStateOf(currentSettings.personaPrompt) }
+    var systemInstructionsText by remember(currentSettings) { mutableStateOf(currentSettings.systemPromptInstructions) }
+    var prefillText by remember(currentSettings) { mutableStateOf(currentSettings.prefillText) }
+    var prefillPlacement by remember(currentSettings) { mutableStateOf(currentSettings.prefillPlacement) }
+    var savedPersonaTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedPersonaTemplates) }
+    var savedSystemTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedSystemTemplates) }
+    var activePersonaTemplateId by remember { mutableStateOf<String?>(null) }
+    var activeSystemTemplateId by remember { mutableStateOf<String?>(null) }
+    var newPersonaTemplateName by remember { mutableStateOf("") }
+    var newSystemTemplateName by remember { mutableStateOf("") }
+    var studioBannerFeedback by remember { mutableStateOf<String?>(null) }
+    var activeSectionTab by remember { mutableIntStateOf(0) } // 0 = Persona, 1 = System Rules, 2 = Prefill
+
+    BackHandler {
+        onDismiss()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.82f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = palette.bgCanvas,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, palette.borderStrong),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ARCHITECT PROMPT STUDIO",
+                                style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.accentCopper
+                            )
+                            Text(
+                                text = "Persona, System Authority & Saved Library",
+                                style = InstrumentTypeScale.SectionHeader,
+                                color = palette.textPrimary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onResetDefaults()
+                                    val defaults = ArchitectPromptSettings(
+                                        savedPersonaTemplates = savedPersonaTemplates,
+                                        savedSystemTemplates = savedSystemTemplates
+                                    )
+                                    selectedPreset = defaults.personaPreset
+                                    personaText = defaults.personaPrompt
+                                    systemInstructionsText = defaults.systemPromptInstructions
+                                    prefillText = defaults.prefillText
+                                    prefillPlacement = defaults.prefillPlacement
+                                    studioBannerFeedback = "Restored default Master Persona & System Prompts"
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.borderStrong)
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reset", style = InstrumentTypeScale.CaptionLabel, color = palette.textSecondary)
+                            }
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Default.Close, contentDescription = "Close", tint = palette.textSecondary)
+                            }
+                        }
+                    }
+
+                    studioBannerFeedback?.let { msg ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = palette.accentSage.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.accentSage.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = InstrumentTypeScale.CaptionLabel,
+                                    color = palette.accentSage,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Dismiss",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.clickable { studioBannerFeedback = null }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Section Switcher Tabs: 01 Persona | 02 System Surface Rules | 03 Prefill Steering
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val tabs = listOf(
+                            "01 Persona" to 0,
+                            "02 System Rules" to 1,
+                            "03 Prefill Steering" to 2
+                        )
+                        tabs.forEach { (label, idx) ->
+                            val isSelected = activeSectionTab == idx
+                            Surface(
+                                color = if (isSelected) palette.copperSoft else palette.surface1,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) palette.accentCopper else palette.borderStrong
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { activeSectionTab = idx }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isSelected) palette.accentCopper else palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when (activeSectionTab) {
+                            0 -> {
+                                var isPersonaDropdownExpanded by remember { mutableStateOf(false) }
+                                val currentPersonaLabel = remember(selectedPreset, activePersonaTemplateId, savedPersonaTemplates) {
+                                    val matchedSaved = savedPersonaTemplates.find { it.id == activePersonaTemplateId }
+                                    when {
+                                        matchedSaved != null -> "${matchedSaved.name} (${if (matchedSaved.id.startsWith("builtin_")) "Built-in" else "Custom"})"
+                                        selectedPreset != ArchitectPersonaPreset.CUSTOM -> "${selectedPreset.label} (Built-in)"
+                                        else -> "Custom Voice (Active)"
+                                    }
+                                }
+
+                                Text(
+                                    text = "SELECT PERSONA TEMPLATE",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentSage
+                                )
+
+                                // Unified compact dropdown selector
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        color = palette.surface1,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.borderStrong),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { isPersonaDropdownExpanded = true }
+                                            .testTag("persona_template_dropdown_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Persona Template",
+                                                    style = InstrumentTypeScale.CaptionMeta,
+                                                    color = palette.textSecondary
+                                                )
+                                                Text(
+                                                    text = currentPersonaLabel,
+                                                    style = InstrumentTypeScale.SubsectionTitle.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.accentCopper
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Expand persona dropdown",
+                                                tint = palette.accentCopper
+                                            )
+                                        }
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = isPersonaDropdownExpanded,
+                                        onDismissRequest = { isPersonaDropdownExpanded = false },
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.9f)
+                                            .background(palette.bgSurface)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text("── BUILT-IN PRESETS ──", style = InstrumentTypeScale.MonoBadge, color = palette.textMuted)
+                                            },
+                                            onClick = {},
+                                            enabled = false
+                                        )
+                                        ArchitectPersonaPreset.entries.filter { it != ArchitectPersonaPreset.CUSTOM }.forEach { preset ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(preset.label, style = InstrumentTypeScale.BodyCopy.copy(fontWeight = FontWeight.SemiBold), color = palette.textPrimary)
+                                                        Text(preset.subtitle, style = InstrumentTypeScale.CaptionMeta, color = palette.textSecondary)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    selectedPreset = preset
+                                                    activePersonaTemplateId = null
+                                                    personaText = preset.defaultPersonaPrompt
+                                                    studioBannerFeedback = "Loaded preset: ${preset.label}"
+                                                    isPersonaDropdownExpanded = false
+                                                }
+                                            )
+                                        }
+
+                                        if (savedPersonaTemplates.isNotEmpty()) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text("── SAVED LIBRARY (${savedPersonaTemplates.size}) ──", style = InstrumentTypeScale.MonoBadge, color = palette.accentCopper)
+                                                },
+                                                onClick = {},
+                                                enabled = false
+                                            )
+                                            savedPersonaTemplates.forEach { tmpl ->
+                                                val isBuiltIn = tmpl.id.startsWith("builtin_")
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(tmpl.name, style = InstrumentTypeScale.BodyCopy.copy(fontWeight = FontWeight.SemiBold), color = palette.textPrimary)
+                                                                Text(
+                                                                    text = tmpl.content.lineSequence().firstOrNull()?.take(55) ?: "",
+                                                                    style = InstrumentTypeScale.CaptionMeta,
+                                                                    color = palette.textSecondary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = if (isBuiltIn) "Stock" else "Custom",
+                                                                style = InstrumentTypeScale.MonoBadge,
+                                                                color = if (isBuiltIn) palette.accentSage else LuminaGold
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        personaText = tmpl.content
+                                                        activePersonaTemplateId = tmpl.id
+                                                        newPersonaTemplateName = if (!isBuiltIn) tmpl.name else ""
+                                                        selectedPreset = ArchitectPersonaPreset.CUSTOM
+                                                        studioBannerFeedback = "Loaded persona: ${tmpl.name}"
+                                                        isPersonaDropdownExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Compact Save Custom Persona Library Row
+                                Surface(
+                                    color = palette.surface1,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newPersonaTemplateName,
+                                            onValueChange = { newPersonaTemplateName = it },
+                                            placeholder = {
+                                                Text(
+                                                    "Save current persona as...",
+                                                    style = InstrumentTypeScale.CaptionLabel
+                                                )
+                                            },
+                                            singleLine = true,
+                                            textStyle = InstrumentTypeScale.CaptionLabel,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("new_persona_template_name_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val cleanName = newPersonaTemplateName.trim()
+                                                    .ifBlank { "Custom Persona ${savedPersonaTemplates.count { !it.id.startsWith("builtin_") } + 1}" }
+                                                val newTmpl = SavedArchitectPromptTemplate(
+                                                    name = cleanName,
+                                                    targetSlot = "PERSONA",
+                                                    content = personaText
+                                                )
+                                                savedPersonaTemplates = savedPersonaTemplates + newTmpl
+                                                activePersonaTemplateId = newTmpl.id
+                                                newPersonaTemplateName = ""
+                                                studioBannerFeedback = "Saved '$cleanName' to library"
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.testTag("save_new_persona_template_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = null,
+                                                tint = Color(0xFF1A110C),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Save",
+                                                style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                                color = Color(0xFF1A110C)
+                                            )
+                                        }
+                                        val activeCustom = savedPersonaTemplates.find { it.id == activePersonaTemplateId && !it.id.startsWith("builtin_") }
+                                        if (activeCustom != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    savedPersonaTemplates = savedPersonaTemplates.filterNot { it.id == activeCustom.id }
+                                                    activePersonaTemplateId = null
+                                                    studioBannerFeedback = "Deleted custom persona '${activeCustom.name}'"
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = "Delete custom persona",
+                                                    tint = RoseError,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "ACTIVE PERSONA PROMPT (VOICE, TEMPERAMENT & EDITORIAL LENS)",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentCopper
+                                )
+                                OutlinedTextField(
+                                    value = personaText,
+                                    onValueChange = {
+                                        personaText = it
+                                        selectedPreset = ArchitectPersonaPreset.CUSTOM
+                                    },
+                                    minLines = 10,
+                                    maxLines = 20,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("architect_persona_input")
+                                )
+                            }
+
+                            1 -> {
+                                var isSystemDropdownExpanded by remember { mutableStateOf(false) }
+                                val currentSystemLabel = remember(activeSystemTemplateId, savedSystemTemplates, systemInstructionsText) {
+                                    val matchedSaved = savedSystemTemplates.find { it.id == activeSystemTemplateId }
+                                    when {
+                                        matchedSaved != null -> "${matchedSaved.name} (${if (matchedSaved.id.startsWith("builtin_")) "Built-in" else "Custom"})"
+                                        else -> "Master System Prompt (Active)"
+                                    }
+                                }
+
+                                Text(
+                                    text = "SELECT SYSTEM PROMPT TEMPLATE",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentSage
+                                )
+
+                                // Unified compact dropdown selector for system rules
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        color = palette.surface1,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.borderStrong),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { isSystemDropdownExpanded = true }
+                                            .testTag("system_template_dropdown_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "System Prompt Template",
+                                                    style = InstrumentTypeScale.CaptionMeta,
+                                                    color = palette.textSecondary
+                                                )
+                                                Text(
+                                                    text = currentSystemLabel,
+                                                    style = InstrumentTypeScale.SubsectionTitle.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.accentCopper
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Expand system dropdown",
+                                                tint = palette.accentCopper
+                                            )
+                                        }
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = isSystemDropdownExpanded,
+                                        onDismissRequest = { isSystemDropdownExpanded = false },
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.9f)
+                                            .background(palette.bgSurface)
+                                    ) {
+                                        if (savedSystemTemplates.isNotEmpty()) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text("── SYSTEM TEMPLATES (${savedSystemTemplates.size}) ──", style = InstrumentTypeScale.MonoBadge, color = palette.accentCopper)
+                                                },
+                                                onClick = {},
+                                                enabled = false
+                                            )
+                                            savedSystemTemplates.forEach { tmpl ->
+                                                val isBuiltIn = tmpl.id.startsWith("builtin_")
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(tmpl.name, style = InstrumentTypeScale.BodyCopy.copy(fontWeight = FontWeight.SemiBold), color = palette.textPrimary)
+                                                                Text(
+                                                                    text = tmpl.content.lineSequence().firstOrNull()?.take(55) ?: "",
+                                                                    style = InstrumentTypeScale.CaptionMeta,
+                                                                    color = palette.textSecondary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = if (isBuiltIn) "Stock" else "Custom",
+                                                                style = InstrumentTypeScale.MonoBadge,
+                                                                color = if (isBuiltIn) palette.accentSage else LuminaGold
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        systemInstructionsText = tmpl.content
+                                                        activeSystemTemplateId = tmpl.id
+                                                        newSystemTemplateName = if (!isBuiltIn) tmpl.name else ""
+                                                        studioBannerFeedback = "Loaded system rules: ${tmpl.name}"
+                                                        isSystemDropdownExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Compact Save Custom System Prompt Row
+                                Surface(
+                                    color = palette.surface1,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = newSystemTemplateName,
+                                            onValueChange = { newSystemTemplateName = it },
+                                            placeholder = {
+                                                Text(
+                                                    "Save current rules as...",
+                                                    style = InstrumentTypeScale.CaptionLabel
+                                                )
+                                            },
+                                            singleLine = true,
+                                            textStyle = InstrumentTypeScale.CaptionLabel,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("new_system_template_name_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val cleanName = newSystemTemplateName.trim()
+                                                    .ifBlank { "Custom System Rules ${savedSystemTemplates.count { !it.id.startsWith("builtin_") } + 1}" }
+                                                val newTmpl = SavedArchitectPromptTemplate(
+                                                    name = cleanName,
+                                                    targetSlot = "SYSTEM",
+                                                    content = systemInstructionsText
+                                                )
+                                                savedSystemTemplates = savedSystemTemplates + newTmpl
+                                                activeSystemTemplateId = newTmpl.id
+                                                newSystemTemplateName = ""
+                                                studioBannerFeedback = "Saved '$cleanName' to library"
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.testTag("save_new_system_template_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = null,
+                                                tint = Color(0xFF1A110C),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Save",
+                                                style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                                color = Color(0xFF1A110C)
+                                            )
+                                        }
+                                        val activeCustomSys = savedSystemTemplates.find { it.id == activeSystemTemplateId && !it.id.startsWith("builtin_") }
+                                        if (activeCustomSys != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    savedSystemTemplates = savedSystemTemplates.filterNot { it.id == activeCustomSys.id }
+                                                    activeSystemTemplateId = null
+                                                    studioBannerFeedback = "Deleted custom rules '${activeCustomSys.name}'"
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = "Delete custom system rules",
+                                                    tint = RoseError,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "ACTIVE SYSTEM INSTRUCTIONS (SURFACE AUTHORITY, LUMIVERSE/V2 SPEC & DIFF RULES)",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentCopper
+                                )
+                                Text(
+                                    text = "Defines how the Architect maps requests to Story Pillars (premise/story_pillars), Premise DNA (premise/settings), AI Forge (forge/config), Inclusion Groups (wb/mechanics), Lorebook Entries (wb/entry), and CHARX Cards (char/card).",
+                                    style = InstrumentTypeScale.CaptionLabel,
+                                    color = palette.textSecondary
+                                )
+                                OutlinedTextField(
+                                    value = systemInstructionsText,
+                                    onValueChange = { systemInstructionsText = it },
+                                    minLines = 12,
+                                    maxLines = 22,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("architect_system_instructions_input")
+                                )
+                            }
+
+                            2 -> {
+                                Text(
+                                    text = "PREFILL PLACEMENT",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentSage
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ArchitectPrefillPlacement.entries.forEach { placement ->
+                                        val isSelected = prefillPlacement == placement
+                                        Surface(
+                                            color = if (isSelected) palette.copperSoft else palette.surface1,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) palette.accentCopper else palette.borderStrong
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { prefillPlacement = placement }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = placement.label,
+                                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (isSelected) palette.accentCopper else palette.textPrimary
+                                                )
+                                                if (isSelected) {
+                                                    Icon(
+                                                        Icons.Default.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = palette.accentCopper,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "OPTIONAL PREFILL / STEERING INSTRUCTION",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentCopper
+                                )
+                                OutlinedTextField(
+                                    value = prefillText,
+                                    onValueChange = { prefillText = it },
+                                    placeholder = {
+                                        Text("Optional steering text or response opener...")
+                                    },
+                                    minLines = 6,
+                                    maxLines = 12,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("architect_prefill_input")
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel", color = palette.textSecondary)
+                        }
+                        Button(
+                            onClick = {
+                                onSave(
+                                    ArchitectPromptSettings(
+                                        personaPreset = selectedPreset,
+                                        personaPrompt = personaText,
+                                        systemPromptInstructions = systemInstructionsText,
+                                        prefillText = prefillText,
+                                        prefillPlacement = prefillPlacement,
+                                        savedPersonaTemplates = savedPersonaTemplates,
+                                        savedSystemTemplates = savedSystemTemplates
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1.6f)
+                                .testTag("save_architect_prompt_studio_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF1A110C),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Save Prompt Studio",
+                                color = Color(0xFF1A110C),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ArchitectProposalCard(
     proposal: ArchitectProposal,
@@ -1484,6 +2723,8 @@ private fun ArchitectProposalCard(
     onReject: () -> Unit
 ) {
     val palette = LoreMasterThemeTokens.colors
+    val resolvedSurface = proposal.surfacePath.ifBlank { proposal.actionType.surfaceTag }
+
     Surface(
         color = palette.bgWell,
         shape = RoundedCornerShape(14.dp),
@@ -1505,11 +2746,31 @@ private fun ArchitectProposalCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "PROPOSAL · ${proposal.actionType.label.uppercase()}",
-                    style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
-                    color = palette.copperPrimary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = palette.surface1,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, palette.borderStrong)
+                    ) {
+                        Text(
+                            text = resolvedSurface,
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                            color = palette.accentSage,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = proposal.actionType.label.uppercase(),
+                        style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                        color = palette.copperPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 when {
                     proposal.isApplied -> {
                         Surface(
@@ -1524,7 +2785,7 @@ private fun ArchitectProposalCard(
                                 Icon(Icons.Default.Check, contentDescription = null, tint = palette.eucalyptusNote, modifier = Modifier.size(12.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "APPLIED TO WORLD",
+                                    text = "APPLIED",
                                     style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
                                     color = palette.eucalyptusNote
                                 )
@@ -1552,7 +2813,7 @@ private fun ArchitectProposalCard(
                             border = BorderStroke(1.dp, palette.warningText.copy(alpha = 0.4f))
                         ) {
                             Text(
-                                text = "PROPOSED · NOT SAVED",
+                                text = "CONFIRM DIFF",
                                 style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
                                 color = palette.warningText,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1592,7 +2853,46 @@ private fun ArchitectProposalCard(
                 }
             }
 
-            if (proposal.newAlternateGreetings.isNotEmpty()) {
+            // Rich preview for Story Pillars proposals
+            if (proposal.proposedStoryPillars.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    proposal.proposedStoryPillars.forEach { pillar ->
+                        Surface(
+                            color = palette.eucalyptusSoft,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.eucalyptusNote.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "+ PILLAR: ${pillar.title}",
+                                        style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.eucalyptusNote
+                                    )
+                                    Text(
+                                        text = "${pillar.categoryHint} · ${pillar.targetModule.label.uppercase()}",
+                                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                        color = palette.accentCopper
+                                    )
+                                }
+                                if (pillar.content.isNotBlank()) {
+                                    Text(
+                                        text = pillar.content,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (proposal.newAlternateGreetings.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     proposal.newAlternateGreetings.forEachIndexed { idx, greeting ->
@@ -1658,6 +2958,20 @@ private fun ArchitectProposalCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = when (proposal.actionType) {
+                                ArchitectActionType.ADD_STORY_PILLARS ->
+                                    "Add ${proposal.proposedStoryPillars.size.coerceAtLeast(1)} Story Pillar(s)"
+                                ArchitectActionType.REPLACE_STORY_PILLARS ->
+                                    "Replace Story Pillars"
+                                ArchitectActionType.UPDATE_PREMISE_SETTINGS ->
+                                    "Apply Premise & Canon Settings"
+                                ArchitectActionType.TUNE_FORGE_CONFIG ->
+                                    "Apply Forge Config"
+                                ArchitectActionType.ADD_BLUEPRINT_PLANS ->
+                                    "Add ${proposal.proposedBlueprintPlans.size.coerceAtLeast(1)} Blueprint Plan(s)"
+                                ArchitectActionType.CREATE_INCLUSION_GROUP_SYSTEM ->
+                                    "Create Inclusion Group (${proposal.proposedEntriesBatch.size.coerceAtLeast(1)} Entries)"
+                                ArchitectActionType.EXPAND_ENTRY_KEYWORDS ->
+                                    "Add ${proposal.keywordAdditions.size.coerceAtLeast(1)} Keyword(s)"
                                 ArchitectActionType.ADD_ALTERNATE_GREETINGS ->
                                     "Apply ${proposal.newAlternateGreetings.size.coerceAtLeast(1)} Greeting(s)"
                                 ArchitectActionType.REPLACE_ALTERNATE_GREETINGS ->

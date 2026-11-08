@@ -89,14 +89,14 @@ enum class EntryTemplateType(
     DIALOGUE_PATTERN(
         label = "Dialogue & Lexicon",
         badgeCode = "DIAL",
-        defaultPosition = 2,
+        defaultPosition = 6,
         defaultOrder = 100,
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 0,
         defaultGroup = "lexicon",
         bracketTemplate = "[ speaker_or_culture(); cadence(); idioms(); forbidden_phrases(); sample_lines(); ]",
-        description = "Cultural idioms, cant, and voice patterns injected before example dialogue."
+        description = "Cultural idioms, cant, and voice patterns injected at Example Messages Bottom (emAfter)."
     ),
     DYNAMIC_TRIGGER(
         label = "Dynamic Trigger",
@@ -108,7 +108,7 @@ enum class EntryTemplateType(
         defaultSticky = 5,
         defaultGroup = "dynamics",
         bracketTemplate = "{{char}} will instantly react to [condition] by [concrete behavioral response and consequence].",
-        description = "Active instruction hooks using immediate behavioral directives."
+        description = "Active instruction hooks injected at Author's Note Bottom (anAfter)."
     ),
     CONCEPT(
         label = "Concept & Lore",
@@ -125,28 +125,64 @@ enum class EntryTemplateType(
 
     companion object {
         fun fromPositionLabels(): Map<Int, String> = mapOf(
-            0 to "0 • General Context (Before Char Defs)",
-            1 to "1 • Characters (After Char Defs)",
-            2 to "2 • History & Lexicon (Before Examples)",
-            3 to "3 • Scene & Action Hooks (After Examples)",
-            4 to "4 • Author Note / Strong System Depth"
+            0 to "0 • Before Character Defs (Lumiverse: before)",
+            1 to "1 • After Character Defs (Lumiverse: after)",
+            2 to "2 • Author's Note Top (Lumiverse: anBefore)",
+            3 to "3 • Author's Note Bottom (Lumiverse: anAfter)",
+            4 to "4 • At Depth (@D / Lumiverse: depth)",
+            5 to "5 • Example Messages Top (Lumiverse: emBefore)",
+            6 to "6 • Example Messages Bottom (Lumiverse: emAfter)",
+            7 to "7 • Outlet / Pinned Marker ({{outlet::Name}})"
         )
+
+        fun lumiversePositionKey(position: Int): String = when (position) {
+            0 -> "before"
+            1 -> "after"
+            2 -> "anBefore"
+            3 -> "anAfter"
+            4 -> "depth"
+            5 -> "emBefore"
+            6 -> "emAfter"
+            7 -> "atMarker"
+            else -> "before"
+        }
     }
 }
 
+/**
+ * Selective Logic Gate for Secondary Keys (`keysecondary` / `secondary_keys`).
+ * Internal `code` uses **Lumiverse's native `WorldBookEntryDTO` numbering**:
+ * - `0` = AND ALL (all secondary keys must match)
+ * - `1` = NOT ANY / NOT NONE (none of the secondary keys may match)
+ * - `2` = AND ANY / OR ANY (at least one secondary key must match)
+ * - `3` = NOT ALL (not all secondary keys may match simultaneously)
+ *
+ * When exporting/importing SillyTavern `world_info_logic` (`0=AND_ANY, 1=NOT_ALL, 2=NOT_ANY, 3=AND_ALL`),
+ * use [SelectiveLogicCodec] so both Lumiverse and SillyTavern execute identical boolean logic!
+ */
 enum class SelectiveLogicType(
     val code: Int,
+    val stCode: Int,
     val label: String,
     val description: String
 ) {
-    AND_ALL(0, "AND ALL", "Primary key + ALL secondary keys must match"),
-    NOT_ANY(1, "NOT ANY (NOT NONE)", "Primary key matches, and NONE of secondary keys may appear"),
-    AND_ANY(2, "AND ANY (OR ANY)", "Primary key + AT LEAST ONE secondary key must match"),
-    NOT_ALL(3, "NOT ALL", "Primary key matches, as long as NOT ALL secondary keys appear together");
+    AND_ALL(0, 3, "AND ALL (Lumiverse: 0 / ST: 3)", "Primary key + ALL secondary keys must match"),
+    NOT_ANY(1, 2, "NOT NONE / NOT ANY (Lumiverse: 1 / ST: 2)", "Primary key matches, and NONE of secondary keys may appear"),
+    AND_ANY(2, 0, "OR ANY / AND ANY (Lumiverse: 2 / ST: 0)", "Primary key + AT LEAST ONE secondary key must match"),
+    NOT_ALL(3, 1, "NOT ALL (Lumiverse: 3 / ST: 1)", "Primary key matches, as long as NOT ALL secondary keys appear together");
 
     companion object {
         fun fromCode(code: Int): SelectiveLogicType = entries.find { it.code == code } ?: AND_ALL
+        fun fromStCode(stCode: Int): SelectiveLogicType = entries.find { it.stCode == stCode } ?: AND_ANY
     }
+}
+
+object SelectiveLogicCodec {
+    /** Converts internal Lumiverse `selective_logic` (0..3) to SillyTavern `world_info_logic` (0..3). */
+    fun lumiverseToSt(lumiverseCode: Int): Int = SelectiveLogicType.fromCode(lumiverseCode).stCode
+
+    /** Converts SillyTavern `world_info_logic` (0..3) to internal Lumiverse `selective_logic` (0..3). */
+    fun stToLumiverse(stCode: Int): Int = SelectiveLogicType.fromStCode(stCode).code
 }
 
 enum class DreamWeaverBook(val label: String, val badge: String, val dividerTag: String, val description: String) {
@@ -184,13 +220,16 @@ data class STEntry(
     val sticky: Int = 0, // Turn persistence (3-5 for scenes, 8-12 for combat)
     val cooldown: Int = 0,
     val selective: Boolean = false,
-    val selectiveLogic: Int = 0, // 0 = AND_ALL, 1 = NOT_ANY, 2 = AND_ANY, 3 = NOT_ALL
+    val selectiveLogic: Int = 0, // Lumiverse native: 0 = AND_ALL, 1 = NOT_ANY (NOT NONE), 2 = AND_ANY (OR ANY), 3 = NOT_ALL
+    val useRegex: Boolean = false, // Lumiverse & CCV3 `use_regex` support for regex primary/secondary keys
+    val folder: String = "", // Lumiverse native folder organization (`WorldBookEntryDTO.folder`)
+    val tags: List<String> = emptyList(), // Lumiverse native entry tags (`WorldBookEntryDTO.tags`)
     val scanDepth: Int? = null,
     val matchWholeWords: Boolean? = null,
     val caseSensitive: Boolean = false,
     val constant: Boolean = false,
-    val position: Int = 0, // 0=Before Char, 1=After Char, 2=Before Examples, 3=After Examples, 4=At Depth / Author Note
-    val order: Int = 100, // Priority ordering (higher wins in budget & group overrides)
+    val position: Int = 0, // 0=Before Char, 1=After Char, 2=AN Top, 3=AN Bottom, 4=At Depth, 5=Examples Top, 6=Examples Bottom, 7=Outlet
+    val order: Int = 100, // Priority ordering (`order_value` in Lumiverse, `order` / `insertion_order` in ST)
     val addMemo: Boolean = true,
     val triggers: List<String> = emptyList(),
     val characterFilter: STCharacterFilter = STCharacterFilter(),
@@ -208,6 +247,36 @@ data class STEntry(
     fun estimateTokens(): Int {
         if (isSectionDivider() || content.isBlank()) return 0
         return max(1, (content.length + 3) / 4)
+    }
+
+    /**
+     * Resolves the native Lumiverse `folder` name for this entry (`WorldBookEntryDTO.folder`).
+     * Uses explicit [folder] if set, otherwise maps cleanly from the 8-category taxonomy.
+     */
+    fun resolvedLumiverseFolder(): String {
+        if (folder.isNotBlank()) return folder.trim()
+        return when (detectCategoryTag()) {
+            LoreCategoryTag.SYS -> "01. Systems & Rules"
+            LoreCategoryTag.STATE -> "01. Systems & State Trackers"
+            LoreCategoryTag.NPC -> "02. Cast & NPCs"
+            LoreCategoryTag.LOC -> "03. Atlas & Locations"
+            LoreCategoryTag.FAC -> "04. Factions & Orders"
+            LoreCategoryTag.ITEM -> "04. Artifacts & Items"
+            LoreCategoryTag.LORE -> "05. World Lore & History"
+            LoreCategoryTag.EVT -> "05. Dynamic Events & Triggers"
+        }
+    }
+
+    /**
+     * Resolves the native Lumiverse `tags` list for this entry (`WorldBookEntryDTO.tags`).
+     */
+    fun resolvedLumiverseTags(): List<String> {
+        val cat = detectCategoryTag()
+        val base = mutableListOf(cat.code.lowercase())
+        if (group.isNotBlank()) base.add(group.trim().lowercase())
+        if (constant) base.add("constant")
+        if (sticky > 0) base.add("sticky")
+        return (tags + base).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
     /**
@@ -311,7 +380,7 @@ data class STEntry(
         if (lowerContent.contains("material(") || lowerContent.contains("powers_effect(") || lowerGroup == "objects" || lowerGroup == "items") {
             return EntryTemplateType.ITEM
         }
-        if (position == 2 || lowerGroup == "lexicon" || lowerContent.contains("idioms(") || lowerContent.contains("cadence(")) {
+        if (position == 2 || position == 5 || position == 6 || lowerGroup == "lexicon" || lowerContent.contains("idioms(") || lowerContent.contains("cadence(")) {
             return EntryTemplateType.DIALOGUE_PATTERN
         }
         return EntryTemplateType.CONCEPT
@@ -814,23 +883,33 @@ enum class KanbanPriorityTier(
 }
 
 data class STSettings(
-    val scanDepth: Int = 100,
+    val scanDepth: Int = 4,
     val tokenBudget: Int = 3000,
+    val contextPercent: Int = 25, // SillyTavern `world_info_budget` (% of context window, default 25%)
+    val budgetCap: Int = 0,       // SillyTavern `world_info_budget_cap` (0 = uncapped, or fixed token cap)
+    val contextWindowTokens: Int = 16384, // Target context window for % budget evaluation
     val recursiveScanning: Boolean = true,
     val caseInsensitiveKeys: Boolean = true,
     val matchWholeWords: Boolean = true,
     val useRomanNumerals: Boolean = false
-)
+) {
+    fun effectiveTokenCeiling(fallbackTokenBudget: Int = tokenBudget): Int {
+        val fromPercent = (contextWindowTokens * contextPercent.coerceIn(5, 100)) / 100
+        return if (budgetCap > 0) minOf(fromPercent, budgetCap) else maxOf(fallbackTokenBudget, fromPercent)
+    }
+}
 
 data class STLorebookRoot(
     val name: String = "Untitled Lorebook",
     val description: String = "",
-    val scanDepth: Int = 100,
+    val scanDepth: Int = 4,
     val tokenBudget: Int = 3000,
     val recursiveScanning: Boolean = true,
     val entries: List<STEntry> = emptyList(),
     val settings: STSettings = STSettings()
-)
+) {
+    fun effectiveTokenCeiling(): Int = settings.effectiveTokenCeiling(tokenBudget)
+}
 
 data class KeywordValidationWarning(
     val keyword: String,

@@ -12,14 +12,23 @@ import com.example.data.UniverseDatabase
 import com.example.data.UniverseRepository
 import com.example.domain.ActivationSimulatorEngine
 import com.example.domain.CrossRefAndAuditEngine
+import java.util.UUID
+import com.example.model.CustomForgeModule
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
 import com.example.model.ArchitectMessage
+import com.example.model.ArchitectPersonaPreset
+import com.example.model.ArchitectPrefillPlacement
+import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
 import com.example.model.BlueprintEntryPlan
 import com.example.model.CanonIssue
 import com.example.model.CanonProfile
+import com.example.model.CardConceptType
 import com.example.model.CharacterCardV2
+import com.example.model.DEFAULT_ARCHITECT_SYSTEM_INSTRUCTIONS
+import com.example.model.DEFAULT_SAVED_PERSONA_TEMPLATES
+import com.example.model.DEFAULT_SAVED_SYSTEM_TEMPLATES
 import com.example.model.LumiverseCustomAction
 import com.example.model.ConnectionProfile
 import com.example.model.CrossRefMention
@@ -27,12 +36,21 @@ import com.example.model.EntryTemplateType
 import com.example.model.EventOutcomeItem
 import com.example.model.ForgeBlueprint
 import com.example.model.ForgeConfig
+import com.example.model.ForgeGenerationTarget
+import com.example.model.ForgeModule
 import com.example.model.DreamWeaverBook
 import com.example.model.IssueCategory
 import com.example.model.IssueSeverity
 import com.example.model.PremiseExpansionMode
 import com.example.model.PremiseSnapshot
 import com.example.model.PremiseWizardState
+import com.example.model.ProceduralDensity
+import com.example.model.ProceduralPersistence
+import com.example.model.ProceduralSystemType
+import com.example.model.ProceduralWeightMode
+import com.example.model.SavedArchitectPromptTemplate
+import com.example.model.SpeculativeMode
+import com.example.model.StoryPillar
 import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
@@ -162,12 +180,13 @@ data class LoreMasterUiState(
     ),
     val multiTurnSimulationResult: MultiTurnSimulationResult? = null,
     val pendingUniversalExport: UniversalExportResult? = null,
-    // Live Architect Co-Pilot Sheet
+    // Live Architect Co-Pilot Sheet & Custom Prompt Studio
     val isArchitectOpen: Boolean = false,
+    val architectPromptSettings: ArchitectPromptSettings = ArchitectPromptSettings(),
     val architectMessages: List<ArchitectMessage> = listOf(
         ArchitectMessage(
             isUser = false,
-            text = "I am your Live World Architect. I have full context of your active Lorebook V2 entries, Lumiverse .charx / CCV3 cards, and cross-references. Ask me to flesh out ideas, audit canon, promote characters, or tune triggers."
+            text = "I am your Live World Architect. I have full visibility and diff-card control over your **Story Pillars**, **Premise & Locked Canon**, **AI Forge Config & Blueprints**, **Lorebook V2 Entries & Probability/Inclusion Group Mechanics**, **CHARX / CCV3 Character Cards**, and **Keyword / Recursion Audits**.\n\nAsk me to brainstorm story-specific pillars, design weighted event decks, expand trigger keywords, or edit any entry or card."
         )
     ),
     // Undo / Redo availability
@@ -213,6 +232,29 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     init {
         val savedDarkTheme = prefs.getBoolean("is_dark_theme", true)
         val savedDensity = prefs.getString("codex_density", "DETAILED") ?: "DETAILED"
+        val savedPresetName = prefs.getString("architect_persona_preset_v2", ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.name)
+            ?: ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.name
+        val savedPreset = runCatching { ArchitectPersonaPreset.valueOf(savedPresetName) }
+            .getOrDefault(ArchitectPersonaPreset.WORLDBUILDER_ENGINEER)
+        val savedPersonaPrompt = prefs.getString("architect_persona_prompt_v2", null)
+            ?: savedPreset.defaultPersonaPrompt
+        val savedSysInstructions = prefs.getString("architect_system_instructions_v2", null)
+            ?: DEFAULT_ARCHITECT_SYSTEM_INSTRUCTIONS.trimIndent()
+        val savedPrefillText = prefs.getString("architect_prefill_text", "") ?: ""
+        val savedPlacementName = prefs.getString("architect_prefill_placement", ArchitectPrefillPlacement.END_OF_SYSTEM.name)
+            ?: ArchitectPrefillPlacement.END_OF_SYSTEM.name
+        val savedPlacement = runCatching { ArchitectPrefillPlacement.valueOf(savedPlacementName) }
+            .getOrDefault(ArchitectPrefillPlacement.END_OF_SYSTEM)
+        val savedPersonaTemplates = deserializeSavedPromptTemplates(
+            prefs.getString("architect_saved_persona_templates_json", null),
+            "PERSONA",
+            DEFAULT_SAVED_PERSONA_TEMPLATES
+        )
+        val savedSystemTemplates = deserializeSavedPromptTemplates(
+            prefs.getString("architect_saved_system_templates_json", null),
+            "SYSTEM",
+            DEFAULT_SAVED_SYSTEM_TEMPLATES
+        )
         val emergencyFile = java.io.File(application.cacheDir, "emergency_active_universe.json")
         _uiState.update {
             it.copy(
@@ -220,7 +262,16 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 codexDensity = savedDensity,
                 enableColorCards = savedDensity != "COMPACT",
                 studioEntryViewMode = if (savedDensity == "COMPACT") "COMPACT" else "CARDS",
-                hasEmergencyBackup = emergencyFile.exists() && emergencyFile.length() > 32L
+                hasEmergencyBackup = emergencyFile.exists() && emergencyFile.length() > 32L,
+                architectPromptSettings = ArchitectPromptSettings(
+                    personaPreset = savedPreset,
+                    personaPrompt = savedPersonaPrompt,
+                    systemPromptInstructions = savedSysInstructions,
+                    prefillText = savedPrefillText,
+                    prefillPlacement = savedPlacement,
+                    savedPersonaTemplates = savedPersonaTemplates,
+                    savedSystemTemplates = savedSystemTemplates
+                )
             )
         }
         loadSavedConnectionProfiles()
@@ -264,14 +315,30 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             current.simulatorInput,
                             current.simulatorMaxDepth
                         )
+                        val initialArchitectMessages = if (current.projects.isEmpty()) {
+                            loadWorldArchitectHistory(active.id)
+                        } else {
+                            current.architectMessages
+                        }
+                        val savedCustomModules = deserializeCustomModules(prefs.getString("global_custom_forge_modules_json", null))
+                        val projectsWithCustomModules = if (savedCustomModules.isNotEmpty()) {
+                            mergedProjects.map { proj ->
+                                if (proj.forgeConfig.customModules.isEmpty()) {
+                                    proj.copy(forgeConfig = proj.forgeConfig.copy(customModules = savedCustomModules))
+                                } else proj
+                            }
+                        } else {
+                            mergedProjects
+                        }
                         current.copy(
-                            projects = mergedProjects,
+                            projects = projectsWithCustomModules,
                             activeProjectId = active.id,
                             selectedEntryUid = selEntryUid,
                             selectedCardId = selCardId,
                             crossRefMentions = mentions,
                             canonIssues = issues,
                             simulationResult = simResult,
+                            architectMessages = initialArchitectMessages,
                             canUndo = undoStack.isNotEmpty(),
                             canRedo = redoStack.isNotEmpty()
                         )
@@ -699,6 +766,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val mentions = CrossRefAndAuditEngine.scanCrossReferences(target)
         val issues = CrossRefAndAuditEngine.runCanonAudit(target)
         val sim = ActivationSimulatorEngine.simulateActivation(target, _uiState.value.simulatorInput, _uiState.value.simulatorMaxDepth)
+        val worldArchitectMessages = loadWorldArchitectHistory(projectId)
         _uiState.update {
             it.copy(
                 activeProjectId = projectId,
@@ -712,6 +780,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 crossRefMentions = mentions,
                 canonIssues = issues,
                 simulationResult = sim,
+                architectMessages = worldArchitectMessages,
                 canUndo = false,
                 canRedo = false,
                 statusBannerMessage = "Switched to '${target.name}'"
@@ -2116,17 +2185,279 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(simulationResult = result) }
     }
 
-    // --- Live Architect Co-Pilot ---
-    fun sendArchitectPrompt(prompt: String) {
-        if (prompt.isBlank()) return
+    // --- Live Architect Co-Pilot & Prompt Studio ---
+    private fun serializeSavedPromptTemplates(list: List<SavedArchitectPromptTemplate>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("targetSlot", item.targetSlot)
+                    put("content", item.content)
+                    put("updatedAt", item.updatedAt)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun deserializeSavedPromptTemplates(
+        rawJson: String?,
+        defaultSlot: String,
+        builtinDefaults: List<SavedArchitectPromptTemplate>
+    ): List<SavedArchitectPromptTemplate> {
+        if (rawJson.isNullOrBlank()) return builtinDefaults
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            val loaded = mutableListOf<SavedArchitectPromptTemplate>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { "tpl_$i" }
+                val name = obj.optString("name").trim()
+                val content = obj.optString("content")
+                if (name.isNotBlank() && content.isNotBlank()) {
+                    // Always keep built-in master templates synced to the latest code defaults unless customized under a new ID
+                    val builtinMatch = builtinDefaults.find { it.id == id }
+                    loaded.add(
+                        SavedArchitectPromptTemplate(
+                            id = id,
+                            name = name,
+                            targetSlot = obj.optString("targetSlot", defaultSlot),
+                            content = builtinMatch?.content ?: content,
+                            updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+            val missingBuiltins = builtinDefaults.filter { b -> loaded.none { it.id == b.id } }
+            missingBuiltins + loaded
+        }.getOrDefault(builtinDefaults)
+    }
+
+    private fun saveWorldArchitectHistory(projectId: String, messages: List<ArchitectMessage>) {
+        if (projectId.isBlank()) return
+        val arr = JSONArray()
+        // Save the last 40 messages to keep persistence fast and lightweight
+        messages.takeLast(40).forEach { msg ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", msg.id)
+                    put("isUser", msg.isUser)
+                    put("text", msg.text)
+                    put("reasoningText", msg.reasoningText)
+                    put("timestamp", msg.timestamp)
+                }
+            )
+        }
+        prefs.edit().putString("architect_history_world_$projectId", arr.toString()).apply()
+    }
+
+    private fun loadWorldArchitectHistory(projectId: String): List<ArchitectMessage> {
+        val raw = prefs.getString("architect_history_world_$projectId", null)
+        val defaultMsg = listOf(
+            ArchitectMessage(
+                isUser = false,
+                text = "I am your Live World Architect. I have full visibility and diff-card control over your **Story Pillars**, **Premise & Locked Canon**, **AI Forge Config & Blueprints**, **Lorebook V2 Entries & Probability/Inclusion Group Mechanics**, **CHARX / CCV3 Character Cards**, and **Keyword / Recursion Audits**.\n\nAsk me to brainstorm story-specific pillars, design weighted event decks, expand trigger keywords, or edit any entry or card."
+            )
+        )
+        if (raw.isNullOrBlank()) return defaultMsg
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<ArchitectMessage>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    ArchitectMessage(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        isUser = obj.optBoolean("isUser", false),
+                        text = obj.optString("text", ""),
+                        reasoningText = obj.optString("reasoningText", ""),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        proposals = emptyList() // Completed proposals are not re-surfaced as pending diffs
+                    )
+                )
+            }
+            if (list.isEmpty()) defaultMsg else list
+        }.getOrDefault(defaultMsg)
+    }
+
+    // --- Global Custom World-Building Modules ---
+    private fun serializeCustomModules(list: List<CustomForgeModule>): String {
+        val arr = JSONArray()
+        list.forEach { mod ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", mod.id)
+                    put("name", mod.name)
+                    put("description", mod.description)
+                    put("defaultType", mod.defaultType.name)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun deserializeCustomModules(rawJson: String?): List<CustomForgeModule> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            val list = mutableListOf<CustomForgeModule>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name").trim()
+                if (name.isNotBlank()) {
+                    val typeName = obj.optString("defaultType", EntryTemplateType.CONCEPT.name)
+                    val defType = runCatching { EntryTemplateType.valueOf(typeName) }.getOrDefault(EntryTemplateType.CONCEPT)
+                    list.add(
+                        CustomForgeModule(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            name = name,
+                            description = obj.optString("description", ""),
+                            defaultType = defType
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun addCustomWorldModule(name: String, description: String = "", defaultType: EntryTemplateType = EntryTemplateType.CONCEPT) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
         val active = _uiState.value.activeProject ?: return
-        val userMsg = ArchitectMessage(isUser = true, text = prompt.trim())
-        val isMockMode = _uiState.value.useMockAiMode
+        val currentCustom = active.forgeConfig.customModules
+        if (currentCustom.any { it.name.equals(cleanName, ignoreCase = true) }) {
+            _uiState.update { it.copy(statusBannerMessage = "Module '$cleanName' already exists.") }
+            return
+        }
+        val newMod = CustomForgeModule(name = cleanName, description = description.trim(), defaultType = defaultType)
+        val updatedCustom = currentCustom + newMod
+        val updatedEnabled = active.forgeConfig.enabledCustomModuleIds + newMod.id
+        prefs.edit().putString("global_custom_forge_modules_json", serializeCustomModules(updatedCustom)).apply()
+        
+        val updatedConfig = active.forgeConfig.copy(
+            customModules = updatedCustom,
+            enabledCustomModuleIds = updatedEnabled
+        )
+        commitProjectMutation(
+            active.copy(forgeConfig = updatedConfig),
+            "Added custom module '${newMod.name}'",
+            immediatePersist = true
+        )
+    }
+
+    fun toggleCustomWorldModule(moduleId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val currentEnabled = active.forgeConfig.enabledCustomModuleIds
+        val nextEnabled = if (moduleId in currentEnabled) currentEnabled - moduleId else currentEnabled + moduleId
+        val updatedConfig = active.forgeConfig.copy(enabledCustomModuleIds = nextEnabled)
+        commitProjectMutation(
+            active.copy(forgeConfig = updatedConfig),
+            recordUndo = false,
+            immediatePersist = true
+        )
+    }
+
+    fun deleteCustomWorldModule(moduleId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val updatedCustom = active.forgeConfig.customModules.filterNot { it.id == moduleId }
+        val updatedEnabled = active.forgeConfig.enabledCustomModuleIds - moduleId
+        prefs.edit().putString("global_custom_forge_modules_json", serializeCustomModules(updatedCustom)).apply()
+        val updatedConfig = active.forgeConfig.copy(
+            customModules = updatedCustom,
+            enabledCustomModuleIds = updatedEnabled
+        )
+        commitProjectMutation(
+            active.copy(forgeConfig = updatedConfig),
+            "Deleted custom module",
+            immediatePersist = true
+        )
+    }
+
+    fun updateArchitectPromptSettings(settings: ArchitectPromptSettings) {
+        prefs.edit()
+            .putString("architect_persona_preset_v2", settings.personaPreset.name)
+            .putString("architect_persona_prompt_v2", settings.personaPrompt)
+            .putString("architect_system_instructions_v2", settings.systemPromptInstructions)
+            .putString("architect_prefill_text", settings.prefillText)
+            .putString("architect_prefill_placement", settings.prefillPlacement.name)
+            .putString("architect_saved_persona_templates_json", serializeSavedPromptTemplates(settings.savedPersonaTemplates))
+            .putString("architect_saved_system_templates_json", serializeSavedPromptTemplates(settings.savedSystemTemplates))
+            .apply()
         _uiState.update {
             it.copy(
-                architectMessages = it.architectMessages + userMsg,
+                architectPromptSettings = settings,
+                statusBannerMessage = "Saved Architect Persona & System Prompt settings."
+            )
+        }
+    }
+
+    fun resetArchitectPromptSettingsToDefault() {
+        val current = _uiState.value.architectPromptSettings
+        val customPersonas = current.savedPersonaTemplates.filterNot { tpl ->
+            DEFAULT_SAVED_PERSONA_TEMPLATES.any { it.id == tpl.id }
+        }
+        val customSystems = current.savedSystemTemplates.filterNot { tpl ->
+            DEFAULT_SAVED_SYSTEM_TEMPLATES.any { it.id == tpl.id }
+        }
+        val defaults = ArchitectPromptSettings(
+            savedPersonaTemplates = DEFAULT_SAVED_PERSONA_TEMPLATES + customPersonas,
+            savedSystemTemplates = DEFAULT_SAVED_SYSTEM_TEMPLATES + customSystems
+        )
+        updateArchitectPromptSettings(defaults)
+    }
+
+    fun clearArchitectHistory() {
+        val activeProjId = _uiState.value.activeProjectId
+        val defaultMsg = listOf(
+            ArchitectMessage(
+                isUser = false,
+                text = "Architect session cleared. Ask me to design Story Pillars, lock canon, configure Inclusion Groups, audit triggers, or edit entries and cards."
+            )
+        )
+        prefs.edit().remove("architect_history_world_$activeProjId").apply()
+        _uiState.update {
+            it.copy(
+                architectMessages = defaultMsg,
+                statusBannerMessage = "Cleared Architect conversation history."
+            )
+        }
+    }
+
+    fun regenerateLatestArchitectMessage() {
+        val messages = _uiState.value.architectMessages
+        if (messages.isEmpty() || _uiState.value.isBusy) return
+        val lastUserIdx = messages.indexOfLast { it.isUser }
+        if (lastUserIdx == -1) return
+        val lastUserPrompt = messages[lastUserIdx].text
+        // Trim messages back to just before the last assistant response
+        val truncatedMessages = messages.subList(0, lastUserIdx + 1)
+        _uiState.update { it.copy(architectMessages = truncatedMessages) }
+        sendArchitectPromptInternal(lastUserPrompt, isRegeneration = true)
+    }
+
+    fun sendArchitectPrompt(prompt: String) {
+        if (prompt.isBlank()) return
+        val userMsg = ArchitectMessage(isUser = true, text = prompt.trim())
+        _uiState.update {
+            it.copy(
+                architectMessages = it.architectMessages + userMsg
+            )
+        }
+        sendArchitectPromptInternal(prompt.trim(), isRegeneration = false)
+    }
+
+    private fun sendArchitectPromptInternal(prompt: String, isRegeneration: Boolean) {
+        val active = _uiState.value.activeProject ?: return
+        val activeProjId = active.id
+        val isMockMode = _uiState.value.useMockAiMode
+        val promptSettings = _uiState.value.architectPromptSettings
+        _uiState.update {
+            it.copy(
                 isBusy = true,
-                busyStepLabel = "Architect analyzing universe graph..."
+                busyStepLabel = if (isRegeneration) "Architect regenerating universe synthesis..." else "Architect analyzing universe graph & surfaces..."
             )
         }
 
@@ -2137,14 +2468,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 activeEntry = _uiState.value.activeEntry,
                 activeCard = _uiState.value.activeCard,
                 userPrompt = prompt,
-                useMockMode = isMockMode
+                useMockMode = isMockMode,
+                promptSettings = promptSettings
             )
             res.fold(
                 onSuccess = { replyMsg ->
                     _uiState.update {
+                        val updated = it.architectMessages + replyMsg
+                        saveWorldArchitectHistory(activeProjId, updated)
                         it.copy(
                             isBusy = false,
-                            architectMessages = it.architectMessages + replyMsg
+                            architectMessages = updated
                         )
                     }
                 },
@@ -2156,17 +2490,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             activeEntry = _uiState.value.activeEntry,
                             activeCard = _uiState.value.activeCard,
                             userPrompt = prompt,
-                            useMockMode = true
+                            useMockMode = true,
+                            promptSettings = promptSettings
                         ).getOrNull()
                         _uiState.update {
+                            val updated = if (fallback != null) it.architectMessages + fallback else it.architectMessages
+                            saveWorldArchitectHistory(activeProjId, updated)
                             it.copy(
                                 isBusy = false,
-                                architectMessages = if (fallback != null) it.architectMessages + fallback else it.architectMessages,
+                                architectMessages = updated,
                                 errorBannerMessage = err.localizedMessage
                             )
                         }
                     } else {
-                        // Honest live provider error reporting (never silently substitute mock data in Live AI mode)
                         val errMsg = err.localizedMessage ?: "Live AI provider request failed."
                         val errorReply = ArchitectMessage(
                             isUser = false,
@@ -2174,9 +2510,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             reasoningText = "Provider call failed in Live AI mode; preserved user prompt without substituting synthetic mock output."
                         )
                         _uiState.update {
+                            val updated = it.architectMessages + errorReply
+                            saveWorldArchitectHistory(activeProjId, updated)
                             it.copy(
                                 isBusy = false,
-                                architectMessages = it.architectMessages + errorReply,
+                                architectMessages = updated,
                                 errorBannerMessage = errMsg
                             )
                         }
@@ -2204,6 +2542,36 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun applyAllArchitectProposals(messageId: String) {
+        val msg = _uiState.value.architectMessages.find { it.id == messageId } ?: return
+        val pending = msg.proposals.filter { !it.isApplied && !it.isRejected }
+        if (pending.isEmpty()) return
+        pending.forEach { proposal ->
+            applyArchitectProposal(messageId, proposal)
+        }
+        _uiState.update {
+            it.copy(statusBannerMessage = "Applied all ${pending.size} Architect proposals!")
+        }
+    }
+
+    fun rejectAllArchitectProposals(messageId: String) {
+        _uiState.update { state ->
+            val updatedMsgs = state.architectMessages.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(
+                        proposals = msg.proposals.map { p ->
+                            if (!p.isApplied) p.copy(isRejected = true) else p
+                        }
+                    )
+                } else msg
+            }
+            state.copy(
+                architectMessages = updatedMsgs,
+                statusBannerMessage = "Rejected all pending proposals in message."
+            )
+        }
+    }
+
     fun undoLastMutation() = undo()
 
     private fun applyEntryFieldUpdatesToEntry(base: STEntry, updates: Map<String, String>): STEntry {
@@ -2220,7 +2588,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 "disable" -> mutated.copy(disable = v.toBooleanStrictOrNull() ?: mutated.disable)
                 "selective" -> mutated.copy(selective = v.toBooleanStrictOrNull() ?: mutated.selective)
                 "selectiveLogic" -> mutated.copy(selectiveLogic = v.toIntOrNull()?.coerceIn(0, 3) ?: mutated.selectiveLogic)
-                "order", "insertion_order" -> mutated.copy(order = v.toIntOrNull()?.coerceIn(0, 1000) ?: mutated.order)
+                "useRegex", "use_regex" -> mutated.copy(useRegex = v.toBooleanStrictOrNull() ?: mutated.useRegex)
+                "folder" -> mutated.copy(folder = v)
+                "tags" -> mutated.copy(tags = parseCsv(v))
+                "order", "insertion_order", "order_value" -> mutated.copy(order = v.toIntOrNull()?.coerceIn(0, 1000) ?: mutated.order)
                 "position" -> mutated.copy(position = v.toIntOrNull()?.coerceIn(0, 7) ?: mutated.position)
                 "depth" -> mutated.copy(depth = v.toIntOrNull()?.coerceIn(0, 999) ?: mutated.depth)
                 "role" -> mutated.copy(role = v)
@@ -2229,17 +2600,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 "sticky" -> mutated.copy(sticky = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.sticky)
                 "cooldown" -> mutated.copy(cooldown = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.cooldown)
                 "delay" -> mutated.copy(delay = v.toIntOrNull()?.coerceAtLeast(0) ?: mutated.delay)
-                "group" -> mutated.copy(group = v)
-                "groupOverride" -> mutated.copy(groupOverride = v.toBooleanStrictOrNull() ?: mutated.groupOverride)
-                "groupWeight" -> mutated.copy(groupWeight = v.toIntOrNull()?.coerceIn(1, 1000) ?: mutated.groupWeight)
-                "useGroupScoring" -> mutated.copy(useGroupScoring = v.toBooleanStrictOrNull() ?: mutated.useGroupScoring)
-                "preventRecursion" -> mutated.copy(preventRecursion = v.toBooleanStrictOrNull() ?: mutated.preventRecursion)
-                "excludeRecursion" -> mutated.copy(excludeRecursion = v.toBooleanStrictOrNull() ?: mutated.excludeRecursion)
-                "delayUntilRecursion" -> mutated.copy(delayUntilRecursion = v.toBooleanStrictOrNull() ?: mutated.delayUntilRecursion)
+                "group", "group_name" -> mutated.copy(group = v)
+                "groupOverride", "group_override" -> mutated.copy(groupOverride = v.toBooleanStrictOrNull() ?: mutated.groupOverride)
+                "groupWeight", "group_weight" -> mutated.copy(groupWeight = v.toIntOrNull()?.coerceIn(1, 1000) ?: mutated.groupWeight)
+                "useGroupScoring", "use_group_scoring" -> mutated.copy(useGroupScoring = v.toBooleanStrictOrNull() ?: mutated.useGroupScoring)
+                "preventRecursion", "prevent_recursion" -> mutated.copy(preventRecursion = v.toBooleanStrictOrNull() ?: mutated.preventRecursion)
+                "excludeRecursion", "exclude_recursion" -> mutated.copy(excludeRecursion = v.toBooleanStrictOrNull() ?: mutated.excludeRecursion)
+                "delayUntilRecursion", "delay_until_recursion" -> mutated.copy(delayUntilRecursion = v.toBooleanStrictOrNull() ?: mutated.delayUntilRecursion)
                 "scanDepth" -> mutated.copy(scanDepth = v.toIntOrNull())
                 "caseSensitive" -> mutated.copy(caseSensitive = v.toBooleanStrictOrNull() ?: mutated.caseSensitive)
                 "matchWholeWords" -> mutated.copy(matchWholeWords = v.toBooleanStrictOrNull())
-                "outletName" -> mutated.copy(outletName = v)
+                "outletName", "outlet", "wi_marker" -> mutated.copy(outletName = v)
                 "vectorized" -> mutated.copy(vectorized = v.toBooleanStrictOrNull() ?: mutated.vectorized)
                 "triggers" -> mutated.copy(triggers = parseCsv(v))
                 "addMemo" -> mutated.copy(addMemo = v.toBooleanStrictOrNull() ?: mutated.addMemo)
@@ -2326,6 +2697,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             "creatorNotes", "creator_notes" -> mutatedCard.copy(creatorNotes = v)
                             "systemPrompt", "system_prompt" -> mutatedCard.copy(systemPrompt = v)
                             "postHistoryInstructions", "post_history_instructions" -> mutatedCard.copy(postHistoryInstructions = v)
+                            "depthPrompt", "depth_prompt" -> mutatedCard.copy(depthPrompt = v)
+                            "depthPromptDepth", "depth_prompt_depth" -> mutatedCard.copy(
+                                depthPromptDepth = v.toIntOrNull()?.coerceIn(0, 999) ?: mutatedCard.depthPromptDepth
+                            )
+                            "depthPromptRole", "depth_prompt_role" -> mutatedCard.copy(depthPromptRole = v)
+                            "worldBookName", "world" -> mutatedCard.copy(worldBookName = v)
+                            "talkativeness" -> mutatedCard.copy(
+                                talkativeness = v.toFloatOrNull()?.coerceIn(0f, 1f) ?: mutatedCard.talkativeness
+                            )
                             "roleTitle" -> mutatedCard.copy(roleTitle = v)
                             "factionAffiliation" -> mutatedCard.copy(factionAffiliation = v)
                             "creator" -> mutatedCard.copy(creator = v)
@@ -2448,7 +2828,281 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 repairAllCriticalAndMajorIssues()
             }
             ArchitectActionType.TUNE_FORGE_CONFIG -> {
-                applyDnaRecommendations()
+                if (proposal.forgeConfigUpdates.isNotEmpty()) {
+                    var cfg = active.forgeConfig
+                    var lb = active.lorebook
+                    fun parseCsv(raw: String): List<String> =
+                        raw.split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }
+                    proposal.forgeConfigUpdates.forEach { (k, v) ->
+                        val normalizedToneKey = k.removePrefix("tone_").replaceFirstChar { it.uppercase() }
+                        if (normalizedToneKey in cfg.toneAxes) {
+                            val axisVal = v.toIntOrNull()?.coerceIn(0, 100)
+                            if (axisVal != null) {
+                                cfg = cfg.copy(toneAxes = cfg.toneAxes + (normalizedToneKey to axisVal))
+                            }
+                        } else {
+                            when (k) {
+                                "generationTarget" -> {
+                                    runCatching { ForgeGenerationTarget.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(generationTarget = it)
+                                    }
+                                }
+                                "cardConceptType" -> {
+                                    runCatching { CardConceptType.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(cardConceptType = it)
+                                    }
+                                }
+                                "targetEntryCount" -> cfg = cfg.copy(targetEntryCount = v.toIntOrNull()?.coerceIn(4, 250) ?: cfg.targetEntryCount)
+                                "lorebookNpcCount", "castSize" -> cfg = cfg.copy(
+                                    lorebookNpcCount = v.toIntOrNull()?.coerceIn(0, 24) ?: cfg.lorebookNpcCount,
+                                    castSize = v.toIntOrNull()?.coerceIn(0, 24) ?: cfg.castSize
+                                )
+                                "enableInclusionGroups" -> cfg = cfg.copy(enableInclusionGroups = v.toBooleanStrictOrNull() ?: cfg.enableInclusionGroups)
+                                "enableStateOverrides" -> cfg = cfg.copy(enableStateOverrides = v.toBooleanStrictOrNull() ?: cfg.enableStateOverrides)
+                                "enableLocationLockBypass" -> cfg = cfg.copy(enableLocationLockBypass = v.toBooleanStrictOrNull() ?: cfg.enableLocationLockBypass)
+                                "enableWeightedRandom" -> cfg = cfg.copy(enableWeightedRandom = v.toBooleanStrictOrNull() ?: cfg.enableWeightedRandom)
+                                "enableTemporalTimers" -> cfg = cfg.copy(enableTemporalTimers = v.toBooleanStrictOrNull() ?: cfg.enableTemporalTimers)
+                                "defaultPresenceSticky" -> cfg = cfg.copy(defaultPresenceSticky = v.toIntOrNull()?.coerceIn(0, 50) ?: cfg.defaultPresenceSticky)
+                                "defaultCombatSticky" -> cfg = cfg.copy(defaultCombatSticky = v.toIntOrNull()?.coerceIn(0, 50) ?: cfg.defaultCombatSticky)
+                                "enableThreeBookSplit" -> cfg = cfg.copy(enableThreeBookSplit = v.toBooleanStrictOrNull() ?: cfg.enableThreeBookSplit)
+                                "enableNpcSplit" -> cfg = cfg.copy(enableNpcSplit = v.toBooleanStrictOrNull() ?: cfg.enableNpcSplit)
+                                "enableTokenDiet" -> cfg = cfg.copy(enableTokenDiet = v.toBooleanStrictOrNull() ?: cfg.enableTokenDiet)
+                                "enableSmartNaming" -> cfg = cfg.copy(enableSmartNaming = v.toBooleanStrictOrNull() ?: cfg.enableSmartNaming)
+                                "insertSectionHeaders" -> cfg = cfg.copy(insertSectionHeaders = v.toBooleanStrictOrNull() ?: cfg.insertSectionHeaders)
+                                "enableColorCards" -> cfg = cfg.copy(enableColorCards = v.toBooleanStrictOrNull() ?: cfg.enableColorCards)
+                                "enableMacros" -> cfg = cfg.copy(enableMacros = v.toBooleanStrictOrNull() ?: cfg.enableMacros)
+                                "enableLumiverseRouting" -> cfg = cfg.copy(enableLumiverseRouting = v.toBooleanStrictOrNull() ?: cfg.enableLumiverseRouting)
+                                "targetPlatform" -> {
+                                    runCatching { TargetPlatform.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(targetPlatform = it)
+                                    }
+                                }
+                                "namingStyle" -> {
+                                    runCatching { NamingTaxonomyStyle.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(namingStyle = it)
+                                    }
+                                }
+                                "randomnessLevel" -> cfg = cfg.copy(randomnessLevel = v.toIntOrNull()?.coerceIn(0, 100) ?: cfg.randomnessLevel)
+                                "contentDensity" -> {
+                                    runCatching { ProceduralDensity.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(contentDensity = it)
+                                    }
+                                }
+                                "persistenceMode" -> {
+                                    runCatching { ProceduralPersistence.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(persistenceMode = it)
+                                    }
+                                }
+                                "weightDistribution" -> {
+                                    runCatching { ProceduralWeightMode.valueOf(v.uppercase()) }.getOrNull()?.let {
+                                        cfg = cfg.copy(weightDistribution = it)
+                                    }
+                                }
+                                "temperature" -> cfg = cfg.copy(temperature = v.toFloatOrNull()?.coerceIn(0.1f, 1.5f) ?: cfg.temperature)
+                                "relationshipDensity" -> cfg = cfg.copy(relationshipDensity = v)
+                                "secretDensity" -> cfg = cfg.copy(secretDensity = v)
+                                "keyStrategy" -> cfg = cfg.copy(keyStrategy = v)
+                                "keyStrictness" -> cfg = cfg.copy(keyStrictness = v)
+                                "enabledModules" -> {
+                                    val parsedMods = parseCsv(v).mapNotNull { modName ->
+                                        runCatching { ForgeModule.valueOf(modName.uppercase()) }.getOrNull()
+                                    }.toSet()
+                                    if (parsedMods.isNotEmpty()) cfg = cfg.copy(enabledModules = parsedMods)
+                                }
+                                "enabledProcedural", "enabledGenerators" -> {
+                                    val parsedProc = parseCsv(v).mapNotNull { pName ->
+                                        runCatching { ProceduralSystemType.valueOf(pName.uppercase()) }.getOrNull()
+                                    }.toSet()
+                                    if (parsedProc.isNotEmpty()) {
+                                        cfg = cfg.copy(enabledProcedural = parsedProc, enabledGenerators = parsedProc)
+                                    }
+                                }
+                                "tokenBudget" -> {
+                                    val newBudget = v.toIntOrNull()?.coerceIn(256, 64000)
+                                    if (newBudget != null) {
+                                        lb = lb.copy(tokenBudget = newBudget, settings = lb.settings.copy(tokenBudget = newBudget))
+                                    }
+                                }
+                                "scanDepth" -> {
+                                    val newDepth = v.toIntOrNull()?.coerceIn(1, 100)
+                                    if (newDepth != null) {
+                                        lb = lb.copy(scanDepth = newDepth, settings = lb.settings.copy(scanDepth = newDepth))
+                                    }
+                                }
+                                "contextPercent" -> {
+                                    val newPct = v.toIntOrNull()?.coerceIn(5, 100)
+                                    if (newPct != null) {
+                                        lb = lb.copy(settings = lb.settings.copy(contextPercent = newPct))
+                                    }
+                                }
+                                "budgetCap" -> {
+                                    val newCap = v.toIntOrNull()?.coerceAtLeast(0)
+                                    if (newCap != null) {
+                                        lb = lb.copy(settings = lb.settings.copy(budgetCap = newCap))
+                                    }
+                                }
+                                "recursiveScanning" -> {
+                                    val rec = v.toBooleanStrictOrNull()
+                                    if (rec != null) {
+                                        lb = lb.copy(recursiveScanning = rec, settings = lb.settings.copy(recursiveScanning = rec))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    commitProjectMutation(
+                        active.copy(forgeConfig = cfg, lorebook = lb),
+                        "Architect tuned AI Forge & Lorebook configuration (${proposal.forgeConfigUpdates.keys.joinToString(", ")})",
+                        immediatePersist = true
+                    )
+                } else {
+                    applyDnaRecommendations()
+                }
+            }
+            ArchitectActionType.ADD_STORY_PILLARS -> {
+                if (proposal.proposedStoryPillars.isNotEmpty()) {
+                    val existingByTitle = active.wizardState.storyPillars.associateBy { it.title.lowercase() }
+                    val mergedPillars = active.wizardState.storyPillars.toMutableList()
+                    proposal.proposedStoryPillars.forEach { newPillar ->
+                        val existingIdx = mergedPillars.indexOfFirst {
+                            it.title.equals(newPillar.title, ignoreCase = true)
+                        }
+                        if (existingIdx >= 0) {
+                            mergedPillars[existingIdx] = newPillar
+                        } else if (!existingByTitle.containsKey(newPillar.title.lowercase())) {
+                            mergedPillars.add(newPillar)
+                        }
+                    }
+                    val enabledMods = (active.forgeConfig.enabledModules +
+                        mergedPillars.map { it.targetModule }).toSet()
+                    commitProjectMutation(
+                        active.copy(
+                            wizardState = active.wizardState.copy(storyPillars = mergedPillars),
+                            forgeConfig = active.forgeConfig.copy(enabledModules = enabledMods)
+                        ),
+                        "Architect added ${proposal.proposedStoryPillars.size} dynamic Story Pillar(s)!",
+                        immediatePersist = true
+                    )
+                }
+            }
+            ArchitectActionType.REPLACE_STORY_PILLARS -> {
+                if (proposal.proposedStoryPillars.isNotEmpty()) {
+                    val enabledMods = proposal.proposedStoryPillars
+                        .map { it.targetModule }
+                        .toSet()
+                        .ifEmpty { active.forgeConfig.enabledModules }
+                    commitProjectMutation(
+                        active.copy(
+                            wizardState = active.wizardState.copy(storyPillars = proposal.proposedStoryPillars),
+                            forgeConfig = active.forgeConfig.copy(enabledModules = enabledMods)
+                        ),
+                        "Architect replaced Story Pillars with ${proposal.proposedStoryPillars.size} bespoke categories!",
+                        immediatePersist = true
+                    )
+                }
+            }
+            ArchitectActionType.UPDATE_PREMISE_SETTINGS -> {
+                var wiz = active.wizardState
+                proposal.premiseFieldUpdates.forEach { (k, v) ->
+                    wiz = when (k) {
+                        "genre" -> wiz.copy(genre = v)
+                        "subgenre" -> wiz.copy(subgenre = v)
+                        "era" -> wiz.copy(era = v)
+                        "vibes" -> wiz.copy(vibes = v)
+                        "conflict" -> wiz.copy(conflict = v)
+                        "strangeFactor" -> wiz.copy(strangeFactor = v)
+                        "hardRules" -> wiz.copy(hardRules = v)
+                        "mustInclude" -> wiz.copy(mustInclude = v)
+                        "avoid" -> wiz.copy(avoid = v)
+                        "protagonist" -> wiz.copy(protagonist = v)
+                        "speculativeMode" -> {
+                            val mode = runCatching { SpeculativeMode.valueOf(v.uppercase()) }
+                                .getOrDefault(wiz.speculativeMode)
+                            wiz.copy(speculativeMode = mode)
+                        }
+                        "expansionMode" -> {
+                            val mode = runCatching { PremiseExpansionMode.valueOf(v.uppercase()) }
+                                .getOrDefault(wiz.expansionMode)
+                            wiz.copy(expansionMode = mode)
+                        }
+                        else -> wiz
+                    }
+                }
+                if (proposal.lockedEntitiesToAdd.isNotEmpty()) {
+                    val mergedLocks = (wiz.lockedCanonEntities + proposal.lockedEntitiesToAdd)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    wiz = wiz.copy(lockedCanonEntities = mergedLocks)
+                }
+                commitProjectMutation(
+                    active.copy(
+                        genre = wiz.genre.ifBlank { active.genre },
+                        wizardState = wiz
+                    ),
+                    "Architect updated Premise DNA & Locked Canon settings!",
+                    immediatePersist = true
+                )
+            }
+            ArchitectActionType.ADD_BLUEPRINT_PLANS -> {
+                if (proposal.proposedBlueprintPlans.isNotEmpty()) {
+                    val currentBp = active.activeBlueprint ?: ForgeBlueprint(
+                        universeTitle = active.name,
+                        linkingStrategySummary = "Cross-linked keyword graph",
+                        plannedEntries = emptyList()
+                    )
+                    val mergedPlans = currentBp.plannedEntries + proposal.proposedBlueprintPlans
+                    commitProjectMutation(
+                        active.copy(activeBlueprint = currentBp.copy(plannedEntries = mergedPlans)),
+                        "Architect added ${proposal.proposedBlueprintPlans.size} planned entry blueprint(s) to Stage 2!",
+                        immediatePersist = true
+                    )
+                }
+            }
+            ArchitectActionType.CREATE_INCLUSION_GROUP_SYSTEM -> {
+                val batch = proposal.proposedEntriesBatch.ifEmpty {
+                    listOfNotNull(proposal.proposedEntry)
+                }
+                if (batch.isNotEmpty()) {
+                    val nextBaseUid = (active.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
+                    val normalizedBatch = batch.mapIndexed { idx, entry ->
+                        entry.copy(
+                            uid = nextBaseUid + idx,
+                            displayIndex = active.lorebook.entries.size + idx
+                        )
+                    }
+                    commitProjectMutation(
+                        active.copy(
+                            lorebook = active.lorebook.copy(entries = active.lorebook.entries + normalizedBatch),
+                            forgeConfig = active.forgeConfig.copy(
+                                enableInclusionGroups = true,
+                                enableWeightedRandom = true,
+                                enableTemporalTimers = true
+                            )
+                        ),
+                        "Architect created Inclusion Group system (${normalizedBatch.size} entries in '${normalizedBatch.first().group}')!",
+                        immediatePersist = true
+                    )
+                }
+            }
+            ArchitectActionType.EXPAND_ENTRY_KEYWORDS -> {
+                val targetEntry = active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
+                    ?: _uiState.value.activeEntry
+                if (targetEntry != null && proposal.keywordAdditions.isNotEmpty()) {
+                    val mergedKeys = (targetEntry.key + proposal.keywordAdditions)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    val updatedEntry = targetEntry.copy(key = mergedKeys)
+                    val updatedList = active.lorebook.entries.map {
+                        if (it.uid == updatedEntry.uid) updatedEntry else it
+                    }
+                    commitProjectMutation(
+                        active.copy(lorebook = active.lorebook.copy(entries = updatedList)),
+                        "Architect added ${proposal.keywordAdditions.size} semantic trigger keyword(s) to '${updatedEntry.comment}'!",
+                        immediatePersist = true
+                    )
+                }
             }
         }
 

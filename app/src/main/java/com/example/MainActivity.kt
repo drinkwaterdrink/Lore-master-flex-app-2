@@ -8,6 +8,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,6 +52,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Inventory2
@@ -69,19 +77,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -208,6 +222,7 @@ fun LoreMasterFlexApp(
 ) {
     val palette = LoreMasterThemeTokens.colors
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val activeProject = uiState.activeProject
 
     var showVaultScreen by remember { mutableStateOf(false) }
@@ -285,6 +300,8 @@ fun LoreMasterFlexApp(
         else -> activeProfile.providerType.shortTag
     }
 
+    var stationBeforeArchitect by remember { mutableStateOf<MainWorkspaceTab?>(null) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -339,9 +356,15 @@ fun LoreMasterFlexApp(
                         activeTab = uiState.activeTab,
                         isWorldsOpen = isWorldsOpen,
                         isEditingFullScreen = isEditingFullScreen,
+                        isBusy = uiState.isBusy,
                         canonIssueCount = uiState.canonIssues.size,
                         onOpenStationSelector = { showStationSelectorSheet = true },
-                        onOpenArchitect = { viewModel.setArchitectOpen(true) },
+                        onOpenArchitect = {
+                            if (uiState.activeTab != MainWorkspaceTab.ARCHITECT) {
+                                stationBeforeArchitect = uiState.activeTab
+                            }
+                            viewModel.setArchitectOpen(true)
+                        },
                         onSelectTab = { tab ->
                             showVaultScreen = false
                             viewModel.setWorldsHomeOpen(false)
@@ -474,10 +497,16 @@ fun LoreMasterFlexApp(
                                     uiState = uiState,
                                     viewModel = viewModel
                                 )
-                                MainWorkspaceTab.ARCHITECT -> LiveArchitectCoPilotDialog(
+                                MainWorkspaceTab.ARCHITECT -> DeskScreen(
                                     uiState = uiState,
                                     viewModel = viewModel,
-                                    onDismiss = { viewModel.setMainTab(MainWorkspaceTab.DESK) }
+                                    onOpenVault = {
+                                        showVaultScreen = true
+                                        viewModel.setWorldsHomeOpen(true)
+                                    },
+                                    onOpenExportImport = {
+                                        showImportExportDialog = true
+                                    }
                                 )
                                 MainWorkspaceTab.CANON_GRAPH -> CanonAndGraphScreen(
                                     uiState = uiState,
@@ -498,6 +527,19 @@ fun LoreMasterFlexApp(
                     }
                 }
             }
+        }
+
+        if (uiState.isArchitectOpen || (!isWorldsOpen && uiState.activeTab == MainWorkspaceTab.ARCHITECT)) {
+            LiveArchitectCoPilotDialog(
+                uiState = uiState,
+                viewModel = viewModel,
+                onDismiss = {
+                    viewModel.setArchitectOpen(false)
+                    if (uiState.activeTab == MainWorkspaceTab.ARCHITECT) {
+                        viewModel.setMainTab(stationBeforeArchitect ?: MainWorkspaceTab.DESK)
+                    }
+                }
+            )
         }
     }
 
@@ -646,7 +688,14 @@ fun LoreMasterFlexApp(
                                             } else if (spec.tab != null) {
                                                 showVaultScreen = false
                                                 viewModel.setWorldsHomeOpen(false)
-                                                viewModel.setMainTab(spec.tab)
+                                                if (spec.tab == MainWorkspaceTab.ARCHITECT) {
+                                                    if (uiState.activeTab != MainWorkspaceTab.ARCHITECT) {
+                                                        stationBeforeArchitect = uiState.activeTab
+                                                    }
+                                                    viewModel.setArchitectOpen(true)
+                                                } else {
+                                                    viewModel.setMainTab(spec.tab)
+                                                }
                                             }
                                         }
                                         .padding(13.dp)
@@ -737,14 +786,6 @@ fun LoreMasterFlexApp(
         }
     }
 
-    if (uiState.isArchitectOpen) {
-        LiveArchitectCoPilotDialog(
-            uiState = uiState,
-            viewModel = viewModel,
-            onDismiss = { viewModel.setArchitectOpen(false) }
-        )
-    }
-
     if (uiState.isConnectionDialogOpen) {
         ConnectionProfilesModal(
             uiState = uiState,
@@ -766,16 +807,24 @@ fun LoreMasterFlexApp(
             },
             onExportCharacterCardCharx = {
                 if (activeCard != null) {
-                    pendingExportBytes = LorebookAndCardCodec.exportCharxArchiveBytes(activeCard, activeProject.lorebook)
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + ".charx"
-                    createCharxLauncher.launch(safeName)
+                    coroutineScope.launch {
+                        pendingExportBytes = withContext(Dispatchers.Default) {
+                            LorebookAndCardCodec.exportCharxArchiveBytes(activeCard, activeProject.lorebook)
+                        }
+                        createCharxLauncher.launch(safeName)
+                    }
                 }
             },
             onExportCharacterCardPng = {
                 if (activeCard != null) {
-                    pendingExportBytes = LorebookAndCardCodec.exportCharacterCardPngBytes(activeCard, activeProject.lorebook)
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + "_card.png"
-                    createPngLauncher.launch(safeName)
+                    coroutineScope.launch {
+                        pendingExportBytes = withContext(Dispatchers.Default) {
+                            LorebookAndCardCodec.exportCharacterCardPngBytes(activeCard, activeProject.lorebook)
+                        }
+                        createPngLauncher.launch(safeName)
+                    }
                 }
             },
             onImportFile = {
@@ -1002,6 +1051,23 @@ fun TopInstrumentBar(
                     )
                 }
 
+                // Export creations button (1-tap universal export)
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .clickable(onClick = onOpenExportImport)
+                        .testTag("top_export_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FileDownload,
+                        contentDescription = "Export creations",
+                        tint = palette.accentCopper,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
                 // Settings sliders button (Prototype `.top-quick` button 2)
                 Box(
                     modifier = Modifier
@@ -1098,6 +1164,7 @@ fun BottomStationDock(
     activeTab: MainWorkspaceTab,
     isWorldsOpen: Boolean = false,
     isEditingFullScreen: Boolean = false,
+    isBusy: Boolean = false,
     canonIssueCount: Int = 0,
     onOpenStationSelector: () -> Unit = {},
     onOpenArchitect: () -> Unit = {},
@@ -1258,32 +1325,127 @@ fun BottomStationDock(
                 )
             }
 
-            // Right: `.rail-ai` (55dp x 52dp)
+            // Right: `.rail-ai` (55dp x 52dp) with live orbital thinking animation when isBusy is true
+            val aiInfiniteTransition = rememberInfiniteTransition(label = "rail_ai_busy_transition")
+            val aiPulseScale by aiInfiniteTransition.animateFloat(
+                initialValue = 0.92f,
+                targetValue = 1.18f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ai_icon_scale"
+            )
+            val aiGlowAlpha by aiInfiniteTransition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ai_glow_alpha"
+            )
+            val aiIconRotation by aiInfiniteTransition.animateFloat(
+                initialValue = -10f,
+                targetValue = 10f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ai_icon_rotation"
+            )
+
+            val aiButtonBorderBrush = if (isBusy) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        palette.accentCopper.copy(alpha = aiGlowAlpha),
+                        palette.accentSage,
+                        palette.accentCopper.copy(alpha = aiGlowAlpha)
+                    )
+                )
+            } else {
+                Brush.linearGradient(
+                    colors = listOf(palette.accentSage, palette.accentSage)
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .width(55.dp)
                     .height(52.dp)
                     .clip(railAiShape)
-                    .background(palette.accentSageSoft)
-                    .border(1.dp, palette.accentSage, railAiShape)
+                    .background(
+                        if (isBusy) {
+                            palette.accentCopper.copy(alpha = 0.16f * aiGlowAlpha + 0.08f)
+                        } else {
+                            palette.accentSageSoft
+                        }
+                    )
+                    .border(
+                        width = if (isBusy) 1.8.dp else 1.dp,
+                        brush = aiButtonBorderBrush,
+                        shape = railAiShape
+                    )
                     .clickable(onClick = onOpenArchitect)
                     .testTag("rail_architect_button"),
                 contentAlignment = Alignment.Center
             ) {
+                if (isBusy) {
+                    // Expanding orbital halo ring behind the sparkle icon while thinking
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .graphicsLayer {
+                                scaleX = aiPulseScale
+                                scaleY = aiPulseScale
+                                alpha = 0.32f * aiGlowAlpha
+                            }
+                            .clip(CircleShape)
+                            .border(1.5.dp, palette.accentCopper, CircleShape)
+                    )
+                }
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Open AI Architect",
-                    tint = palette.accentSage,
-                    modifier = Modifier.size(22.dp)
+                    contentDescription = if (isBusy) "AI Architect (Thinking...)" else "Open AI Architect",
+                    tint = if (isBusy) palette.accentCopper else palette.accentSage,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            if (isBusy) {
+                                scaleX = aiPulseScale
+                                scaleY = aiPulseScale
+                                rotationZ = aiIconRotation
+                            }
+                        }
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 7.dp, end = 6.dp)
-                        .size(6.dp)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .size(if (isBusy) 8.dp else 6.dp)
+                        .graphicsLayer {
+                            if (isBusy) {
+                                scaleX = aiPulseScale
+                                scaleY = aiPulseScale
+                            }
+                        }
                         .clip(CircleShape)
-                        .background(palette.accentCopper)
+                        .background(if (isBusy) palette.accentCopper else palette.accentCopper.copy(alpha = 0.85f))
                 )
+                if (isBusy) {
+                    Text(
+                        text = "THINKING",
+                        style = InstrumentTypeScale.MonoBadge.copy(
+                            fontSize = 6.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.4.sp
+                        ),
+                        color = palette.accentCopper,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                    )
+                }
             }
         }
     }

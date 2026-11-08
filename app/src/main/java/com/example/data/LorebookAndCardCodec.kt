@@ -35,6 +35,7 @@ import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.STSettings
+import com.example.model.SelectiveLogicCodec
 import com.example.model.SpeculativeIntensity
 import com.example.model.SpeculativeMode
 import com.example.model.TargetPlatform
@@ -88,7 +89,15 @@ object LorebookAndCardCodec {
                 warnings.add("'$label' uses overly broad keys: ${broad.joinToString(", ")}.")
             }
             if (!entry.hasFourDashDelimiter() && entry.content.length > 50) {
-                warnings.add("'$label' lacks the Lumiverse/ST '----' delimiter on line 1 for prompt token boundary protection.")
+                warnings.add("'$label' omits the optional '----' separator on line 1 (recommended to prevent LLM context bleed between adjacent entries).")
+            }
+            if (entry.useRegex) {
+                entry.key.forEach { k ->
+                    val pattern = k.removeSurrounding("/")
+                    if (runCatching { Regex(pattern) }.isFailure) {
+                        blocking.add("'$label' has an invalid regex key: '$k'.")
+                    }
+                }
             }
             if (entry.classifyType() == EntryTemplateType.CHARACTER && entry.estimateTokens() > 320) {
                 warnings.add("'$label' is an oversized NPC entry (~${entry.estimateTokens()} tokens). Consider the 3-Part Split (Identity ~50t, Presence ~200t, Secrets).")
@@ -140,71 +149,134 @@ object LorebookAndCardCodec {
                 uid = safeUid,
                 key = if (entry.constant) entry.key else cleanedKeys,
                 content = safeContent,
-                displayIndex = idx
+                displayIndex = entry.order
             )
         }
         return lorebook.copy(entries = repaired)
     }
 
     /**
-     * Serializes a Lorebook into strict SillyTavern V2 JSON format (object-keyed `entries` map + root metadata).
+     * Serializes a Lorebook into dual-compatible SillyTavern V2 + Lumiverse JSON format.
+     * - Emits `selectiveLogic` using SillyTavern's `world_info_logic` mapping (`0=AND_ANY, 1=NOT_ALL, 2=NOT_ANY, 3=AND_ALL`)
+     *   AND `selective_logic` / `extensions.lumiverse_selective_logic` using Lumiverse's native `WorldBookEntryDTO`
+     *   mapping (`0=AND_ALL, 1=NOT_NONE, 2=OR_ANY, 3=NOT_ALL`), so BOTH platforms evaluate identical boolean gates!
+     * - Emits `order_value`, `insertion_order`, `order`, and sets `displayIndex = entry.order` so Lumiverse's
+     *   `resolveImportOrder()` preserves the author's priority order instead of overwriting it with list index.
      */
     fun exportLorebookV2Json(lorebook: STLorebookRoot): String {
         val root = JSONObject()
         root.put("name", lorebook.name)
         root.put("description", lorebook.description)
         root.put("scanDepth", lorebook.scanDepth)
+        root.put("scan_depth", lorebook.scanDepth)
         root.put("tokenBudget", lorebook.tokenBudget)
+        root.put("token_budget", lorebook.tokenBudget)
+        root.put("contextPercent", lorebook.settings.contextPercent)
+        root.put("world_info_budget", lorebook.settings.contextPercent)
+        root.put("world_info_budget_cap", lorebook.settings.budgetCap)
         root.put("recursiveScanning", lorebook.recursiveScanning)
+        root.put("recursive_scanning", lorebook.recursiveScanning)
 
         val entriesObj = JSONObject()
         lorebook.entries.forEachIndexed { index, entry ->
-            val normalized = entry.copy(displayIndex = index)
-            entriesObj.put(index.toString(), entryToJson(normalized))
+            val preservedOrderEntry = entry.copy(displayIndex = entry.order)
+            entriesObj.put(index.toString(), entryToJson(preservedOrderEntry, forSillyTavernExport = true))
         }
         root.put("entries", entriesObj)
 
         val settingsObj = JSONObject().apply {
             put("scanDepth", lorebook.settings.scanDepth)
             put("tokenBudget", lorebook.settings.tokenBudget)
+            put("contextPercent", lorebook.settings.contextPercent)
+            put("budgetCap", lorebook.settings.budgetCap)
+            put("contextWindowTokens", lorebook.settings.contextWindowTokens)
             put("recursiveScanning", lorebook.settings.recursiveScanning)
             put("caseInsensitiveKeys", lorebook.settings.caseInsensitiveKeys)
             put("matchWholeWords", lorebook.settings.matchWholeWords)
             put("useRomanNumerals", lorebook.settings.useRomanNumerals)
         }
         root.put("settings", settingsObj)
-        root.put("extensions", JSONObject().put("generator", "LoreMaster Flex V3 (Lumiverse & STV2)"))
+        root.put(
+            "extensions",
+            JSONObject()
+                .put("generator", "LoreMaster Flex V3 (Lumiverse & STV2)")
+                .put("selectiveLogicConvention", "dual_lumiverse_and_st")
+        )
         return root.toString(2)
     }
 
-    fun entryToJson(entry: STEntry): JSONObject = JSONObject().apply {
+    fun entryToJson(entry: STEntry, forSillyTavernExport: Boolean = true): JSONObject = JSONObject().apply {
+        val stSelectiveCode = SelectiveLogicCodec.lumiverseToSt(entry.selectiveLogic)
+        val resolvedFolder = entry.resolvedLumiverseFolder()
+        val resolvedTags = entry.resolvedLumiverseTags()
+        val numericRole = when (entry.role.lowercase()) {
+            "user" -> 1
+            "assistant", "bot" -> 2
+            else -> 0
+        }
+
+        // Core CCV3 + SillyTavern + Lumiverse identifiers & keys
+        put("id", entry.uid)
         put("uid", entry.uid)
         put("key", JSONArray(entry.key))
+        put("keys", JSONArray(entry.key))
         put("keysecondary", JSONArray(entry.keysecondary))
+        put("secondary_keys", JSONArray(entry.keysecondary))
         put("content", entry.content)
         put("comment", entry.comment)
+        put("name", entry.comment)
         put("probability", entry.probability)
         put("useProbability", entry.useProbability)
         put("depth", entry.depth)
         put("group", entry.group)
+        put("group_name", entry.group)
         put("groupWeight", entry.groupWeight)
+        put("group_weight", entry.groupWeight)
         put("groupOverride", entry.groupOverride)
-        put("displayIndex", entry.displayIndex)
+        put("group_override", entry.groupOverride)
+        // Preserve `order` in `displayIndex` so Lumiverse `resolveImportOrder()` never clobbers priority order
+        put("displayIndex", entry.order)
         put("disable", entry.disable)
+        put("enabled", !entry.disable)
         put("excludeRecursion", entry.excludeRecursion)
+        put("exclude_recursion", entry.excludeRecursion)
         put("preventRecursion", entry.preventRecursion)
+        put("prevent_recursion", entry.preventRecursion)
         put("delayUntilRecursion", entry.delayUntilRecursion)
+        put("delay_until_recursion", entry.delayUntilRecursion)
         put("delay", entry.delay)
         put("sticky", entry.sticky)
         put("cooldown", entry.cooldown)
         put("selective", entry.selective)
-        put("selectiveLogic", entry.selectiveLogic)
-        if (entry.scanDepth != null) put("scanDepth", entry.scanDepth) else put("scanDepth", JSONObject.NULL)
-        if (entry.matchWholeWords != null) put("matchWholeWords", entry.matchWholeWords) else put("matchWholeWords", JSONObject.NULL)
+        // `selectiveLogic` uses ST's `world_info_logic` on ST export; `selective_logic` always holds Lumiverse's native code!
+        put("selectiveLogic", if (forSillyTavernExport) stSelectiveCode else entry.selectiveLogic)
+        put("selective_logic", entry.selectiveLogic)
+        put("use_regex", entry.useRegex)
+        put("useRegex", entry.useRegex)
+        put("folder", resolvedFolder)
+        put("tags", JSONArray(resolvedTags))
+        if (entry.scanDepth != null) {
+            put("scanDepth", entry.scanDepth)
+            put("scan_depth", entry.scanDepth)
+        } else {
+            put("scanDepth", JSONObject.NULL)
+            put("scan_depth", JSONObject.NULL)
+        }
+        if (entry.matchWholeWords != null) {
+            put("matchWholeWords", entry.matchWholeWords)
+            put("match_whole_words", entry.matchWholeWords)
+        } else {
+            put("matchWholeWords", JSONObject.NULL)
+            put("match_whole_words", JSONObject.NULL)
+        }
         put("caseSensitive", entry.caseSensitive)
+        put("case_sensitive", entry.caseSensitive)
         put("constant", entry.constant)
         put("position", entry.position)
         put("order", entry.order)
+        put("order_value", entry.order)
+        put("insertion_order", entry.order)
+        put("priority", entry.order)
         put("addMemo", entry.addMemo)
         put("triggers", JSONArray(entry.triggers))
         put("characterFilter", JSONObject().apply {
@@ -213,11 +285,53 @@ object LorebookAndCardCodec {
             put("tags", JSONArray(entry.characterFilter.tags))
         })
         put("outletName", entry.outletName)
+        put("outlet_name", entry.outletName)
+        put("wi_marker", entry.outletName)
         put("vectorized", entry.vectorized)
         put("ignoreBudget", entry.ignoreBudget)
+        put("ignore_budget", entry.ignoreBudget)
         put("useGroupScoring", entry.useGroupScoring)
+        put("use_group_scoring", entry.useGroupScoring)
         put("excludeGreeting", entry.excludeGreeting)
+        put("exclude_greeting", entry.excludeGreeting)
         put("role", entry.role)
+
+        // CCV3 & SillyTavern `extensions` block (required for `convertCharacterBook` in ST and vendor round-trip)
+        put("extensions", JSONObject().apply {
+            put("position", entry.position)
+            put("selectiveLogic", stSelectiveCode)
+            put("lumiverse_selective_logic", entry.selectiveLogic)
+            put("depth", entry.depth)
+            put("role", numericRole)
+            put("probability", entry.probability)
+            put("useProbability", entry.useProbability)
+            if (entry.scanDepth != null) put("scan_depth", entry.scanDepth)
+            if (entry.matchWholeWords != null) put("match_whole_words", entry.matchWholeWords)
+            put("case_sensitive", entry.caseSensitive)
+            put("group", entry.group)
+            put("group_weight", entry.groupWeight)
+            put("group_override", entry.groupOverride)
+            put("use_group_scoring", entry.useGroupScoring)
+            put("prevent_recursion", entry.preventRecursion)
+            put("exclude_recursion", entry.excludeRecursion)
+            put("delay_until_recursion", entry.delayUntilRecursion)
+            put("sticky", entry.sticky)
+            put("cooldown", entry.cooldown)
+            put("delay", entry.delay)
+            put("exclude_greeting", entry.excludeGreeting)
+            put("outlet_name", entry.outletName)
+            put("ignore_budget", entry.ignoreBudget)
+            put("use_regex", entry.useRegex)
+            put("folder", resolvedFolder)
+            put("tags", JSONArray(resolvedTags))
+            put("loreMaster", JSONObject().apply {
+                put("sceneEventType", entry.sceneEventType)
+                put("sceneSeverity", entry.sceneSeverity)
+                put("activeInstructionEnabled", entry.activeInstructionEnabled)
+                put("lumiversePositionKey", EntryTemplateType.lumiversePositionKey(entry.position))
+            })
+        })
+        // Keep top-level fallback for backward compatibility with older snapshots
         put("sceneEventType", entry.sceneEventType)
         put("sceneSeverity", entry.sceneSeverity)
         put("activeInstructionEnabled", entry.activeInstructionEnabled)
@@ -228,61 +342,130 @@ object LorebookAndCardCodec {
             if (arr == null) return emptyList()
             return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
         }
-        val filterObj = obj.optJSONObject("characterFilter")
+        val ext = obj.optJSONObject("extensions")
+        val loreMasterExt = ext?.optJSONObject("loreMaster")
+        val filterObj = obj.optJSONObject("characterFilter") ?: ext?.optJSONObject("character_filter")
         val filter = if (filterObj != null) {
             STCharacterFilter(
-                isExclude = filterObj.optBoolean("isExclude", false),
+                isExclude = filterObj.optBoolean("isExclude", filterObj.optBoolean("is_exclude", false)),
                 names = jsonArrayToStrings(filterObj.optJSONArray("names")),
                 tags = jsonArrayToStrings(filterObj.optJSONArray("tags"))
             )
         } else STCharacterFilter()
 
+        // Resolve Selective Logic:
+        // 1. If `lumiverse_selective_logic` or `selective_logic` is present, it is already in Lumiverse native numbering (0=AND_ALL, 1=NOT_ANY, 2=AND_ANY, 3=NOT_ALL).
+        // 2. Otherwise if `selectiveLogic` comes from a SillyTavern file/extension, convert ST (0=AND_ANY, 1=NOT_ALL, 2=NOT_ANY, 3=AND_ALL) -> Lumiverse native!
+        val resolvedSelectiveLogic = when {
+            ext != null && ext.has("lumiverse_selective_logic") -> ext.optInt("lumiverse_selective_logic", 0)
+            obj.has("selective_logic") -> obj.optInt("selective_logic", 0)
+            ext != null && ext.has("selectiveLogic") -> SelectiveLogicCodec.stToLumiverse(ext.optInt("selectiveLogic", 0))
+            obj.has("selectiveLogic") -> {
+                // Check if this is an older local snapshot that had `sceneEventType` without `extensions`
+                val rawCode = obj.optInt("selectiveLogic", 0)
+                if (obj.has("sceneEventType") && ext == null) rawCode else SelectiveLogicCodec.stToLumiverse(rawCode)
+            }
+            else -> 0
+        }
+
+        // Resolve position (supports numeric 0..7 or CCV3 "before_char"/"after_char" + `extensions.position`)
+        val resolvedPosition = when {
+            ext != null && ext.has("position") -> ext.optInt("position", 0)
+            obj.opt("position") is Number -> obj.optInt("position", 0)
+            obj.optString("position") == "after_char" -> 1
+            else -> 0
+        }
+
+        // Resolve role (supports string "system"/"user"/"assistant" or ST numeric 0/1/2 in `extensions.role`)
+        val rawRoleStr = obj.optString("role", "")
+        val resolvedRole = if (rawRoleStr.isNotBlank()) {
+            rawRoleStr
+        } else {
+            when (ext?.optInt("role", -1)) {
+                1 -> "user"
+                2 -> "assistant"
+                0 -> "system"
+                else -> ""
+            }
+        }
+
+        val resolvedScanDepth = when {
+            !obj.isNull("scanDepth") && obj.has("scanDepth") -> obj.optInt("scanDepth", 4)
+            !obj.isNull("scan_depth") && obj.has("scan_depth") -> obj.optInt("scan_depth", 4)
+            ext != null && !ext.isNull("scan_depth") && ext.has("scan_depth") -> ext.optInt("scan_depth", 4)
+            else -> null
+        }
+
+        val resolvedMatchWholeWords = when {
+            !obj.isNull("matchWholeWords") && obj.has("matchWholeWords") -> obj.optBoolean("matchWholeWords", true)
+            !obj.isNull("match_whole_words") && obj.has("match_whole_words") -> obj.optBoolean("match_whole_words", true)
+            ext != null && !ext.isNull("match_whole_words") && ext.has("match_whole_words") -> ext.optBoolean("match_whole_words", true)
+            else -> null
+        }
+
+        val resolvedOrder = when {
+            obj.has("order_value") -> obj.optInt("order_value", 100)
+            obj.has("order") -> obj.optInt("order", 100)
+            obj.has("insertion_order") -> obj.optInt("insertion_order", 100)
+            obj.has("priority") -> obj.optInt("priority", 100)
+            else -> 100
+        }
+
         return STEntry(
-            uid = obj.optInt("uid", fallbackUid),
+            uid = obj.optInt("uid", obj.optInt("id", fallbackUid)),
             key = jsonArrayToStrings(obj.optJSONArray("key") ?: obj.optJSONArray("keys")),
             keysecondary = jsonArrayToStrings(obj.optJSONArray("keysecondary") ?: obj.optJSONArray("secondary_keys")),
             content = obj.optString("content", ""),
             comment = obj.optString("comment", obj.optString("name", "Imported Entry")),
-            probability = obj.optInt("probability", 100),
-            useProbability = obj.optBoolean("useProbability", true),
-            depth = obj.optInt("depth", 4),
-            group = obj.optString("group", ""),
-            groupWeight = obj.optInt("groupWeight", 100),
-            groupOverride = obj.optBoolean("groupOverride", obj.optBoolean("group_override", obj.optBoolean("prioritizeInclusion", false))),
-            displayIndex = obj.optInt("displayIndex", 0),
+            probability = obj.optInt("probability", ext?.optInt("probability", 100) ?: 100),
+            useProbability = obj.optBoolean("useProbability", ext?.optBoolean("useProbability", true) ?: true),
+            depth = obj.optInt("depth", ext?.optInt("depth", 4) ?: 4),
+            group = obj.optString("group", obj.optString("group_name", ext?.optString("group", "") ?: "")),
+            groupWeight = obj.optInt("groupWeight", obj.optInt("group_weight", ext?.optInt("group_weight", 100) ?: 100)),
+            groupOverride = obj.optBoolean(
+                "groupOverride",
+                obj.optBoolean(
+                    "group_override",
+                    ext?.optBoolean("group_override", obj.optBoolean("prioritizeInclusion", false)) ?: false
+                )
+            ),
+            displayIndex = obj.optInt("displayIndex", resolvedOrder),
             disable = obj.optBoolean("disable", !obj.optBoolean("enabled", true)),
-            excludeRecursion = obj.optBoolean("excludeRecursion", false),
-            preventRecursion = obj.optBoolean("preventRecursion", false),
-            delayUntilRecursion = obj.optBoolean("delayUntilRecursion", obj.optBoolean("delay_until_recursion", false)),
-            delay = obj.optInt("delay", 0),
-            sticky = obj.optInt("sticky", 0),
-            cooldown = obj.optInt("cooldown", 0),
-            selective = obj.optBoolean("selective", false),
-            selectiveLogic = obj.optInt("selectiveLogic", 0),
-            scanDepth = if (obj.isNull("scanDepth")) null else obj.optInt("scanDepth", 100),
-            matchWholeWords = if (obj.isNull("matchWholeWords")) null else obj.optBoolean("matchWholeWords", true),
-            caseSensitive = obj.optBoolean("caseSensitive", false),
+            excludeRecursion = obj.optBoolean("excludeRecursion", obj.optBoolean("exclude_recursion", ext?.optBoolean("exclude_recursion", false) ?: false)),
+            preventRecursion = obj.optBoolean("preventRecursion", obj.optBoolean("prevent_recursion", ext?.optBoolean("prevent_recursion", false) ?: false)),
+            delayUntilRecursion = obj.optBoolean("delayUntilRecursion", obj.optBoolean("delay_until_recursion", ext?.optBoolean("delay_until_recursion", false) ?: false)),
+            delay = obj.optInt("delay", ext?.optInt("delay", 0) ?: 0),
+            sticky = obj.optInt("sticky", ext?.optInt("sticky", 0) ?: 0),
+            cooldown = obj.optInt("cooldown", ext?.optInt("cooldown", 0) ?: 0),
+            selective = obj.optBoolean("selective", true),
+            selectiveLogic = resolvedSelectiveLogic,
+            useRegex = obj.optBoolean("use_regex", obj.optBoolean("useRegex", ext?.optBoolean("use_regex", false) ?: false)),
+            folder = obj.optString("folder", ext?.optString("folder", "") ?: ""),
+            tags = jsonArrayToStrings(obj.optJSONArray("tags") ?: ext?.optJSONArray("tags")),
+            scanDepth = resolvedScanDepth,
+            matchWholeWords = resolvedMatchWholeWords,
+            caseSensitive = obj.optBoolean("caseSensitive", obj.optBoolean("case_sensitive", ext?.optBoolean("case_sensitive", false) ?: false)),
             constant = obj.optBoolean("constant", false),
-            position = obj.optInt("position", 0),
-            order = obj.optInt("order", obj.optInt("insertion_order", 100)),
+            position = resolvedPosition,
+            order = resolvedOrder,
             addMemo = obj.optBoolean("addMemo", true),
             triggers = jsonArrayToStrings(obj.optJSONArray("triggers")),
             characterFilter = filter,
-            outletName = obj.optString("outletName", ""),
+            outletName = obj.optString("outletName", obj.optString("outlet_name", obj.optString("wi_marker", ext?.optString("outlet_name", "") ?: ""))),
             vectorized = obj.optBoolean("vectorized", false),
-            ignoreBudget = obj.optBoolean("ignoreBudget", false),
-            useGroupScoring = obj.optBoolean("useGroupScoring", false),
-            excludeGreeting = obj.optBoolean("excludeGreeting", obj.optBoolean("exclude_greeting", false)),
-            role = obj.optString("role", ""),
-            sceneEventType = obj.optString("sceneEventType", ""),
-            sceneSeverity = obj.optString("sceneSeverity", ""),
-            activeInstructionEnabled = obj.optBoolean("activeInstructionEnabled", false)
+            ignoreBudget = obj.optBoolean("ignoreBudget", obj.optBoolean("ignore_budget", ext?.optBoolean("ignore_budget", false) ?: false)),
+            useGroupScoring = obj.optBoolean("useGroupScoring", obj.optBoolean("use_group_scoring", ext?.optBoolean("use_group_scoring", false) ?: false)),
+            excludeGreeting = obj.optBoolean("excludeGreeting", obj.optBoolean("exclude_greeting", ext?.optBoolean("exclude_greeting", false) ?: false)),
+            role = resolvedRole,
+            sceneEventType = loreMasterExt?.optString("sceneEventType", obj.optString("sceneEventType", "")) ?: obj.optString("sceneEventType", ""),
+            sceneSeverity = loreMasterExt?.optString("sceneSeverity", obj.optString("sceneSeverity", "")) ?: obj.optString("sceneSeverity", ""),
+            activeInstructionEnabled = loreMasterExt?.optBoolean("activeInstructionEnabled", obj.optBoolean("activeInstructionEnabled", false)) ?: obj.optBoolean("activeInstructionEnabled", false)
         )
     }
 
     /**
      * Serializes a CharacterCardV2 into CCV3 (`chara_card_v3`) or CCV2 (`chara_card_v2`) JSON,
-     * optionally embedding the project's Lorebook as `character_book`.
+     * optionally embedding the project's Lorebook as `character_book` with full CCV3 + SillyTavern + Lumiverse extensions.
      */
     fun exportCharacterCardV2Json(
         card: CharacterCardV2,
@@ -312,9 +495,11 @@ object LorebookAndCardCodec {
             put("creation_date", card.creationDate)
             put("modification_date", System.currentTimeMillis() / 1000L)
 
-            // CCV3 Assets array
+            // CCV3 Assets array: preserve custom `card.assets` if present, otherwise derive from expressions
             val assetsArr = JSONArray()
-            val effectiveAssets = CharacterCardV2.defaultAssetDescriptors(card.expressions)
+            val effectiveAssets = card.assets
+                .filterNot { it.uri == "embeded://assets/background/images/sanctum.png" }
+                .ifEmpty { CharacterCardV2.defaultAssetDescriptors(card.expressions) }
             effectiveAssets.forEach { asset ->
                 assetsArr.put(JSONObject().apply {
                     put("type", asset.type)
@@ -334,21 +519,36 @@ object LorebookAndCardCodec {
                     put("recursive_scanning", lorebook.recursiveScanning)
                     val entriesArr = JSONArray()
                     lorebook.entries.forEach { entry ->
-                        entriesArr.put(entryToJson(entry).apply {
-                            put("keys", JSONArray(entry.key))
-                            put("secondary_keys", JSONArray(entry.keysecondary))
-                            put("enabled", !entry.disable)
-                            put("insertion_order", entry.order)
-                        })
+                        // `entryToJson` now includes `id`, `keys`, `secondary_keys`, `enabled`, `insertion_order`,
+                        // `use_regex`, `folder`, `tags`, AND the full `extensions` object required by SillyTavern's `convertCharacterBook()`!
+                        entriesArr.put(entryToJson(entry.copy(displayIndex = entry.order), forSillyTavernExport = true))
                     }
                     put("entries", entriesArr)
                 }
                 put("character_book", bookObj)
             }
 
-            put("extensions", JSONObject().apply {
-                put("lumiverse", buildLumiverseModulesJson(card))
-            })
+            // Merge preserved vendor `extensions` with `depth_prompt`, `world`, `talkativeness`, and `lumiverse`
+            val mergedExtensions = runCatching {
+                if (card.rawExtensionsJson.isNotBlank()) JSONObject(card.rawExtensionsJson) else JSONObject()
+            }.getOrDefault(JSONObject())
+
+            val effectiveDepthPrompt = card.depthPrompt.ifBlank { card.postHistoryInstructions }
+            if (effectiveDepthPrompt.isNotBlank()) {
+                mergedExtensions.put("depth_prompt", JSONObject().apply {
+                    put("prompt", effectiveDepthPrompt)
+                    put("depth", card.depthPromptDepth)
+                    put("role", card.depthPromptRole.ifBlank { "system" })
+                })
+            }
+            val effectiveWorldName = card.worldBookName.ifBlank { lorebook?.name.orEmpty() }
+            if (effectiveWorldName.isNotBlank()) {
+                mergedExtensions.put("world", effectiveWorldName)
+            }
+            mergedExtensions.put("talkativeness", card.talkativeness.toDouble())
+            mergedExtensions.put("lumiverse", buildLumiverseModulesJson(card))
+
+            put("extensions", mergedExtensions)
         }
         root.put("data", data)
         // Top-level compatibility fields expected by SillyTavern & Lumiverse importers
@@ -630,14 +830,37 @@ object LorebookAndCardCodec {
     /**
      * Locates the start of a ZIP archive inside `bytes`.
      * Supports standard `.charx` / `.zip` (offset 0) AND RisuAI / Lumiverse JPEG+ZIP or PNG+ZIP polyglot files!
+     * Uses fast PNG IEND chunk skipping + validated ZIP local file header inspection so high-res polyglot cards
+     * of any size are detected accurately without false-positives on compressed image bytes.
      */
     fun findZipHeaderOffset(bytes: ByteArray): Int {
-        for (i in 0..(bytes.size - 4)) {
-            if (bytes[i] == 0x50.toByte() &&
-                bytes[i + 1] == 0x4B.toByte() &&
-                bytes[i + 2] == 0x03.toByte() &&
-                bytes[i + 3] == 0x04.toByte()
+        fun isValidZipLocalHeader(offset: Int): Boolean {
+            if (offset < 0 || offset + 30 > bytes.size) return false
+            if (bytes[offset] != 0x50.toByte() ||
+                bytes[offset + 1] != 0x4B.toByte() ||
+                bytes[offset + 2] != 0x03.toByte() ||
+                bytes[offset + 3] != 0x04.toByte()
             ) {
+                return false
+            }
+            val versionNeeded = (bytes[offset + 4].toInt() and 0xFF) or ((bytes[offset + 5].toInt() and 0xFF) shl 8)
+            val fileNameLen = (bytes[offset + 26].toInt() and 0xFF) or ((bytes[offset + 27].toInt() and 0xFF) shl 8)
+            return versionNeeded in 1..63 && fileNameLen in 1..512 && (offset + 30 + fileNameLen <= bytes.size)
+        }
+
+        if (isValidZipLocalHeader(0)) return 0
+
+        // Fast path for PNG+ZIP polyglots: jump directly after the PNG IEND chunk (12 bytes: 4 len + 4 "IEND" + 4 CRC)
+        if (bytes.size > 16 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
+            val iendOffset = findIendChunkIndex(bytes)
+            if (iendOffset > 0 && isValidZipLocalHeader(iendOffset + 12)) {
+                return iendOffset + 12
+            }
+        }
+
+        // General validated scan for JPEG+ZIP or custom offset polyglots
+        for (i in 1..(bytes.size - 30)) {
+            if (bytes[i] == 0x50.toByte() && isValidZipLocalHeader(i)) {
                 return i
             }
         }
@@ -829,7 +1052,9 @@ object LorebookAndCardCodec {
         val spec = obj.optString("spec")
         if (spec == "chara_card_v3" || spec == "chara_card_v2" || obj.has("first_mes") || obj.optJSONObject("data")?.has("first_mes") == true) {
             val data = obj.optJSONObject("data") ?: obj
-            val ext = data.optJSONObject("extensions")?.optJSONObject("lumiverse")
+            val allExtensionsObj = data.optJSONObject("extensions")
+            val ext = allExtensionsObj?.optJSONObject("lumiverse")
+            val depthPromptObj = allExtensionsObj?.optJSONObject("depth_prompt")
 
             fun toStrList(arr: JSONArray?): List<String> =
                 if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
@@ -873,6 +1098,12 @@ object LorebookAndCardCodec {
                 creator = data.optString("creator", "Lumiverse / ST Import"),
                 characterVersion = data.optString("character_version", "3.0"),
                 specVersion = if (spec == "chara_card_v2") "2.0" else "3.0",
+                depthPrompt = depthPromptObj?.optString("prompt", "") ?: "",
+                depthPromptDepth = depthPromptObj?.optInt("depth", 4) ?: 4,
+                depthPromptRole = depthPromptObj?.optString("role", "system") ?: "system",
+                worldBookName = allExtensionsObj?.optString("world", "") ?: "",
+                talkativeness = allExtensionsObj?.optDouble("talkativeness", 0.5)?.toFloat() ?: 0.5f,
+                rawExtensionsJson = allExtensionsObj?.toString() ?: "{}",
                 assets = parsedAssets.ifEmpty { CharacterCardV2.defaultAssetDescriptors(CharacterCardV2.defaultExpressions()) }
             )
 
@@ -916,10 +1147,14 @@ object LorebookAndCardCodec {
             entry.copy(uid = uid, displayIndex = index)
         }
 
+        val settingsNode = obj.optJSONObject("settings")
         val name = obj.optString("name", fallbackName).ifBlank { fallbackName }
         val desc = obj.optString("description", "")
-        val scanDepth = obj.optInt("scanDepth", obj.optInt("scan_depth", 100))
-        val tokenBudget = obj.optInt("tokenBudget", obj.optInt("token_budget", 3000))
+        val scanDepth = obj.optInt("scanDepth", obj.optInt("scan_depth", settingsNode?.optInt("scanDepth", 4) ?: 4))
+        val tokenBudget = obj.optInt("tokenBudget", obj.optInt("token_budget", settingsNode?.optInt("tokenBudget", 3000) ?: 3000))
+        val contextPercent = obj.optInt("contextPercent", obj.optInt("world_info_budget", settingsNode?.optInt("contextPercent", 25) ?: 25)).coerceIn(5, 100)
+        val budgetCap = obj.optInt("world_info_budget_cap", settingsNode?.optInt("budgetCap", 0) ?: 0)
+        val contextWindow = settingsNode?.optInt("contextWindowTokens", 16384) ?: 16384
         val recursive = obj.optBoolean("recursiveScanning", obj.optBoolean("recursive_scanning", true))
 
         return STLorebookRoot(
@@ -932,6 +1167,9 @@ object LorebookAndCardCodec {
             settings = STSettings(
                 scanDepth = scanDepth,
                 tokenBudget = tokenBudget,
+                contextPercent = contextPercent,
+                budgetCap = budgetCap,
+                contextWindowTokens = contextWindow,
                 recursiveScanning = recursive
             )
         )
@@ -982,6 +1220,22 @@ object LorebookAndCardCodec {
                 put("archetype", card.archetype)
                 put("voiceCadence", card.voiceCadence)
                 put("hiddenAgenda", card.hiddenAgenda)
+                put("depthPrompt", card.depthPrompt)
+                put("depthPromptDepth", card.depthPromptDepth)
+                put("depthPromptRole", card.depthPromptRole)
+                put("worldBookName", card.worldBookName)
+                put("talkativeness", card.talkativeness.toDouble())
+                put("rawExtensionsJson", card.rawExtensionsJson)
+                val cardAssetsArr = JSONArray()
+                card.assets.forEach { a ->
+                    cardAssetsArr.put(JSONObject().apply {
+                        put("type", a.type)
+                        put("uri", a.uri)
+                        put("name", a.name)
+                        put("ext", a.ext)
+                    })
+                }
+                put("assets", cardAssetsArr)
                 put("lumiverseModules", buildLumiverseModulesJson(card))
             })
         }
@@ -1204,8 +1458,32 @@ object LorebookAndCardCodec {
                     embedLorebookOnExport = c.optBoolean("embedLorebookOnExport", true),
                     archetype = c.optString("archetype", ""),
                     voiceCadence = c.optString("voiceCadence", ""),
-                    hiddenAgenda = c.optString("hiddenAgenda", "")
+                    hiddenAgenda = c.optString("hiddenAgenda", ""),
+                    depthPrompt = c.optString("depthPrompt", ""),
+                    depthPromptDepth = c.optInt("depthPromptDepth", 4),
+                    depthPromptRole = c.optString("depthPromptRole", "system"),
+                    worldBookName = c.optString("worldBookName", ""),
+                    talkativeness = c.optDouble("talkativeness", 0.5).toFloat(),
+                    rawExtensionsJson = c.optString("rawExtensionsJson", "{}")
                 )
+                val savedAssetsArr = c.optJSONArray("assets")
+                if (savedAssetsArr != null && savedAssetsArr.length() > 0) {
+                    val loadedAssets = mutableListOf<CharxAssetDescriptor>()
+                    for (aIdx in 0 until savedAssetsArr.length()) {
+                        val ao = savedAssetsArr.optJSONObject(aIdx) ?: continue
+                        loadedAssets.add(
+                            CharxAssetDescriptor(
+                                type = ao.optString("type", "icon"),
+                                uri = ao.optString("uri", ""),
+                                name = ao.optString("name", "main"),
+                                ext = ao.optString("ext", "png")
+                            )
+                        )
+                    }
+                    if (loadedAssets.isNotEmpty()) {
+                        card = card.copy(assets = loadedAssets)
+                    }
+                }
                 c.optJSONObject("lumiverseModules")?.let { lumObj ->
                     card = applyLumiverseJsonToCard(card, lumObj)
                 }
