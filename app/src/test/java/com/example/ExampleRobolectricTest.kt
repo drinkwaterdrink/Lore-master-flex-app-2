@@ -56,4 +56,37 @@ class ExampleRobolectricTest {
         assertNotNull(embeddedBook)
         assertEquals(vaelis.lorebook.entries.size, embeddedBook?.entries?.size)
     }
+
+    @Test
+    @Config(sdk = [24])
+    fun `PNG iTXt character card metadata imports on Android 24`() {
+        val cardJson = """{"spec":"chara_card_v3","data":{"name":"Lady Evelina","first_mes":"Welcome to the conservatory.","description":"Botanist of forbidden glasshouses."}}"""
+        val b64 = android.util.Base64.encodeToString(cardJson.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val itxtData = java.io.ByteArrayOutputStream().apply {
+            write("ccv3".toByteArray(Charsets.ISO_8859_1))
+            write(0) // null after keyword
+            write(0) // compressionFlag = 0 (uncompressed)
+            write(0) // compressionMethod = 0
+            write(0) // empty language tag
+            write(0) // empty translated keyword
+            write(b64.toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+        val fakePng = java.io.ByteArrayOutputStream().apply {
+            // PNG signature
+            write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            // iTXt chunk
+            write(java.nio.ByteBuffer.allocate(4).putInt(itxtData.size).array())
+            write("iTXt".toByteArray(Charsets.US_ASCII))
+            write(itxtData)
+            write(byteArrayOf(0, 0, 0, 0)) // dummy CRC
+            // IEND chunk
+            write(byteArrayOf(0, 0, 0, 0))
+            write("IEND".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(0, 0, 0, 0))
+        }.toByteArray()
+
+        val (_, pngCard) = LorebookAndCardCodec.importUniversalBytes(fakePng, "evelina.png")
+        assertNotNull("Expected PNG iTXt card to be extracted", pngCard)
+        assertEquals("Lady Evelina", pngCard!!.name)
+    }
 }

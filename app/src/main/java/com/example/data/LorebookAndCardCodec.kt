@@ -866,7 +866,6 @@ object LorebookAndCardCodec {
     private fun decodeBase64Safe(raw: String): ByteArray {
         val cleaned = raw.replace(Regex("""\s+"""), "")
         return runCatching { Base64.decode(cleaned, Base64.DEFAULT) }
-            .recoverCatching { java.util.Base64.getDecoder().decode(cleaned) }
             .getOrElse { throw IllegalArgumentException("Invalid Base64 metadata payload in PNG card.") }
     }
 

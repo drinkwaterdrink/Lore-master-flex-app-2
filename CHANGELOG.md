@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.8]
+
+### Fixed
+- Prepared lorebook exports update when the active world or lorebook revision changes. Save and Copy recheck the source before using the file.
+- PNG character card metadata uses the Android Base64 decoder on supported Android versions.
+
 ## [1.0.7]
 
 ### Added

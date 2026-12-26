@@ -356,8 +356,9 @@ fun UniversalExporterModal(
                     }
 
                     // Export Actions & Compatibility Receipt
-                    val pending = uiState.pendingUniversalExport
-                    if (pending != null && pending.target == selectedTarget) {
+                    val prepared = uiState.preparedUniversalExport
+                    if (prepared != null && prepared.matches(project) && prepared.result.target == selectedTarget) {
+                        val pending = prepared.result
                         val receipt = pending.receipt
                         Surface(
                             color = palette.surface1,
@@ -406,7 +407,9 @@ fun UniversalExporterModal(
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Button(
                                         onClick = {
-                                            onSaveBytesToFile(pending.payloadString.toByteArray(Charsets.UTF_8), pending.fileName, pending.mimeType)
+                                            if (viewModel.confirmPreparedExport(prepared)) {
+                                                onSaveBytesToFile(pending.payloadString.toByteArray(Charsets.UTF_8), pending.fileName, pending.mimeType)
+                                            }
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = palette.semanticSuccess,
@@ -421,9 +424,11 @@ fun UniversalExporterModal(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Lorebook Export", pending.payloadString))
-                                            Toast.makeText(context, "Copied ${pending.fileName} to clipboard!", Toast.LENGTH_SHORT).show()
+                                            if (viewModel.confirmPreparedExport(prepared)) {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("Lorebook Export", pending.payloadString))
+                                                Toast.makeText(context, "Copied ${pending.fileName} to clipboard!", Toast.LENGTH_SHORT).show()
+                                            }
                                         },
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.height(48.dp)

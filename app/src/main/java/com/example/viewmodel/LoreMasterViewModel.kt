@@ -129,6 +129,15 @@ enum class StudioSubMode(val label: String) {
     CHARACTER_CARDS("Cards")
 }
 
+data class PreparedUniversalExport(
+    val source: UniverseProject,
+    val result: UniversalExportResult
+) {
+    fun matches(project: UniverseProject?): Boolean =
+        project != null && source.id == project.id &&
+            source.revision == project.revision && source.lorebook == project.lorebook
+}
+
 data class LoreMasterUiState(
     val projects: List<UniverseProject> = emptyList(),
     val activeProjectId: String = "",
@@ -207,7 +216,7 @@ data class LoreMasterUiState(
         SimulatorTurn(turnNumber = 2, role = "assistant", content = "The shadows lengthen against the basalt walls as an inquisitor patrol turns the corner.")
     ),
     val multiTurnSimulationResult: MultiTurnSimulationResult? = null,
-    val pendingUniversalExport: UniversalExportResult? = null,
+    val preparedUniversalExport: PreparedUniversalExport? = null,
     // Live Architect Co-Pilot Sheet & Custom Prompt Studio
     val isArchitectOpen: Boolean = false,
     val architectPromptSettings: ArchitectPromptSettings = ArchitectPromptSettings(),
@@ -4498,14 +4507,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val result = UniversalExporter.export(active.lorebook, target)
         _uiState.update {
             it.copy(
-                pendingUniversalExport = result,
+                preparedUniversalExport = PreparedUniversalExport(active, result),
                 statusBannerMessage = "Prepared ${target.label} export (${result.fileName})"
             )
         }
     }
 
-    fun clearPendingUniversalExport() {
-        _uiState.update { it.copy(pendingUniversalExport = null) }
+    fun confirmPreparedExport(prepared: PreparedUniversalExport): Boolean {
+        val state = _uiState.value
+        if (state.preparedUniversalExport === prepared && prepared.matches(state.activeProject)) {
+            return true
+        }
+        _uiState.update { it.copy(errorBannerMessage = "Prepare an export for the current world.") }
+        return false
     }
 
     fun autoSplitOversizedEntry(uid: Int) {
