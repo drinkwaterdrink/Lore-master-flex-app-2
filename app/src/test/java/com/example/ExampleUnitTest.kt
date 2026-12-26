@@ -925,7 +925,51 @@ class ExampleUnitTest {
             elapsedMs < 3000L
         )
     }
+
+    @Test
+    fun `Standalone BYOK profiles never initialize or require FirebaseApp`() {
+        val nanoNoKey = com.example.model.ConnectionProfile(
+            id = "test-nanogpt",
+            name = "NanoGPT Test",
+            providerType = com.example.model.AiProviderType.NANOGPT,
+            baseUrl = com.example.model.AiProviderType.NANOGPT.defaultBaseUrl,
+            apiKey = "",
+            modelId = "deepseek-r1"
+        )
+        val nanoResult = kotlinx.coroutines.runBlocking {
+            GeminiLoreService.testConnectionProfile(nanoNoKey)
+        }
+        val nanoErr = nanoResult.exceptionOrNull()?.message.orEmpty()
+        assertFalse(
+            "BYOK NanoGPT must never fail with FirebaseApp not initialized, got: $nanoErr",
+            nanoErr.contains("FirebaseApp", ignoreCase = true)
+        )
+        assertTrue(
+            "Expected missing API key validation error instead of Firebase crash, got: $nanoErr",
+            nanoErr.contains("API key", ignoreCase = true)
+        )
+
+        val builtInProfile = com.example.model.ConnectionProfile(
+            id = "test-builtin",
+            name = "Built-in Gemini",
+            providerType = com.example.model.AiProviderType.BUILT_IN_GEMINI,
+            apiKey = ""
+        )
+        val builtInResult = kotlinx.coroutines.runBlocking {
+            GeminiLoreService.testConnectionProfile(builtInProfile)
+        }
+        val builtInErr = builtInResult.exceptionOrNull()?.message.orEmpty()
+        assertFalse(
+            "Built-in Gemini without Firebase should return friendly standalone guidance, got: $builtInErr",
+            builtInErr.contains("Default FirebaseApp is not initialized", ignoreCase = true)
+        )
+        assertTrue(
+            "Expected clear standalone BYOK guidance message, got: $builtInErr",
+            builtInErr.contains("standalone", ignoreCase = true)
+        )
+    }
 }
+
 
 
 

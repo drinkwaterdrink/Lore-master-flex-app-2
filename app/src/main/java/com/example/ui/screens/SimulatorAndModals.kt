@@ -4566,6 +4566,22 @@ fun ConnectionProfilesModal(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
+                            if (editingProfile.providerType == AiProviderType.BUILT_IN_GEMINI && !com.example.ai.isFirebaseAvailable()) {
+                                Surface(
+                                    color = AmberWarning.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.65f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Standalone APK Mode: Built-in Firebase AI is disabled outside preview builds. Choose NanoGPT, OpenRouter, Google AI Studio (Direct Key), or Custom OpenAI above to use your own API key directly.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmberWarning,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
                             if (editingProfile.providerType != AiProviderType.BUILT_IN_GEMINI) {
                                 OutlinedTextField(
                                     value = editingProfile.baseUrl,
@@ -4826,7 +4842,8 @@ fun ConnectionProfilesModal(
                                                             Column(modifier = Modifier.weight(1f)) {
                                                                 Row(
                                                                     verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                    modifier = Modifier.fillMaxWidth()
                                                                 ) {
                                                                     Text(
                                                                         text = modelInfo.id,
@@ -4836,7 +4853,8 @@ fun ConnectionProfilesModal(
                                                                         color = if (isCurrentModel) LuminaCyan else TextPrimary,
                                                                         fontWeight = FontWeight.SemiBold,
                                                                         maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f, fill = false)
                                                                     )
                                                                     if (modelInfo.isSubscriptionIncluded) {
                                                                         Surface(
@@ -4849,6 +4867,8 @@ fun ConnectionProfilesModal(
                                                                                 style = MaterialTheme.typography.labelSmall,
                                                                                 color = EmeraldSuccess,
                                                                                 fontWeight = FontWeight.Bold,
+                                                                                maxLines = 1,
+                                                                                softWrap = false,
                                                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                                                             )
                                                                         }
@@ -4862,7 +4882,9 @@ fun ConnectionProfilesModal(
                                                                         Text(
                                                                             text = ctxLabel,
                                                                             style = MaterialTheme.typography.labelSmall,
-                                                                            color = TextMuted
+                                                                            color = TextMuted,
+                                                                            maxLines = 1,
+                                                                            softWrap = false
                                                                         )
                                                                     }
                                                                 }

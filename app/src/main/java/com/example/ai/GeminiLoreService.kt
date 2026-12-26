@@ -380,7 +380,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         taskTitle: String,
         systemInstruction: String,
         userPrompt: String,
-        firebaseModel: GenerativeModel,
+        firebaseModelProvider: () -> GenerativeModel,
         expectJson: Boolean,
         jsonInstructionSuffix: String = "",
         temperatureOverride: Float? = null
@@ -393,10 +393,37 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         try {
             coroutineContext.ensureActive()
             return if (profile.providerType == AiProviderType.BUILT_IN_GEMINI) {
-                executeBuiltInGeminiStream(
-                    fullPrompt = "$systemInstruction\n\n$userPrompt",
-                    firebaseModel = firebaseModel
-                )
+                if (!isFirebaseAvailable()) {
+                    if (profile.apiKey.isNotBlank()) {
+                        // Standalone APK with user-entered Gemini key: route directly to Gemini REST API
+                        val directGeminiProfile = profile.copy(
+                            providerType = AiProviderType.GOOGLE_AI_STUDIO,
+                            baseUrl = AiProviderType.GOOGLE_AI_STUDIO.defaultBaseUrl,
+                            modelId = profile.modelId.ifBlank { AiProviderType.GOOGLE_AI_STUDIO.defaultModel }
+                        )
+                        val combinedUserPrompt = if (expectJson && jsonInstructionSuffix.isNotBlank()) {
+                            "$userPrompt\n\nIMPORTANT: Return ONLY valid JSON matching this structure:\n$jsonInstructionSuffix"
+                        } else {
+                            userPrompt
+                        }
+                        executeByokProfileCall(
+                            profile = directGeminiProfile,
+                            systemInstruction = systemInstruction,
+                            userPrompt = combinedUserPrompt,
+                            expectJson = expectJson,
+                            temperatureOverride = temperatureOverride
+                        )
+                    } else {
+                        throw IllegalStateException(
+                            "Built-in Firebase AI is unavailable in standalone APKs. Select NanoGPT, OpenRouter, Google AI Studio (Direct Key), or Custom OpenAI and enter your API key."
+                        )
+                    }
+                } else {
+                    executeBuiltInGeminiStream(
+                        fullPrompt = "$systemInstruction\n\n$userPrompt",
+                        firebaseModel = firebaseModelProvider()
+                    )
+                }
             } else {
                 val combinedUserPrompt = if (expectJson && jsonInstructionSuffix.isNotBlank()) {
                     "$userPrompt\n\nIMPORTANT: Return ONLY valid JSON matching this structure:\n$jsonInstructionSuffix"
@@ -557,7 +584,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             "Accept" to "text/event-stream, application/json"
         )
         if (profile.providerType == AiProviderType.OPENROUTER) {
-            headers["HTTP-Referer"] = "https://loremaster.aistudio.app"
+            headers["HTTP-Referer"] = "https://loremasterflex.app"
             headers["X-Title"] = "LoreMaster Flex"
         }
 
@@ -914,7 +941,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Testing Connection: ${profile.name}",
                 systemInstruction = "You are a connectivity check endpoint.",
                 userPrompt = "Reply with a short confirmation: 'LoreMaster Flex connected.'",
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = false
             )
             val elapsedMs = System.currentTimeMillis() - start
@@ -1176,7 +1203,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Synthesizing AI Scenario Seed",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = false
             )
             val cleaned = extractThinkBlocksAndClean(rawText)
@@ -1218,7 +1245,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Extracting World DNA & Structural Pillars",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = dnaModel,
+                firebaseModelProvider = { dnaModel },
                 expectJson = true,
                 jsonInstructionSuffix = jsonSchemaHint
             )
@@ -1351,7 +1378,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Architecting Interconnected Blueprint ($totalEntries Entries, $npcEntries NPCs)",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = getBlueprintModel(config.temperature),
+                firebaseModelProvider = { getBlueprintModel(config.temperature) },
                 expectJson = true,
                 jsonInstructionSuffix = jsonHint,
                 temperatureOverride = config.temperature
@@ -1424,7 +1451,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Forging Batch (${batch.firstOrNull()?.title.orEmpty()})",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = getBatchForgeModel(cfg.temperature),
+                firebaseModelProvider = { getBatchForgeModel(cfg.temperature) },
                 expectJson = true,
                 jsonInstructionSuffix = jsonHint,
                 temperatureOverride = cfg.temperature
@@ -1500,7 +1527,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Enhancing '${entry.comment}' ($mode)",
                 systemInstruction = WRITER_BRACKET_DIRECTIVE,
                 userPrompt = prompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = false
             )
             if (output.isBlank()) throw IllegalStateException("Empty enhancement response.")
@@ -1788,7 +1815,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "World Architect Co-Pilot Reasoning",
                 systemInstruction = assembledSystemInstruction,
                 userPrompt = fullPrompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = false
             )
 
@@ -2952,7 +2979,7 @@ ${wizard.conflict}
                 taskTitle = "Forging ${concept.label} CHARX Card",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = getTextModel(config.temperature),
+                firebaseModelProvider = { getTextModel(config.temperature) },
                 expectJson = true,
                 jsonInstructionSuffix = jsonHint,
                 temperatureOverride = config.temperature
@@ -3626,13 +3653,6 @@ ${wizard.conflict}
                     "storyPillars" to Schema.array(pillarObjSchema, "4 to 6 story-specific world pillars tailored to this exact genre/story")
                 )
             )
-            val model = Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
-                generationConfig = generationConfig {
-                    responseMimeType = "application/json"
-                    responseSchema = schema
-                }
-            )
             val modeDirective = when (expansionMode) {
                 PremiseExpansionMode.FLESH_OUT_CANON ->
                     "CRITICAL CANON LOCK MODE: The user has provided specific details, names, houses, factions, or lore. You MUST NOT rename, reroll, or replace ANY in-world proper noun the user wrote! Keep 100% of their exact in-world names (Academy name, House names, characters, rules) verbatim and flesh out rich details directly around them."
@@ -3661,7 +3681,15 @@ ${wizard.conflict}
                 taskTitle = "Fleshing Out Premise & Designing Story-Tailored Pillars",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = model,
+                firebaseModelProvider = {
+                    Firebase.ai.generativeModel(
+                        modelName = "gemini-3.8-flash",
+                        generationConfig = generationConfig {
+                            responseMimeType = "application/json"
+                            responseSchema = schema
+                        }
+                    )
+                },
                 expectJson = true,
                 jsonInstructionSuffix = """{"storyArchetype":"...","genre":"...","subgenre":"...","era":"...","vibes":"...","conflict":"...","strangeFactor":"...","protagonist":"...","hardRules":"...","lockedCanonEntities":["..."],"storyPillars":[{"title":"...","categoryHint":"HOUSES","content":"...","targetModule":"FACTIONS"}]}"""
             )
@@ -4322,13 +4350,6 @@ ${wizard.conflict}
                     )
                 )
             )
-            val model = Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
-                generationConfig = generationConfig {
-                    responseMimeType = "application/json"
-                    responseSchema = schema
-                }
-            )
             val systemPrompt = buildString {
                 appendLine(activePromptSettings.canonExpanderPrompt)
                 appendLine(NENS_NAMING_DIRECTIVE)
@@ -4346,7 +4367,15 @@ ${wizard.conflict}
                 taskTitle = "Analyzing Canon Profile & Gap Suggestions",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = model,
+                firebaseModelProvider = {
+                    Firebase.ai.generativeModel(
+                        modelName = "gemini-3.8-flash",
+                        generationConfig = generationConfig {
+                            responseMimeType = "application/json"
+                            responseSchema = schema
+                        }
+                    )
+                },
                 expectJson = true,
                 jsonInstructionSuffix = """{"toneSummary":"...","namingStyle":"...","formattingPattern":"...","establishedRules":["..."],"factions":["..."],"detectedGaps":["..."],"suggestions":[{"title":"[Locations] ...","category":"LOCATION","rationale":"...","impact":"HIGH","groundingScore":95,"primaryKeys":["..."],"secondaryKeys":["..."],"draftContent":"----\n[Entity: ...]\n..."}]}"""
             )
@@ -4435,7 +4464,7 @@ ${wizard.conflict}
                 taskTitle = "Running AI Deep Audit (Contradictions, Redundancies, Tags & Keys)",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = dnaModel,
+                firebaseModelProvider = { dnaModel },
                 expectJson = true,
                 jsonInstructionSuffix = jsonSchemaHint
             )
@@ -4727,7 +4756,7 @@ ${wizard.conflict}
                 taskTitle = "Wizard: Synthesizing Lorebook Entries",
                 systemInstruction = "You are an expert AI Lorebook Architect. Output a strict JSON array of world book entries according to the platform and structural rules.",
                 userPrompt = prompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = true,
                 jsonInstructionSuffix = """[{"uid":100,"comment":"...","key":["..."],"keysecondary":["..."],"content":"----\\n...","constant":false,"position":0,"order":100,"group":"...","groupOverride":false,"groupWeight":100,"sticky":0,"cooldown":0,"delay":0,"selective":false,"selectiveLogic":0,"preventRecursion":false,"excludeGreeting":false,"outletName":""}]"""
             )
@@ -5088,7 +5117,7 @@ ${wizard.conflict}
                 taskTitle = "Blind-Spot Tester: Generating Synonym & Inflection Keys",
                 systemInstruction = "You are a SillyTavern & Lumiverse Keyword Trigger Specialist. Output ONLY a comma-separated list of keywords.",
                 userPrompt = prompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = false
             )
             val existingLower = (entry.key + entry.keysecondary).map { it.lowercase() }.toSet()
@@ -5196,7 +5225,7 @@ ${wizard.conflict}
                 taskTitle = "Analyzing Chat History for Lorebook Delta Updates",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = textModel,
+                firebaseModelProvider = { textModel },
                 expectJson = true,
                 jsonInstructionSuffix = """[{"updateType":"UPDATE_EXISTING_ENTRY","targetEntryUid":101,"entryTitle":"...","categoryTag":"NPC","afterContent":"----\\n...","addedLines":["+ ..."],"removedLines":["- ..."],"suggestedKeys":["..."],"rationale":"..."}]"""
             )

@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiReasoningTelemetry
 import com.example.ai.GeminiLoreService
+import com.example.ai.isFirebaseAvailable
 import com.example.data.ExportValidationReport
 import com.example.data.LorebookAndCardCodec
 import com.example.data.ProjectSaveCoordinator
@@ -591,13 +592,21 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         val finalProfiles = if (loaded.isEmpty()) defaultConnectionProfiles() else loaded
-        val validActiveId = finalProfiles.find { it.id == savedActiveId }?.id ?: finalProfiles.first().id
-        val activeProf = finalProfiles.find { it.id == validActiveId } ?: finalProfiles.first()
+        val rawActive = finalProfiles.find { it.id == savedActiveId } ?: finalProfiles.first()
+        val activeProf = if (rawActive.providerType == AiProviderType.BUILT_IN_GEMINI && !isFirebaseAvailable()) {
+            // Standalone APK without Firebase: automatically prefer a configured BYOK profile or NanoGPT preset
+            finalProfiles.firstOrNull { it.providerType != AiProviderType.BUILT_IN_GEMINI && it.apiKey.isNotBlank() }
+                ?: finalProfiles.firstOrNull { it.providerType == AiProviderType.NANOGPT }
+                ?: finalProfiles.firstOrNull { it.providerType != AiProviderType.BUILT_IN_GEMINI }
+                ?: rawActive
+        } else {
+            rawActive
+        }
         GeminiLoreService.activeProfile = activeProf
         _uiState.update {
             it.copy(
                 connectionProfiles = finalProfiles,
-                activeProfileId = validActiveId
+                activeProfileId = activeProf.id
             )
         }
     }
