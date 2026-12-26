@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.model.UniverseProject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +34,8 @@ data class ProjectSaveState(
  * Coordinates persistent saves across multiple universes independently (F-15).
  * - Cancelling or modifying Project B never cancels pending saves for Project A.
  * - Older pending revisions of the same project coalesce into the latest revision.
- * - Writes emergency disk checkpoints per universe ID.
+ * - Performs all JSON serialization, disk checkpoints, and Room writes strictly on Dispatchers.IO
+ *   so large 200+ entry lorebooks never block the UI thread.
  */
 class ProjectSaveCoordinator(
     private val context: Context,
@@ -70,31 +72,35 @@ class ProjectSaveCoordinator(
         // Cancel previous pending save for THIS specific project only!
         projectJobs[projectId]?.cancel()
 
-        val job = scope.launch {
+        val job = scope.launch(Dispatchers.IO) {
             try {
-                // Immediate emergency disk backup per project before debounced Room write
+                if (!immediate) {
+                    delay(260L)
+                }
+
+                // Serialize once on Dispatchers.IO for both emergency checkpoint and Room write
+                val updatedProject = project.copy(
+                    updatedAt = System.currentTimeMillis(),
+                    lorebook = project.lorebook.copy(name = project.name, description = project.description)
+                )
+                val serialized = LorebookAndCardCodec.serializeProject(updatedProject)
+
                 val cacheDir = context.cacheDir
                 val perProjectFile = File(cacheDir, "emergency_universe_${projectId}.json")
-                val activeFile = File(cacheDir, "emergency_active_universe.json")
                 runCatching {
-                    val serialized = LorebookAndCardCodec.serializeProject(project)
                     perProjectFile.writeText(serialized)
-                    activeFile.writeText(serialized)
                 }
 
-                if (!immediate) {
-                    delay(180L)
-                }
-
-                // Check if a newer revision was enqueued while debouncing
+                // Check if a newer revision was enqueued while serializing
                 val targetRevision = pendingRevisions[projectId] ?: revision
-                repository.saveProject(project)
+                repository.saveProject(updatedProject, preSerializedPayload = serialized)
 
                 // Once durably acknowledged in Room for the latest revision, remove the transient crash checkpoint
                 if (pendingRevisions[projectId] == targetRevision) {
                     runCatching {
                         if (perProjectFile.exists()) perProjectFile.delete()
-                        if (activeFile.exists()) activeFile.delete()
+                        val legacyActiveFile = File(cacheDir, "emergency_active_universe.json")
+                        if (legacyActiveFile.exists()) legacyActiveFile.delete()
                     }
                 }
 

@@ -42,8 +42,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,8 +95,15 @@ fun RecursionGraphAndLinterSection(
     onInspectEntry: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val nodes = remember(project.lorebook.entries) {
-        RecursionLinterEngine.buildRecursionGraph(project)
+    val nodes by produceState<List<RecursionNode>>(
+        initialValue = emptyList(),
+        key1 = project.id,
+        key2 = project.revision,
+        key3 = project.lorebook.entries.size
+    ) {
+        value = withContext(Dispatchers.Default) {
+            RecursionLinterEngine.buildRecursionGraph(project)
+        }
     }
 
     var selectedNodeUid by remember { mutableStateOf<Int?>(null) }

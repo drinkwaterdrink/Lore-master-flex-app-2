@@ -252,6 +252,11 @@ object ActivationSimulatorEngine {
         return primaryMatch to null
     }
 
+    private val WI_EXCLUDE_REGEX = Regex(
+        """<wi-exclude>.*?</wi-exclude>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+    )
+
     private fun matchesKey(
         text: String,
         key: String,
@@ -260,7 +265,7 @@ object ActivationSimulatorEngine {
         useRegex: Boolean = false
     ): Boolean {
         val cleanKey = key.trim()
-        if (cleanKey.isEmpty()) return false
+        if (cleanKey.isEmpty() || text.length < cleanKey.length) return false
         val isSlashRegex = cleanKey.length > 2 && cleanKey.startsWith("/") &&
             cleanKey.lastIndexOf('/') > 0
         if (useRegex || isSlashRegex) {
@@ -275,18 +280,29 @@ object ActivationSimulatorEngine {
             }.getOrDefault(false)
         }
         return if (wholeWord) {
-            val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-            Regex("""\b${Regex.escape(cleanKey)}\b""", opts).containsMatchIn(text)
+            containsWholePhrase(text, cleanKey, ignoreCase = !caseSensitive)
         } else {
             text.contains(cleanKey, ignoreCase = !caseSensitive)
         }
     }
 
+    private fun containsWholePhrase(text: String, phrase: String, ignoreCase: Boolean): Boolean {
+        var idx = text.indexOf(phrase, ignoreCase = ignoreCase)
+        while (idx >= 0) {
+            val beforeOk = idx == 0 || !isWordChar(text[idx - 1])
+            val afterIdx = idx + phrase.length
+            val afterOk = afterIdx >= text.length || !isWordChar(text[afterIdx])
+            if (beforeOk && afterOk) return true
+            idx = text.indexOf(phrase, idx + 1, ignoreCase = ignoreCase)
+        }
+        return false
+    }
+
+    private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+
     private fun stripWiExclude(content: String): String {
-        return content.replace(
-            Regex("""<wi-exclude>.*?</wi-exclude>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
-            " "
-        )
+        if (!content.contains("<wi-exclude>", ignoreCase = true)) return content
+        return content.replace(WI_EXCLUDE_REGEX, " ")
     }
 
     private fun buildSimulatedRoleplayPreview(

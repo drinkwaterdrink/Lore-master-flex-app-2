@@ -259,6 +259,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var debouncedAuditJob: Job? = null
     @Volatile
     private var lastLocalMutationEpochMs: Long = 0L
+    @Volatile
+    private var lastAnalyzedProjectKey: String? = null
 
     init {
         val savedDarkTheme = prefs.getBoolean("is_dark_theme", true)
@@ -311,16 +313,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             savedSystemTemplates = savedSystemTemplates
         )
         GeminiLoreService.activePromptSettings = loadedPromptSettings
-        val pendingSnapshots = saveCoordinator.loadPendingEmergencySnapshots()
         _uiState.update {
             it.copy(
                 isDarkTheme = savedDarkTheme,
                 codexDensity = savedDensity,
                 enableColorCards = savedDensity != "COMPACT",
                 studioEntryViewMode = if (savedDensity == "COMPACT") "COMPACT" else "CARDS",
-                hasEmergencyBackup = pendingSnapshots.isNotEmpty(),
                 architectPromptSettings = loadedPromptSettings
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val pendingSnapshots = saveCoordinator.loadPendingEmergencySnapshots()
+            if (pendingSnapshots.isNotEmpty()) {
+                _uiState.update { it.copy(hasEmergencyBackup = true) }
+            }
         }
         loadSavedConnectionProfiles()
 
@@ -376,17 +382,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 ?: resolvedActive.lorebook.entries.firstOrNull()?.uid
                             val selCardId = current.selectedCardId?.takeIf { cid -> resolvedActive.characterCards.any { it.id == cid } }
                                 ?: resolvedActive.characterCards.firstOrNull()?.id
-                            val mentions = if (current.crossRefMentions.isEmpty()) {
-                                CrossRefAndAuditEngine.scanCrossReferences(resolvedActive)
-                            } else current.crossRefMentions
-                            val issues = if (current.canonIssues.isEmpty()) {
-                                CrossRefAndAuditEngine.runCanonAudit(resolvedActive)
-                            } else current.canonIssues
-                            val simResult = current.simulationResult ?: ActivationSimulatorEngine.simulateActivation(
-                                resolvedActive,
-                                current.simulatorInput,
-                                current.simulatorMaxDepth
-                            )
                             val initialArchitectMessages = if (current.projects.isEmpty()) {
                                 loadWorldArchitectHistory(resolvedActive.id)
                             } else {
@@ -397,16 +392,57 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 activeProjectId = resolvedActive.id,
                                 selectedEntryUid = selEntryUid,
                                 selectedCardId = selCardId,
-                                crossRefMentions = mentions,
-                                canonIssues = issues,
-                                simulationResult = simResult,
                                 architectMessages = initialArchitectMessages,
                                 canUndo = undoStack.isNotEmpty(),
                                 canRedo = redoStack.isNotEmpty()
                             )
                         }
                     }
+                    // Schedule background analysis strictly off the main thread when the active project changed
+                    val activeAfterUpdate = _uiState.value.activeProject
+                    if (activeAfterUpdate != null) {
+                        scheduleBackgroundAnalysis(activeAfterUpdate, delayMs = 250L, force = false)
+                    }
                 }
+            }
+        }
+    }
+
+    private fun scheduleBackgroundAnalysis(
+        project: UniverseProject,
+        delayMs: Long = 400L,
+        force: Boolean = false
+    ) {
+        val analysisKey = "${project.id}_${project.revision}_${project.lorebook.entries.size}_${project.characterCards.size}"
+        if (!force && lastAnalyzedProjectKey == analysisKey) return
+
+        debouncedAuditJob?.cancel()
+        debouncedAuditJob = viewModelScope.launch {
+            if (delayMs > 0L) {
+                delay(delayMs)
+            }
+            val currentSimInput = _uiState.value.simulatorInput
+            val currentSimDepth = _uiState.value.simulatorMaxDepth
+            val results = withContext(Dispatchers.Default) {
+                val m = CrossRefAndAuditEngine.scanCrossReferences(project)
+                val i = CrossRefAndAuditEngine.runCanonAudit(project)
+                val r = RecursionLinterEngine.auditRecursionAlerts(project)
+                val s = ActivationSimulatorEngine.simulateActivation(
+                    project,
+                    currentSimInput,
+                    currentSimDepth
+                )
+                AuditScanResults(m, i, r, s)
+            }
+            lastAnalyzedProjectKey = analysisKey
+            _uiState.update { current ->
+                if (current.activeProjectId != project.id) return@update current
+                current.copy(
+                    crossRefMentions = results.mentions,
+                    canonIssues = results.issues,
+                    recursionAlerts = results.alerts,
+                    simulationResult = results.sim
+                )
             }
         }
     }
@@ -458,32 +494,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             immediate = immediatePersist
         )
 
-        // 3. Debounced Cross-Ref & Canon Audit & Recursion refresh on background dispatcher
-        debouncedAuditJob?.cancel()
-        debouncedAuditJob = viewModelScope.launch {
-            delay(350L)
-            val currentSimInput = _uiState.value.simulatorInput
-            val currentSimDepth = _uiState.value.simulatorMaxDepth
-            val results = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                val m = CrossRefAndAuditEngine.scanCrossReferences(versionedProject)
-                val i = CrossRefAndAuditEngine.runCanonAudit(versionedProject)
-                val r = RecursionLinterEngine.auditRecursionAlerts(versionedProject)
-                val s = ActivationSimulatorEngine.simulateActivation(
-                    versionedProject,
-                    currentSimInput,
-                    currentSimDepth
-                )
-                AuditScanResults(m, i, r, s)
-            }
-            _uiState.update {
-                it.copy(
-                    crossRefMentions = results.mentions,
-                    canonIssues = results.issues,
-                    recursionAlerts = results.alerts,
-                    simulationResult = results.sim
-                )
-            }
-        }
+        // 3. Debounced Cross-Ref, Canon Audit, Recursion & Simulation refresh on background dispatcher
+        scheduleBackgroundAnalysis(versionedProject, delayMs = 450L, force = true)
     }
 
     /**
@@ -923,9 +935,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         undoStack.clear()
         redoStack.clear()
         val target = _uiState.value.projects.find { it.id == projectId } ?: return
-        val mentions = CrossRefAndAuditEngine.scanCrossReferences(target)
-        val issues = CrossRefAndAuditEngine.runCanonAudit(target)
-        val sim = ActivationSimulatorEngine.simulateActivation(target, _uiState.value.simulatorInput, _uiState.value.simulatorMaxDepth)
         val worldArchitectMessages = loadWorldArchitectHistory(projectId)
         _uiState.update {
             it.copy(
@@ -942,9 +951,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 premiseHistory = emptyList(),
                 forgeStage = 0,
                 canonProfile = null,
-                crossRefMentions = mentions,
-                canonIssues = issues,
-                simulationResult = sim,
+                crossRefMentions = emptyList(),
+                canonIssues = emptyList(),
+                recursionAlerts = emptyList(),
+                simulationResult = null,
                 multiTurnSimulationResult = null,
                 architectMessages = worldArchitectMessages,
                 canUndo = false,
@@ -952,6 +962,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 statusBannerMessage = "Switched to '${target.name}'"
             )
         }
+        // Compute cross-refs, canon audit, recursion alerts, and simulation off the main thread
+        scheduleBackgroundAnalysis(target, delayMs = 0L, force = true)
     }
 
     /**
@@ -2861,12 +2873,16 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val aiIssues = GeminiLoreService.runAiDeepAudit(active, _uiState.value.useMockAiMode)
                 .getOrElse { err ->
                     if (err is CancellationException) return@launch
-                    GeminiLoreService.synthesizeSmartDeepAuditIssues(active)
+                    withContext(Dispatchers.Default) {
+                        GeminiLoreService.synthesizeSmartDeepAuditIssues(active)
+                    }
                 }
-            val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active)
-            val merged = (aiIssues + baseIssues)
-                .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}_${it.autoFixAction}" }
-                .sortedBy { it.severity.ordinal }
+            val merged = withContext(Dispatchers.Default) {
+                val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active)
+                (aiIssues + baseIssues)
+                    .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}_${it.autoFixAction}" }
+                    .sortedBy { it.severity.ordinal }
+            }
 
             val contradictionCount = merged.count { it.category == IssueCategory.CONTRADICTION }
             val redundantCount = merged.count { it.category == IssueCategory.REDUNDANT_ENTRY }
@@ -2884,12 +2900,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun repairAllCriticalAndMajorIssues() {
-        var current = _uiState.value.activeProject ?: return
+        val initial = _uiState.value.activeProject ?: return
         val issues = _uiState.value.canonIssues.filter { it.severity == IssueSeverity.CRITICAL || it.severity == IssueSeverity.MAJOR }
-        issues.forEach { issue ->
-            current = CrossRefAndAuditEngine.repairCanonIssue(current, issue)
+        if (issues.isEmpty()) return
+        viewModelScope.launch {
+            val repaired = withContext(Dispatchers.Default) {
+                var current = initial
+                issues.forEach { issue ->
+                    current = CrossRefAndAuditEngine.repairCanonIssue(current, issue)
+                }
+                current
+            }
+            commitProjectMutation(repaired, "Auto-repaired ${issues.size} Canon & Linter issues!", immediatePersist = true)
         }
-        commitProjectMutation(current, "Auto-repaired ${issues.size} Canon & Linter issues!", immediatePersist = true)
     }
 
     // --- Activation & Roleplay Simulator ---
@@ -2904,12 +2927,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun runActivationSimulation() {
         val active = _uiState.value.activeProject ?: return
-        val result = ActivationSimulatorEngine.simulateActivation(
-            active,
-            _uiState.value.simulatorInput,
-            _uiState.value.simulatorMaxDepth
-        )
-        _uiState.update { it.copy(simulationResult = result) }
+        val input = _uiState.value.simulatorInput
+        val depth = _uiState.value.simulatorMaxDepth
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                ActivationSimulatorEngine.simulateActivation(active, input, depth)
+            }
+            _uiState.update { it.copy(simulationResult = result) }
+        }
     }
 
     // --- Live Architect Co-Pilot & Prompt Studio ---
@@ -4234,8 +4259,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     // --- Visual Recursion Graph & Linter ---
     fun runRecursionLinterAudit() {
         val active = _uiState.value.activeProject ?: return
-        val alerts = RecursionLinterEngine.auditRecursionAlerts(active)
-        _uiState.update { it.copy(recursionAlerts = alerts) }
+        viewModelScope.launch {
+            val alerts = withContext(Dispatchers.Default) {
+                RecursionLinterEngine.auditRecursionAlerts(active)
+            }
+            _uiState.update { current ->
+                if (current.activeProjectId != active.id) current
+                else current.copy(recursionAlerts = alerts)
+            }
+        }
     }
 
     fun applyRecursionFix(alert: RecursionLinterAlert) {
@@ -4247,7 +4279,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             else -> RecursionLinterEngine.applyPreventRecursion(active, alert.targetUid)
         }
         commitProjectMutation(updated, "Applied recursion fix on '${alert.targetTitle}'", immediatePersist = true)
-        runRecursionLinterAudit()
     }
 
     // --- Multi-Turn Trigger Sandbox & Simulator Drawer ---

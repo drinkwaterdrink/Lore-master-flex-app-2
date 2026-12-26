@@ -11,8 +11,11 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.example.model.UniverseProject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 @Entity(tableName = "universe_projects")
 data class UniverseProjectEntity(
@@ -66,28 +69,44 @@ abstract class UniverseDatabase : RoomDatabase() {
 }
 
 class UniverseRepository(private val dao: UniverseDao) {
-    val allProjectsFlow: Flow<List<UniverseProject>> = dao.observeAllProjects().map { entities ->
-        entities.mapNotNull { entity ->
-            runCatching { LorebookAndCardCodec.deserializeProject(entity.serializedPayload) }.getOrNull()
+    val allProjectsFlow: Flow<List<UniverseProject>> = dao.observeAllProjects()
+        .map { entities ->
+            entities.mapNotNull { entity ->
+                runCatching { LorebookAndCardCodec.deserializeProject(entity.serializedPayload) }.getOrNull()
+            }
         }
-    }
+        .flowOn(Dispatchers.Default)
 
-    suspend fun ensureSeededIfEmpty() {
+    suspend fun ensureSeededIfEmpty() = withContext(Dispatchers.IO) {
         if (dao.getProjectCount() == 0) {
             val seeds = StarterUniverseSeeds.createDefaultUniverses().map { it.toEntity() }
             dao.upsertProjects(seeds)
         }
     }
 
-    suspend fun saveProject(project: UniverseProject) {
+    suspend fun saveProject(
+        project: UniverseProject,
+        preSerializedPayload: String? = null
+    ) = withContext(Dispatchers.IO) {
         val updated = project.copy(
             updatedAt = System.currentTimeMillis(),
             lorebook = project.lorebook.copy(name = project.name, description = project.description)
         )
-        dao.upsertProject(updated.toEntity())
+        val entity = if (preSerializedPayload != null) {
+            UniverseProjectEntity(
+                id = updated.id,
+                name = updated.name,
+                genre = updated.genre,
+                updatedAt = updated.updatedAt,
+                serializedPayload = preSerializedPayload
+            )
+        } else {
+            updated.toEntity()
+        }
+        dao.upsertProject(entity)
     }
 
-    suspend fun deleteProject(id: String) {
+    suspend fun deleteProject(id: String) = withContext(Dispatchers.IO) {
         dao.deleteProjectById(id)
     }
 

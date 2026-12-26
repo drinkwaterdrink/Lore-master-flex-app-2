@@ -3,6 +3,8 @@ package com.example
 import com.example.data.LorebookAndCardCodec
 import com.example.data.StarterUniverseSeeds
 import com.example.data.UniversalExporter
+import com.example.domain.ActivationSimulatorEngine
+import com.example.domain.CrossRefAndAuditEngine
 import com.example.domain.DynamicPromptBuilder
 import com.example.domain.MultiTurnSimulatorEngine
 import com.example.domain.RecursionLinterEngine
@@ -13,6 +15,7 @@ import com.example.model.STLorebookRoot
 import com.example.model.SimulatorTurn
 import com.example.model.TargetPlatform
 import com.example.model.UniversalExportTarget
+import com.example.model.UniverseProject
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -880,7 +883,50 @@ class ExampleUnitTest {
         assertNotNull("Expected PNG iTXt card to be extracted", pngCard)
         assertEquals("Lady Evelina", pngCard!!.name)
     }
+
+    @Test
+    fun `Large 250-entry densely cross-referenced lorebook completes all scans without ANR or exponential blowup`() {
+        val count = 250
+        val entries = (1..count).map { idx ->
+            val next1 = (idx % count) + 1
+            val next2 = ((idx + 1) % count) + 1
+            val next3 = ((idx + 2) % count) + 1
+            val prev = if (idx == 1) count else idx - 1
+            STEntry(
+                uid = idx,
+                comment = "[Lore] Sector_$idx Archive",
+                key = listOf("Sector_$idx", "Beacon_$idx", "Guild_$idx"),
+                keysecondary = listOf("Relic_$idx"),
+                content = "----\n[Entity: Sector_$idx (Location)]\nSector_$idx borders Sector_$next1, Sector_$next2, and Sector_$next3, trading with Guild_$prev via Beacon_$next1.",
+                preventRecursion = false,
+                excludeRecursion = false,
+                order = 100
+            )
+        }
+        val heavyProject = UniverseProject(
+            name = "Heavy 250-Entry Stress World",
+            description = "Dense cycle and cascade benchmark",
+            lorebook = STLorebookRoot(name = "Heavy 250", entries = entries)
+        )
+
+        val startMs = System.currentTimeMillis()
+        val mentions = CrossRefAndAuditEngine.scanCrossReferences(heavyProject)
+        val issues = CrossRefAndAuditEngine.runCanonAudit(heavyProject)
+        val alerts = RecursionLinterEngine.auditRecursionAlerts(heavyProject)
+        val sim = ActivationSimulatorEngine.simulateActivation(heavyProject, "We travel to Sector_1 and meet Guild_2.", 3)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Expected cross-references to be detected", mentions.isNotEmpty())
+        assertTrue("Expected canon issues (including circular recursion) to be detected", issues.isNotEmpty())
+        assertTrue("Expected recursion alerts (circular + deep cascade) to be detected", alerts.isNotEmpty())
+        assertTrue("Expected activation simulator to trigger entries", sim.activatedSteps.isNotEmpty())
+        assertTrue(
+            "Expected all 4 analysis engines on 250 dense entries to complete well under 3000ms, took ${elapsedMs}ms",
+            elapsedMs < 3000L
+        )
+    }
 }
+
 
 
 

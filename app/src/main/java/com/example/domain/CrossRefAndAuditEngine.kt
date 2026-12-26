@@ -23,25 +23,38 @@ object CrossRefAndAuditEngine {
         return text.replace(WI_EXCLUDE_REGEX, " ")
     }
 
+    private val PROPER_NOUN_REGEX = Regex("""\b(?:The\s+)?([A-Z][a-z]{3,}\s+[A-Z][a-z]{3,})\b""")
+    private val PAREN_STRIP_REGEX = Regex("""\s*\([^)]*\)""")
+
     /**
      * Scans every Lorebook Entry and Character Card in the Universe to detect entity cross-references,
      * unlinked keyword opportunities, and uncreated proper-noun entities.
+     * Uses precomputed lowercased text and zero-allocation word-boundary matching so 200+ entry
+     * lorebooks run in milliseconds without Regex allocation spikes.
      */
     fun scanCrossReferences(project: UniverseProject): List<CrossRefMention> {
         val mentions = mutableListOf<CrossRefMention>()
         val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
         val cards = project.characterCards
 
-        // Build canonical target index from entries and character cards
         data class TargetNode(
             val idOrUid: String,
             val title: String,
             val type: String,
-            val searchTerms: List<String>
+            val linkedUid: Int?,
+            val searchTerms: List<Pair<String, String>> // original to lower
         )
 
-        val targets = mutableListOf<TargetNode>()
+        val targets = ArrayList<TargetNode>(entries.size + cards.size)
+        val scannableByUid = HashMap<Int, String>(entries.size * 2)
+        val scannableLowerByUid = HashMap<Int, String>(entries.size * 2)
+        val knownExactLower = HashSet<String>(entries.size * 6)
+
         entries.forEach { entry ->
+            val scannable = stripWiExcludedBlocks(entry.content)
+            scannableByUid[entry.uid] = scannable
+            scannableLowerByUid[entry.uid] = scannable.lowercase()
+
             val cleanTitle = entry.comment
                 .substringBefore("—")
                 .substringBefore(":")
@@ -49,12 +62,20 @@ object CrossRefAndAuditEngine {
                 .replace("EVENT:", "")
                 .replace("TRIGGER:", "")
                 .trim()
+            knownExactLower.add(entry.comment.lowercase())
+            if (cleanTitle.isNotEmpty()) knownExactLower.add(cleanTitle.lowercase())
+
             val terms = (listOf(cleanTitle) + entry.key)
                 .map { it.trim() }
                 .filter { it.length >= 4 && it.lowercase() !in LoreKeywordValidator.BROAD_KEYS }
                 .distinctBy { it.lowercase() }
+                .map { t ->
+                    val low = t.lowercase()
+                    knownExactLower.add(low)
+                    t to low
+                }
             if (terms.isNotEmpty()) {
-                targets.add(TargetNode(entry.uid.toString(), entry.comment, "LORE_ENTRY", terms))
+                targets.add(TargetNode(entry.uid.toString(), entry.comment, "LORE_ENTRY", entry.uid, terms))
             }
         }
 
@@ -63,26 +84,32 @@ object CrossRefAndAuditEngine {
                 .map { it.trim() }
                 .filter { it.length >= 4 }
                 .distinctBy { it.lowercase() }
+                .map { it to it.lowercase() }
             if (terms.isNotEmpty()) {
-                targets.add(TargetNode(card.id, "${card.name} (Card)", "CHARACTER_CARD", terms))
+                targets.add(TargetNode(card.id, "${card.name} (Card)", "CHARACTER_CARD", card.linkedLoreEntryUid, terms))
             }
         }
 
+        val maxEntryMentions = 350
+
         // 1. Scan Lorebook Entries -> Targets (ignoring <wi-exclude> blocks)
-        entries.forEach { sourceEntry ->
-            val text = stripWiExcludedBlocks(sourceEntry.content)
-            val existingKeysLower = (sourceEntry.key + sourceEntry.keysecondary).map { it.lowercase() }.toSet()
+        outer@ for (sourceEntry in entries) {
+            val text = scannableByUid[sourceEntry.uid].orEmpty()
+            val textLower = scannableLowerByUid[sourceEntry.uid].orEmpty()
+            if (textLower.isEmpty()) continue
+            val existingKeysLower = (sourceEntry.key + sourceEntry.keysecondary).mapTo(HashSet()) { it.lowercase() }
 
-            targets.forEach { target ->
-                if (target.type == "LORE_ENTRY" && target.idOrUid == sourceEntry.uid.toString()) return@forEach
-                if (target.type == "CHARACTER_CARD" && cards.find { it.id == target.idOrUid }?.linkedLoreEntryUid == sourceEntry.uid) return@forEach
+            for (target in targets) {
+                if (target.type == "LORE_ENTRY" && target.linkedUid == sourceEntry.uid) continue
+                if (target.type == "CHARACTER_CARD" && target.linkedUid == sourceEntry.uid) continue
 
-                val matchedTerm = target.searchTerms.firstOrNull { term ->
-                    containsWholePhrase(text, term)
+                val matchedPair = target.searchTerms.firstOrNull { (_, lowerTerm) ->
+                    containsWholePhraseLower(textLower, lowerTerm)
                 }
-                if (matchedTerm != null) {
-                    val isLinked = matchedTerm.lowercase() in existingKeysLower ||
-                        target.searchTerms.any { it.lowercase() in existingKeysLower }
+                if (matchedPair != null) {
+                    val (matchedTerm, matchedLower) = matchedPair
+                    val isLinked = matchedLower in existingKeysLower ||
+                        target.searchTerms.any { (_, low) -> low in existingKeysLower }
                     mentions.add(
                         CrossRefMention(
                             sourceTitle = sourceEntry.comment.ifBlank { "Entry #${sourceEntry.uid}" },
@@ -96,6 +123,7 @@ object CrossRefAndAuditEngine {
                             isKeywordAlreadyLinked = isLinked
                         )
                     )
+                    if (mentions.size >= maxEntryMentions) break@outer
                 }
             }
         }
@@ -109,13 +137,15 @@ object CrossRefAndAuditEngine {
                 card.firstMes,
                 card.mesExample
             ).joinToString("\n")
+            val combinedLower = combinedCardText.lowercase()
 
             entries.forEach { targetEntry ->
                 if (card.linkedLoreEntryUid == targetEntry.uid) return@forEach
-                val searchTerms = targetEntry.key.filter { it.length >= 4 }
-                val matchedTerm = searchTerms.firstOrNull { term ->
-                    containsWholePhrase(combinedCardText, term)
-                }
+                val matchedTerm = targetEntry.key
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.length >= 4 }
+                    .firstOrNull { term -> containsWholePhraseLower(combinedLower, term.lowercase()) }
                 if (matchedTerm != null) {
                     val isLinked = card.tags.any { it.equals(matchedTerm, ignoreCase = true) } ||
                         targetEntry.keysecondary.any { it.equals(card.name, ignoreCase = true) }
@@ -136,20 +166,24 @@ object CrossRefAndAuditEngine {
             }
         }
 
-        // 3. Detect Named Entities in brackets (e.g., "House Kaelen", "Arch-Horologist Malakor", "Whispering Foundry")
-        // that do not yet have their own dedicated Lorebook Entry!
-        val allKnownTermsLower = entries.flatMap { it.key + listOf(it.comment) }.map { it.lowercase() }
-        val properNounRegex = Regex("""\b(?:The\s+)?([A-Z][a-z]{3,}\s+[A-Z][a-z]{3,})\b""")
+        // 3. Detect Named Entities that do not yet have their own dedicated Lorebook Entry
         val ignoredPhrases = setOf("Great Pendulum", "High Spire", "Sunken Ward", "Obsidian Synod", "Half Time", "Eclipse Bell", "Chrono Tithe")
+        val seenMatchedPhrasesLower = mentions.mapTo(HashSet()) { it.matchedPhrase.lowercase() }
+        var uncreatedCount = 0
+        val maxUncreatedStubs = 60
 
-        entries.forEach { entry ->
-            val scannableContent = stripWiExcludedBlocks(entry.content)
-            properNounRegex.findAll(scannableContent).forEach { match ->
+        for (entry in entries) {
+            if (uncreatedCount >= maxUncreatedStubs) break
+            val scannableContent = scannableByUid[entry.uid].orEmpty()
+            for (match in PROPER_NOUN_REGEX.findAll(scannableContent)) {
+                if (uncreatedCount >= maxUncreatedStubs) break
                 val candidate = match.groupValues[1].trim()
+                val candidateLower = candidate.lowercase()
                 if (candidate !in ignoredPhrases &&
-                    allKnownTermsLower.none { it.contains(candidate.lowercase()) } &&
-                    mentions.none { it.matchedPhrase.equals(candidate, ignoreCase = true) }
+                    candidateLower !in knownExactLower &&
+                    candidateLower !in seenMatchedPhrasesLower
                 ) {
+                    seenMatchedPhrasesLower.add(candidateLower)
                     mentions.add(
                         CrossRefMention(
                             sourceTitle = entry.comment,
@@ -163,6 +197,7 @@ object CrossRefAndAuditEngine {
                             isKeywordAlreadyLinked = false
                         )
                     )
+                    uncreatedCount++
                 }
             }
         }
@@ -407,17 +442,29 @@ object CrossRefAndAuditEngine {
         }
 
         // 3. Circular Recursion Detection (Entry A triggers Entry B AND Entry B triggers Entry A while neither prevents recursion)
-        // Respects <wi-exclude>...</wi-exclude> blocks so repaired entries are not falsely flagged!
-        for (i in entries.indices) {
-            for (j in i + 1 until entries.size) {
-                val a = entries[i]
-                val b = entries[j]
-                if (!a.preventRecursion && !b.preventRecursion && !b.excludeRecursion && !a.excludeRecursion) {
-                    val aScannable = stripWiExcludedBlocks(a.content)
-                    val bScannable = stripWiExcludedBlocks(b.content)
-                    val aMentionsB = b.key.any { k -> k.length >= 4 && containsWholePhrase(aScannable, k) }
-                    val bMentionsA = a.key.any { k -> k.length >= 4 && containsWholePhrase(bScannable, k) }
-                    if (aMentionsB && bMentionsA) {
+        // Precompute scannable lowercased text and eligible keys once in O(N), then scan with zero-allocation matcher.
+        val recursiveCandidates = entries.filter { !it.preventRecursion && !it.excludeRecursion }
+        val recTextLower = recursiveCandidates.map { stripWiExcludedBlocks(it.content).lowercase() }
+        val recKeysLower = recursiveCandidates.map { entry ->
+            entry.key.map { it.trim().lowercase() }.filter { it.length >= 4 }.distinct()
+        }
+        var circularCount = 0
+        for (i in recursiveCandidates.indices) {
+            if (circularCount >= 60) break
+            val a = recursiveCandidates[i]
+            val aText = recTextLower[i]
+            val aKeys = recKeysLower[i]
+            if (aText.isEmpty() || aKeys.isEmpty()) continue
+            for (j in i + 1 until recursiveCandidates.size) {
+                if (circularCount >= 60) break
+                val b = recursiveCandidates[j]
+                val bText = recTextLower[j]
+                val bKeys = recKeysLower[j]
+                if (bText.isEmpty() || bKeys.isEmpty()) continue
+                val aMentionsB = bKeys.any { k -> containsWholePhraseLower(aText, k) }
+                if (aMentionsB) {
+                    val bMentionsA = aKeys.any { k -> containsWholePhraseLower(bText, k) }
+                    if (bMentionsA) {
                         issues.add(
                             CanonIssue(
                                 severity = IssueSeverity.MAJOR,
@@ -429,6 +476,7 @@ object CrossRefAndAuditEngine {
                                 autoFixAction = "BREAK_RECURSION_LOOP"
                             )
                         )
+                        circularCount++
                     }
                 }
             }
@@ -782,11 +830,20 @@ object CrossRefAndAuditEngine {
         )
     }
 
-    private fun containsWholePhrase(text: String, phrase: String): Boolean {
-        if (phrase.isBlank() || text.isBlank()) return false
-        val escaped = Regex.escape(phrase.trim())
-        return Regex("""\b$escaped\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    private fun containsWholePhraseLower(lowerText: String, lowerPhrase: String): Boolean {
+        if (lowerPhrase.isEmpty() || lowerText.length < lowerPhrase.length) return false
+        var idx = lowerText.indexOf(lowerPhrase)
+        while (idx >= 0) {
+            val beforeOk = idx == 0 || !isWordChar(lowerText[idx - 1])
+            val afterIdx = idx + lowerPhrase.length
+            val afterOk = afterIdx >= lowerText.length || !isWordChar(lowerText[afterIdx])
+            if (beforeOk && afterOk) return true
+            idx = lowerText.indexOf(lowerPhrase, idx + 1)
+        }
+        return false
     }
+
+    private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
 
     private fun extractSnippet(text: String, term: String): String {
         val idx = text.indexOf(term, ignoreCase = true)

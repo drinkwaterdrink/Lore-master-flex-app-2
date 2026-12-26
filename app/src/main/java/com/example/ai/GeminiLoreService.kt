@@ -4584,27 +4584,42 @@ ${wizard.conflict}
             }
         }
 
-        // 3. Detect duplicate or redundant entries (same normalized subject or >60% overlapping primary keys)
-        val handledPairs = mutableSetOf<String>()
+        // 3. Detect duplicate or redundant entries (same normalized subject or >65% overlapping primary keys)
+        // Precompute subjects and key sets in O(N) instead of inside the O(N^2) nested loop.
+        val normalizedSubjects = entries.map { it.extractCoreEntityName().lowercase().removePrefix("the ").trim() }
+        val normalizedKeySets = entries.map { e ->
+            e.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
+        }
+        val handledPairs = HashSet<Long>()
+        var redundantCount = 0
         for (i in entries.indices) {
+            if (redundantCount >= 40) break
+            val a = entries[i]
+            val subjA = normalizedSubjects[i]
+            val keysA = normalizedKeySets[i]
             for (j in i + 1 until entries.size) {
-                val a = entries[i]
+                if (redundantCount >= 40) break
                 val b = entries[j]
-                val pairKey = "${minOf(a.uid, b.uid)}_${maxOf(a.uid, b.uid)}"
+                val minUid = minOf(a.uid, b.uid).toLong()
+                val maxUid = maxOf(a.uid, b.uid).toLong()
+                val pairKey = (minUid shl 32) or (maxUid and 0xFFFFFFFFL)
                 if (pairKey in handledPairs) continue
 
-                val subjA = a.extractCoreEntityName().lowercase().removePrefix("the ").trim()
-                val subjB = b.extractCoreEntityName().lowercase().removePrefix("the ").trim()
+                val subjB = normalizedSubjects[j]
                 val sameSubject = subjA.length >= 4 && subjA == subjB
-                val keysA = a.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
-                val keysB = b.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
-                val sharedKeys = keysA.intersect(keysB)
-                val highKeyOverlap = keysA.isNotEmpty() && keysB.isNotEmpty() &&
-                    sharedKeys.size >= 2 &&
-                    sharedKeys.size.toFloat() / minOf(keysA.size, keysB.size).toFloat() >= 0.65f
+                val keysB = normalizedKeySets[j]
+                val highKeyOverlap = if (!sameSubject && keysA.size >= 2 && keysB.size >= 2) {
+                    var sharedCount = 0
+                    for (k in keysA) {
+                        if (k in keysB) sharedCount++
+                    }
+                    sharedCount >= 2 &&
+                        sharedCount.toFloat() / minOf(keysA.size, keysB.size).toFloat() >= 0.65f
+                } else false
 
                 if (sameSubject || highKeyOverlap) {
                     handledPairs.add(pairKey)
+                    val sharedKeys = if (highKeyOverlap) keysA.intersect(keysB) else emptySet()
                     val mergedKeys = sanitizeTriggerKeys(a.key + b.key, a.comment)
                     val mergedSecKeys = sanitizeTriggerKeys(a.keysecondary + b.keysecondary)
                     val bBodyWithoutHeader = b.content
@@ -4637,6 +4652,7 @@ ${wizard.conflict}
                             isAiDetected = true
                         )
                     )
+                    redundantCount++
                 }
             }
         }
