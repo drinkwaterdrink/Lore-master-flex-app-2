@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -87,7 +91,9 @@ fun CharacterCardStudioSection(
     slimDownResult: CardSlimDownResult? = null,
     onRunSlimDown: (String) -> Unit = {},
     onApplySlimDown: () -> Unit = {},
-    onDismissSlimDown: () -> Unit = {}
+    onDismissSlimDown: () -> Unit = {},
+    onReplaceCardPortraitBytes: (ByteArray) -> Unit = {},
+    onResetCardPortrait: () -> Unit = {}
 ) {
     val c = LoreMasterThemeTokens.colors
     val cards = project.characterCards
@@ -107,7 +113,9 @@ fun CharacterCardStudioSection(
             onJumpToLoreEntry = onJumpToLoreEntry,
             onRunSlimDown = { onRunSlimDown(activeCard.id) },
             onApplySlimDown = onApplySlimDown,
-            onDismissSlimDown = onDismissSlimDown
+            onDismissSlimDown = onDismissSlimDown,
+            onReplaceCardPortraitBytes = onReplaceCardPortraitBytes,
+            onResetCardPortrait = onResetCardPortrait
         )
         return
     }
@@ -405,9 +413,24 @@ private fun FullScreenCharacterCardEditor(
     onJumpToLoreEntry: (Int) -> Unit,
     onRunSlimDown: () -> Unit,
     onApplySlimDown: () -> Unit,
-    onDismissSlimDown: () -> Unit
+    onDismissSlimDown: () -> Unit,
+    onReplaceCardPortraitBytes: (ByteArray) -> Unit = {},
+    onResetCardPortrait: () -> Unit = {}
 ) {
     val c = LoreMasterThemeTokens.colors
+    val context = LocalContext.current
+    val pickPortraitLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    onReplaceCardPortraitBytes(bytes)
+                }
+            }
+        }
+    }
     // 4-Tab Layout matching Prototype Editor: 0 = Writing/Persona, 1 = Triggers & Expressions, 2 = Logic & CHARX Modules, 3 = AI & Sync
     var editorSubTab by remember { mutableIntStateOf(0) }
 
@@ -555,11 +578,61 @@ private fun FullScreenCharacterCardEditor(
                 // TAB 0: WRITING & PERSONA MANUSCRIPT SHEET (.edit-sheet)
                 PorcelainManuscriptCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "PERSONA IDENTITY & APPEARANCE",
-                            style = InstrumentTypeScale.KickerLabel,
-                            color = c.paperSub
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "PERSONA IDENTITY & PORTRAIT ARTWORK",
+                                    style = InstrumentTypeScale.KickerLabel,
+                                    color = c.paperSub
+                                )
+                                Text(
+                                    text = if (card.portraitAssetHash.isNotBlank()) {
+                                        "Original / Gallery Portrait Preserved (#${card.portraitAssetHash.take(8)})"
+                                    } else {
+                                        "Procedural CHARX Portrait Active (or pick custom PNG/art)"
+                                    },
+                                    style = InstrumentTypeScale.CaptionMeta,
+                                    color = if (card.portraitAssetHash.isNotBlank()) c.copperDeep else c.paperSub
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        pickPortraitLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, c.copperDeep),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("replace_card_portrait_button")
+                                ) {
+                                    Text(
+                                        text = if (card.portraitAssetHash.isNotBlank()) "Replace Art" else "Pick Portrait",
+                                        style = InstrumentTypeScale.MonoCode,
+                                        color = c.copperDeep,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (card.portraitAssetHash.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = onResetCardPortrait,
+                                        border = BorderStroke(1.dp, c.paperRule),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.testTag("reset_card_portrait_button")
+                                    ) {
+                                        Text(
+                                            text = "Reset",
+                                            style = InstrumentTypeScale.MonoCode,
+                                            color = c.paperSub
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(

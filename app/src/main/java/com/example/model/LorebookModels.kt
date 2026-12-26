@@ -22,7 +22,7 @@ enum class EntryTemplateType(
         defaultConstant = true,
         defaultPreventRecursion = true,
         defaultSticky = 0,
-        defaultGroup = "foundation",
+        defaultGroup = "",
         bracketTemplate = "RULE: [Core Law / Metaphysical Constraint]. [Mechanism: how it operates in-world]. Violation WILL [immediate narrative consequence].",
         description = "System-level laws, magic limits, and immutable axioms injected at Author Note depth."
     ),
@@ -34,7 +34,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 0,
-        defaultGroup = "characters",
+        defaultGroup = "",
         bracketTemplate = "[ role(); personality(); background(); relationships(); age(); skills(); speech_style(); secret(); ]",
         description = "NPCs, personas, and key figures injected directly after character definitions."
     ),
@@ -46,7 +46,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = false,
         defaultSticky = 0,
-        defaultGroup = "locations",
+        defaultGroup = "",
         bracketTemplate = "[ owner(); atmosphere(); architecture_features(); history(); inhabitants(); hazards(); connected_to(); ]",
         description = "Cities, sanctuaries, districts, and landmarks that can recursively trigger local factions/NPCs."
     ),
@@ -58,7 +58,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 0,
-        defaultGroup = "factions",
+        defaultGroup = "",
         bracketTemplate = "[ purpose(); methods(); leadership(); territory(); reputation(); allies(); rivals(); signature_gear(); ]",
         description = "Orders, syndicates, houses, and institutions shaping political tension."
     ),
@@ -70,7 +70,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 0,
-        defaultGroup = "objects",
+        defaultGroup = "",
         bracketTemplate = "[ type(); material(); powers_effect(); cost_limitation(); origin(); current_holder(); ]",
         description = "Relics, weapons, substances, and technology with concrete rules and costs."
     ),
@@ -82,7 +82,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 8,
-        defaultGroup = "dynamics",
+        defaultGroup = "",
         bracketTemplate = "[ event_type(); severity(); sensory_cues(); immediate_effect(); resolution_condition(); ]",
         description = "Sticky atmospheric, combat, or environmental states that persist across turns."
     ),
@@ -94,7 +94,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 0,
-        defaultGroup = "lexicon",
+        defaultGroup = "",
         bracketTemplate = "[ speaker_or_culture(); cadence(); idioms(); forbidden_phrases(); sample_lines(); ]",
         description = "Cultural idioms, cant, and voice patterns injected at Example Messages Bottom (emAfter)."
     ),
@@ -106,7 +106,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = true,
         defaultSticky = 5,
-        defaultGroup = "dynamics",
+        defaultGroup = "",
         bracketTemplate = "{{char}} will instantly react to [condition] by [concrete behavioral response and consequence].",
         description = "Active instruction hooks injected at Author's Note Bottom (anAfter)."
     ),
@@ -118,7 +118,7 @@ enum class EntryTemplateType(
         defaultConstant = false,
         defaultPreventRecursion = false,
         defaultSticky = 0,
-        defaultGroup = "cosmology",
+        defaultGroup = "",
         bracketTemplate = "[ category(); core_principle(); cultural_impact(); common_misconception(); secret_truth(); ]",
         description = "History, cosmology, biology, customs, and overarching world concepts."
     );
@@ -242,7 +242,9 @@ data class STEntry(
     // Extended metadata for Scene Event & UI classification
     val sceneEventType: String = "",
     val sceneSeverity: String = "",
-    val activeInstructionEnabled: Boolean = false
+    val activeInstructionEnabled: Boolean = false,
+    // Raw passthrough JSON for unmapped vendor extensions (F-11)
+    val rawExtensionsJson: String = "{}"
 ) {
     fun estimateTokens(): Int {
         if (isSectionDivider() || content.isBlank()) return 0
@@ -250,20 +252,79 @@ data class STEntry(
     }
 
     /**
+     * Resolves the module-specific bracket tag (e.g., [Magic], [Rules], [Locations], [Factions], [NPC], [Lore], [Secrets], [Culture], [Speech], [Flora/Fauna]).
+     */
+    fun detectModuleTag(): String {
+        val trimmed = comment.trim()
+        val bracketMatch = Regex("""^\[([A-Za-z0-9_/\- ]{2,24})\]""").find(trimmed)
+        if (bracketMatch != null) {
+            val inside = bracketMatch.groupValues[1].trim()
+            val lower = inside.lowercase()
+            return when {
+                lower == "magic" || lower.startsWith("magic") || lower.contains("ritual") || lower.contains("spell") -> "[Magic]"
+                lower == "rules" || lower == "rule" || lower == "sys" || lower == "law" -> "[Rules]"
+                lower == "locations" || lower == "location" || lower == "loc" -> "[Locations]"
+                lower == "factions" || lower == "faction" || lower == "fac" -> "[Factions]"
+                lower == "npc" || lower == "char" || lower == "character" -> "[NPC]"
+                lower == "secrets" || lower == "secret" -> "[Secrets]"
+                lower == "culture" || lower == "society" -> "[Culture]"
+                lower == "speech" || lower == "lexicon" || lower == "dial" -> "[Speech]"
+                lower == "lore" || lower == "history" -> "[Lore]"
+                lower == "items" || lower == "item" -> "[Items]"
+                lower.contains("flora") || lower.contains("fauna") -> "[Flora/Fauna]"
+                lower == "dynamics" || lower == "evt" || lower == "event" -> "[Dynamics]"
+                lower == "hazards" || lower == "hazard" -> "[Hazards]"
+                else -> "[$inside]"
+            }
+        }
+        val lowerGroup = group.lowercase()
+        val lowerFolder = folder.lowercase()
+        when {
+            lowerGroup.contains("magic") || lowerFolder.contains("magic") -> return "[Magic]"
+            lowerGroup.contains("rule") || lowerFolder.contains("rule") || lowerGroup.contains("law") -> return "[Rules]"
+            lowerGroup.contains("locat") || lowerFolder.contains("locat") -> return "[Locations]"
+            lowerGroup.contains("fact") || lowerFolder.contains("fact") -> return "[Factions]"
+            lowerGroup.contains("npc") || lowerFolder.contains("npc") || lowerGroup.contains("char") -> return "[NPC]"
+            lowerGroup.contains("secret") || lowerFolder.contains("secret") -> return "[Secrets]"
+            lowerGroup.contains("cult") || lowerFolder.contains("cult") -> return "[Culture]"
+            lowerGroup.contains("speech") || lowerFolder.contains("speech") || lowerGroup.contains("lexic") -> return "[Speech]"
+            lowerGroup.contains("flora") || lowerFolder.contains("flora") || lowerGroup.contains("fauna") -> return "[Flora/Fauna]"
+            lowerGroup.contains("item") || lowerFolder.contains("item") -> return "[Items]"
+            lowerGroup.contains("hazard") || lowerFolder.contains("hazard") -> return "[Hazards]"
+            lowerGroup.contains("dynam") || lowerFolder.contains("dynam") -> return "[Dynamics]"
+        }
+        return when (classifyType()) {
+            EntryTemplateType.WORLD_RULE -> "[Rules]"
+            EntryTemplateType.CHARACTER -> "[NPC]"
+            EntryTemplateType.LOCATION -> "[Locations]"
+            EntryTemplateType.FACTION -> "[Factions]"
+            EntryTemplateType.ITEM -> "[Items]"
+            EntryTemplateType.SCENE_EVENT, EntryTemplateType.DYNAMIC_TRIGGER -> "[Dynamics]"
+            EntryTemplateType.DIALOGUE_PATTERN -> "[Speech]"
+            EntryTemplateType.CONCEPT -> "[Lore]"
+        }
+    }
+
+    /**
      * Resolves the native Lumiverse `folder` name for this entry (`WorldBookEntryDTO.folder`).
-     * Uses explicit [folder] if set, otherwise maps cleanly from the 8-category taxonomy.
+     * Uses explicit [folder] if set, otherwise maps cleanly from the module taxonomy.
      */
     fun resolvedLumiverseFolder(): String {
         if (folder.isNotBlank()) return folder.trim()
-        return when (detectCategoryTag()) {
-            LoreCategoryTag.SYS -> "01. Systems & Rules"
-            LoreCategoryTag.STATE -> "01. Systems & State Trackers"
-            LoreCategoryTag.NPC -> "02. Cast & NPCs"
-            LoreCategoryTag.LOC -> "03. Atlas & Locations"
-            LoreCategoryTag.FAC -> "04. Factions & Orders"
-            LoreCategoryTag.ITEM -> "04. Artifacts & Items"
-            LoreCategoryTag.LORE -> "05. World Lore & History"
-            LoreCategoryTag.EVT -> "05. Dynamic Events & Triggers"
+        return when (detectModuleTag()) {
+            "[Rules]" -> "01. Systems & Rules"
+            "[Magic]" -> "01. Systems & Magic"
+            "[NPC]" -> "02. Cast & NPCs"
+            "[Locations]" -> "03. Atlas & Locations"
+            "[Factions]" -> "04. Factions & Orders"
+            "[Items]" -> "04. Artifacts & Items"
+            "[Lore]" -> "05. World Lore & History"
+            "[Secrets]" -> "05. Secrets & Rumors"
+            "[Culture]" -> "05. Culture & Society"
+            "[Speech]" -> "06. Lexicon & Speech"
+            "[Flora/Fauna]" -> "07. Flora, Fauna & Beasts"
+            "[Dynamics]", "[Hazards]" -> "08. Dynamic Events & Hazards"
+            else -> "05. World Lore & History"
         }
     }
 
@@ -271,9 +332,12 @@ data class STEntry(
      * Resolves the native Lumiverse `tags` list for this entry (`WorldBookEntryDTO.tags`).
      */
     fun resolvedLumiverseTags(): List<String> {
-        val cat = detectCategoryTag()
-        val base = mutableListOf(cat.code.lowercase())
-        if (group.isNotBlank()) base.add(group.trim().lowercase())
+        val modTag = detectModuleTag().removePrefix("[").removeSuffix("]").trim().lowercase()
+        val base = mutableListOf(modTag)
+        if (group.isNotBlank()) {
+            val cleanGroup = group.removePrefix("[").removeSuffix("]").trim().lowercase()
+            if (cleanGroup !in base) base.add(cleanGroup)
+        }
         if (constant) base.add("constant")
         if (sticky > 0) base.add("sticky")
         return (tags + base).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -359,25 +423,25 @@ data class STEntry(
         val lowerContent = content.lowercase()
         val lowerGroup = group.lowercase()
 
-        if (constant && position == 4 || lowerContent.startsWith("rule:") || lowerGroup == "foundation" || lowerGroup == "law") {
+        if (constant && position == 4 || lowerContent.startsWith("rule:") || lowerTitle.contains("[sys]") || lowerTitle.contains("[rule]") || lowerGroup == "foundation" || lowerGroup == "law") {
             return EntryTemplateType.WORLD_RULE
         }
         if (activeInstructionEnabled || lowerContent.contains("will instantly") || lowerTitle.contains("trigger")) {
             return EntryTemplateType.DYNAMIC_TRIGGER
         }
-        if (sceneEventType.isNotEmpty() || sticky >= 6 && position == 3 || lowerGroup == "events" || lowerTitle.contains("event:")) {
+        if (sceneEventType.isNotEmpty() || sticky >= 6 && position == 3 || lowerGroup == "events" || lowerTitle.contains("event:") || lowerTitle.contains("[evt]")) {
             return EntryTemplateType.SCENE_EVENT
         }
-        if (lowerContent.contains("role(") || lowerContent.contains("personality(") || lowerGroup == "characters" || lowerGroup == "cast" || position == 1 && !lowerGroup.contains("faction")) {
+        if (lowerTitle.contains("[npc]") || lowerTitle.contains("[char]") || lowerTitle.contains("[character]") || lowerContent.contains("(character)") || lowerContent.contains("role(") || lowerContent.contains("personality(") || lowerGroup == "characters" || lowerGroup == "cast" || position == 1 && !lowerGroup.contains("faction") && !lowerTitle.contains("[fac]")) {
             return EntryTemplateType.CHARACTER
         }
-        if (lowerContent.contains("leadership(") || lowerContent.contains("territory(") || lowerGroup == "factions" || lowerTitle.contains("synod") || lowerTitle.contains("guild") || lowerTitle.contains("order") || lowerTitle.contains("house")) {
+        if (lowerTitle.contains("[fac]") || lowerTitle.contains("[faction]") || lowerContent.contains("leadership(") || lowerContent.contains("territory(") || lowerGroup == "factions" || lowerTitle.contains("synod") || lowerTitle.contains("guild") || lowerTitle.contains("order") || lowerTitle.contains("house")) {
             return EntryTemplateType.FACTION
         }
-        if (lowerContent.contains("atmosphere(") || lowerContent.contains("inhabitants(") || lowerGroup == "locations" || lowerTitle.contains("city") || lowerTitle.contains("district") || lowerTitle.contains("sanctum") || lowerTitle.contains("spire")) {
+        if (lowerTitle.contains("[loc]") || lowerTitle.contains("[location]") || lowerContent.contains("atmosphere(") || lowerContent.contains("inhabitants(") || lowerGroup == "locations" || lowerTitle.contains("city") || lowerTitle.contains("district") || lowerTitle.contains("sanctum") || lowerTitle.contains("spire")) {
             return EntryTemplateType.LOCATION
         }
-        if (lowerContent.contains("material(") || lowerContent.contains("powers_effect(") || lowerGroup == "objects" || lowerGroup == "items") {
+        if (lowerTitle.contains("[item]") || lowerTitle.contains("[artifact]") || lowerContent.contains("material(") || lowerContent.contains("powers_effect(") || lowerGroup == "objects" || lowerGroup == "items") {
             return EntryTemplateType.ITEM
         }
         if (position == 2 || position == 5 || position == 6 || lowerGroup == "lexicon" || lowerContent.contains("idioms(") || lowerContent.contains("cadence(")) {
@@ -399,58 +463,29 @@ data class STEntry(
      * Detects the 8-category taxonomy tag for this entry (Primary prefix detection + Fallback inference).
      * Never mutates entry.comment.
      */
+    /**
+     * Detects the 8-category taxonomy tag for this entry (Primary prefix detection + Fallback inference).
+     * Never mutates entry.comment.
+     */
     fun detectCategoryTag(): LoreCategoryTag {
-        val trimmed = comment.trim()
-        // 1. Primary prefix detection (Bracketed, Emoji, or Slash Tree)
-        LoreCategoryTag.entries.forEach { cat ->
-            if (trimmed.startsWith("[${cat.code}]", ignoreCase = true) ||
-                (cat == LoreCategoryTag.SYS && trimmed.startsWith("[RULE]", ignoreCase = true)) ||
-                trimmed.startsWith("${cat.emoji} ${cat.code}:", ignoreCase = true) ||
-                trimmed.startsWith("${cat.code} /", ignoreCase = true)
-            ) {
-                return cat
+        val modTag = detectModuleTag()
+        return when (modTag) {
+            "[Rules]", "[Magic]" -> LoreCategoryTag.SYS
+            "[NPC]" -> LoreCategoryTag.NPC
+            "[Locations]" -> LoreCategoryTag.LOC
+            "[Factions]" -> LoreCategoryTag.FAC
+            "[Items]" -> LoreCategoryTag.ITEM
+            "[Dynamics]", "[Hazards]" -> LoreCategoryTag.EVT
+            "[Lore]", "[Culture]", "[Secrets]", "[Speech]", "[Flora/Fauna]" -> LoreCategoryTag.LORE
+            else -> when (classifyType()) {
+                EntryTemplateType.WORLD_RULE -> LoreCategoryTag.SYS
+                EntryTemplateType.CHARACTER -> LoreCategoryTag.NPC
+                EntryTemplateType.LOCATION -> LoreCategoryTag.LOC
+                EntryTemplateType.FACTION -> LoreCategoryTag.FAC
+                EntryTemplateType.ITEM -> LoreCategoryTag.ITEM
+                EntryTemplateType.SCENE_EVENT, EntryTemplateType.DYNAMIC_TRIGGER -> LoreCategoryTag.EVT
+                else -> LoreCategoryTag.LORE
             }
-        }
-        // Check Lumiverse / Rookhaven multi-tag prefixes e.g. "[...] [World]" or "[Character]"
-        val lowerTitle = trimmed.lowercase()
-        if (lowerTitle.contains("[sys]") || lowerTitle.contains("[rule]") || lowerTitle.contains("[system]") || lowerTitle.startsWith("rule:")) {
-            return LoreCategoryTag.SYS
-        }
-        if (lowerTitle.contains("[state]") || lowerTitle.contains("[tracker]") || outletName.isNotBlank() || content.contains("{{@")) {
-            return LoreCategoryTag.STATE
-        }
-        if (lowerTitle.contains("[npc]") || lowerTitle.contains("[char]") || lowerTitle.contains("[character]")) {
-            return LoreCategoryTag.NPC
-        }
-        if (lowerTitle.contains("[loc]") || lowerTitle.contains("[location]")) {
-            return LoreCategoryTag.LOC
-        }
-        if (lowerTitle.contains("[fac]") || lowerTitle.contains("[faction]")) {
-            return LoreCategoryTag.FAC
-        }
-        if (lowerTitle.contains("[item]") || lowerTitle.contains("[artifact]") || lowerTitle.contains("[relic]")) {
-            return LoreCategoryTag.ITEM
-        }
-        if (lowerTitle.contains("[evt]") || lowerTitle.contains("[event]") || lowerTitle.startsWith("event:") || lowerTitle.startsWith("trigger:")) {
-            return LoreCategoryTag.EVT
-        }
-        if (lowerTitle.contains("[lore]") || lowerTitle.contains("[world]") || lowerTitle.contains("[history]")) {
-            return LoreCategoryTag.LORE
-        }
-
-        // 2. Fallback inference from EntryTemplateType & group without modifying comment
-        val lowerGroup = group.lowercase()
-        if (lowerGroup.contains("state") || lowerGroup.contains("tracker") || outletName.isNotBlank()) {
-            return LoreCategoryTag.STATE
-        }
-        return when (classifyType()) {
-            EntryTemplateType.WORLD_RULE -> LoreCategoryTag.SYS
-            EntryTemplateType.CHARACTER -> LoreCategoryTag.NPC
-            EntryTemplateType.LOCATION -> LoreCategoryTag.LOC
-            EntryTemplateType.FACTION -> LoreCategoryTag.FAC
-            EntryTemplateType.ITEM -> LoreCategoryTag.ITEM
-            EntryTemplateType.SCENE_EVENT, EntryTemplateType.DYNAMIC_TRIGGER -> LoreCategoryTag.EVT
-            EntryTemplateType.CONCEPT, EntryTemplateType.DIALOGUE_PATTERN -> LoreCategoryTag.LORE
         }
     }
 
@@ -461,18 +496,20 @@ data class STEntry(
      */
     fun stripTaxonomyPrefix(): String {
         var result = comment.trim()
-        // Strip repeated leading bracket tags like "[...] [World] ", "[NPC] ", "[RULE] ", "[Character] "
-        val leadingBracketsRegex = Regex("""^(?:\[[^\]]{1,16}\]\s*)+""", RegexOption.IGNORE_CASE)
+        // Strip repeated leading bracket tags like "[Magic] ", "[Rules] ", "[Locations] ", "[NPC] ", "[Character] "
+        val leadingBracketsRegex = Regex("""^(?:\[[^\]]{1,24}\]\s*)+""", RegexOption.IGNORE_CASE)
         result = result.replace(leadingBracketsRegex, "")
-        // Strip emoji prefixes like "👤 NPC: " or "🔵 SYS: "
+        // Strip emoji prefixes like "👤 NPC: ", "✨ MAGIC: ", "⚖️ RULES: " or "🔵 SYS: "
+        val emojiPrefixRegex = Regex("""^(?:[🔵🩵🟣🟢🟠⚔️📜🎲✨⚖️👤📍🏛️🗝️🎭💬🌿⚠️]\s*[A-Za-z0-9_/\- ]{2,20}\s*:\s*)""")
+        result = result.replace(emojiPrefixRegex, "")
         LoreCategoryTag.entries.forEach { cat ->
             val emojiPrefix = "${cat.emoji} ${cat.code}:"
             if (result.startsWith(emojiPrefix, ignoreCase = true)) {
                 result = result.substring(emojiPrefix.length).trimStart()
             }
         }
-        // Strip tree prefixes like "NPC / "
-        val treeRegex = Regex("""^(?:SYS|RULE|STATE|NPC|LOC|FAC|ITEM|LORE|EVT)\s*/\s*""", RegexOption.IGNORE_CASE)
+        // Strip tree prefixes like "NPC / ", "MAGIC / ", "RULES / "
+        val treeRegex = Regex("""^(?:SYS|RULE|RULES|STATE|NPC|LOC|LOCATIONS|FAC|FACTIONS|ITEM|ITEMS|LORE|EVT|MAGIC|SECRETS|CULTURE|SPEECH|HAZARDS|DYNAMICS)\s*/\s*""", RegexOption.IGNORE_CASE)
         result = result.replace(treeRegex, "")
         // Strip legacy "RULE: 1) ", "RULE: ", "EVENT: ", "TRIGGER: "
         val legacyPrefixRegex = Regex("""^(?:RULE|EVENT|TRIGGER|LAW|SYSTEM)\s*:\s*(?:\d+[\)\.]\s*)?""", RegexOption.IGNORE_CASE)
@@ -504,7 +541,7 @@ data class STEntry(
         style: NamingTaxonomyStyle
     ): String {
         if (isSectionDivider()) return comment
-        val cat = detectCategoryTag()
+        val modTag = detectModuleTag()
         val rawBody = stripTaxonomyPrefix()
         // Normalize tree separators vs em-dash separators in body
         val parts = rawBody
@@ -513,7 +550,7 @@ data class STEntry(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-        val probSuffix = if (probability in 1..99 && (cat == LoreCategoryTag.EVT || group.isNotBlank())) {
+        val probSuffix = if (probability in 1..99 && (modTag == "[Dynamics]" || group.isNotBlank())) {
             " (${probability}%)"
         } else {
             ""
@@ -523,15 +560,33 @@ data class STEntry(
             return parts.joinToString(" — ") + probSuffix
         }
 
+        val tagCode = modTag.removePrefix("[").removeSuffix("]").trim()
+        val emoji = when (modTag) {
+            "[Magic]" -> "✨"
+            "[Rules]" -> "⚖️"
+            "[NPC]" -> "👤"
+            "[Locations]" -> "📍"
+            "[Factions]" -> "🏛️"
+            "[Lore]" -> "📜"
+            "[Secrets]" -> "🗝️"
+            "[Culture]" -> "🎭"
+            "[Speech]" -> "💬"
+            "[Flora/Fauna]" -> "🌿"
+            "[Items]" -> "⚔️"
+            "[Dynamics]" -> "🎲"
+            "[Hazards]" -> "⚠️"
+            else -> "📜"
+        }
+
         return when (style) {
             NamingTaxonomyStyle.BRACKETED -> {
-                "[${cat.code}] ${parts.joinToString(" — ")}$probSuffix"
+                "$modTag ${parts.joinToString(" — ")}$probSuffix"
             }
             NamingTaxonomyStyle.EMOJI -> {
-                "${cat.emoji} ${cat.code}: ${parts.joinToString(" — ")}$probSuffix"
+                "$emoji $tagCode: ${parts.joinToString(" — ")}$probSuffix"
             }
             NamingTaxonomyStyle.TREE -> {
-                "${cat.code} / ${parts.joinToString(" / ")}$probSuffix"
+                "$tagCode / ${parts.joinToString(" / ")}$probSuffix"
             }
         }
     }

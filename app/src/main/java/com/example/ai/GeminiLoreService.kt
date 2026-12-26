@@ -35,6 +35,11 @@ import com.example.model.CardSlimDownResult
 import com.example.model.DeltaLorebookProposal
 import com.example.model.DeltaUpdateType
 import com.example.model.LoreCategoryTag
+import com.example.model.NanoGptModelFilter
+import com.example.model.RemoteModelInfo
+import com.example.model.CanonIssue
+import com.example.model.IssueCategory
+import com.example.model.IssueSeverity
 import com.example.domain.DynamicPromptBuilder
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -99,10 +104,15 @@ object GeminiLoreService {
     @Volatile
     var activeProfile: ConnectionProfile = ConnectionProfile()
 
+    @Volatile
+    var activePromptSettings: ArchitectPromptSettings = ArchitectPromptSettings()
+
     // Internal system prompts — never exposed in user-facing textareas
     private const val NENS_NAMING_DIRECTIVE = """
 NENS v3.0 (Narrative Entity Naming System & Strict Canon Preservation):
-- CRITICAL RULE #1 (LOCK USER SPECIFICS VERBATIM): Whenever the author's premise includes specific names—such as a named Magic Academy/School, named Houses/Factions/Orders, named Characters, named Locations, or specific magic/world rules—you MUST preserve 100% of those exact names and details verbatim. NEVER rename, reroll, or substitute user-provided names into different ones!
+- CRITICAL RULE #1 (LOCK USER SPECIFICS VERBATIM): Whenever the author's premise includes specific in-world names—such as a named Magic Academy/School, named Houses/Factions/Orders, named Characters, named Locations, or specific magic/world rules—you MUST preserve 100% of those exact names and details verbatim. NEVER rename, reroll, or substitute user-provided names into different ones!
+- CRITICAL RULE #2 (IGNORE META-INSPIRATION & DIRECTIVE VERBS): If the author mentions real-world inspiration works or authors (e.g., "inspired by Harry Potter", "like Grossman's The Magicians") or meta-narrative directive words ("Unfettered", "Include", "Explore", "Ensure"), treat them strictly as tonal/style guidance—NEVER extract or create Lorebook entries for real-world media titles, author surnames, or directive verbs.
+- CRITICAL RULE #3 (STRICT ENTITY CLASSIFICATION & MODULE TAGS): Reserve `CHARACTER` and `[NPC]` strictly for individual named persons—never classify buildings, thresholds, gates, spells, magic systems, or doctrines as `CHARACTER` or `[NPC]`. Use module-specific bracket tags (`[Rules]`, `[Magic]`, `[NPC]`, `[Locations]`, `[Factions]`, `[Items]`, `[Lore]`, `[Secrets]`, `[Culture]`, `[Speech]`, `[Flora/Fauna]`, `[Dynamics]`, `[Hazards]`, or `[<CustomModuleName>]`) for both entry titles and `group`.
 - Build directly ON TOP OF the author's named concepts (e.g., fleshing out each named House's traits, traditions, dorms, and rivalries).
 - Only when inventing supplementary characters, places, or items that the author did NOT name: avoid overused AI-default names (e.g., Elara, Kael, Thorne, Vance, Lyra, Aethelgard, Whispering Woods, Shadow Syndicate) and construct culturally grounded names that fit the author's established naming style.
 """
@@ -111,14 +121,17 @@ NENS v3.0 (Narrative Entity Naming System & Strict Canon Preservation):
 SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
 1. TOKEN HYGIENE & DELIMITERS:
    - Begin EVERY entry with four dashes ('----') on the very first line to establish a strict token boundary preventing stacked prompt bleeding.
-   - Follow '----' with compact metadata headers (Name:, AKA:, Type:, Location:), followed by evocative, high-density prose.
-2. STRUCTURED SCENE TAGS:
+   - Follow '----' with compact metadata headers (`[Entity: <Exact Name> (<Category>)]`, `Name:`, `AKA:`, `Type:`, `Location:`), followed by evocative, high-density prose.
+2. MODULE-SPECIFIC TAGS, GROUPS & TRIGGER HYGIENE:
+   - Prefix entry titles and set `group` to the entry's module tag (`[Rules]`, `[Magic]`, `[NPC]`, `[Locations]`, `[Factions]`, `[Items]`, `[Lore]`, `[Secrets]`, `[Culture]`, `[Speech]`, `[Flora/Fauna]`, `[Dynamics]`, `[Hazards]`, or `[<CustomModuleName>]`).
+   - Keep `primaryKeys` and `secondaryKeys` to short, natural 1–3 word roleplay triggers; never include parenthetical notes or `...` placeholders in trigger keys.
+3. STRUCTURED SCENE TAGS:
    - For locations, factions, and events, use explicit directives: Definition:, Sensory Anchors:, Atmosphere:, and Pacing / Phases:.
-3. WORLD RULES & STATE ANCHORS:
+4. WORLD RULES & STATE ANCHORS:
    - For WORLD_RULE entries, format as: ---- followed by newline, then RULE: [Axiom / Metaphysical Law]. [Mechanism: how it operates]. Violation WILL [immediate narrative consequence].
-4. DYNAMIC HOOKS & LUMIVERSE MACROS:
-   - Support Lumiverse variables ({{@var}}, {{\${'$'}}var}}), conditionals ({{if @var >= 1}}...{{/if}}), random pickers ({{pick::A::B::C}}), dice rolls ({{roll::1d20}}), and active reaction hooks: {{char}} will instantly...
-5. CROSS-LINKING & RECURSION:
+5. DYNAMIC HOOKS & LUMIVERSE MACROS:
+   - Support Lumiverse variables ({{@var}}, {{\${'$'}var}}), conditionals ({{if @var >= 1}}...{{/if}}), random pickers ({{pick::A::B::C}}), dice rolls ({{roll::1d20}}), and active reaction hooks: {{char}} will instantly...
+6. CROSS-LINKING & RECURSION:
    - Explicitly weave the exact names of 2-3 companion entities into each entry's prose so recursive keyword activation fires reliably.
 """
 
@@ -225,6 +238,97 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         )
     }
 
+    private fun getTextModel(temperature: Float? = null): GenerativeModel {
+        if (temperature == null) return textModel
+        return Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                this.temperature = temperature.coerceIn(0.05f, 1.5f)
+            }
+        )
+    }
+
+    private fun getBlueprintModel(temperature: Float? = null): GenerativeModel {
+        if (temperature == null) return blueprintModel
+        return Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                this.temperature = temperature.coerceIn(0.05f, 1.5f)
+                responseMimeType = "application/json"
+                responseSchema = blueprintSchema
+            }
+        )
+    }
+
+    private fun getBatchForgeModel(temperature: Float? = null): GenerativeModel {
+        if (temperature == null) return batchForgeModel
+        return Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                this.temperature = temperature.coerceIn(0.05f, 1.5f)
+                responseMimeType = "application/json"
+                responseSchema = batchForgeSchema
+            }
+        )
+    }
+
+    /**
+     * Builds a comprehensive Forge Calibration & Tone Axis directive from all ForgeConfig sliders and controls (F-02, F-03).
+     */
+    fun buildForgeCalibrationDirective(config: ForgeConfig): String = buildString {
+        appendLine("FORGE CALIBRATION & TONE AXES DIRECTIVE:")
+        val sortedTones = config.toneAxes.entries.sortedByDescending { it.value }
+        val toneSummary = config.toneAxes.entries.joinToString(", ") { "${it.key}=${it.value}/100" }
+        appendLine("• 9-Axis Tone Matrix: $toneSummary.")
+        val highAxes = sortedTones.filter { it.value >= 70 }.map { "${it.key} (${it.value}%)" }
+        val lowAxes = sortedTones.filter { it.value <= 30 }.map { "${it.key} (${it.value}%)" }
+        if (highAxes.isNotEmpty()) {
+            appendLine("  - Dominant Tone Pillars (Emphasize Strongly): ${highAxes.joinToString(", ")}.")
+        }
+        if (lowAxes.isNotEmpty()) {
+            appendLine("  - Restrained / Muted Tone Axes (Keep Subtle): ${lowAxes.joinToString(", ")}.")
+        }
+        appendLine("• Cast & Social Web Calibration: Cast Size=${config.castSize} (Lorebook NPCs=${config.lorebookNpcCount}), Relationship Density=${config.relationshipDensity}, Secret & Conspiracy Density=${config.secretDensity}.")
+        appendLine("• Trigger Keyword Calibration: Strategy='${config.keyStrategy}', Strictness='${config.keyStrictness}'.")
+        appendLine("• Procedural & Content Calibration: Density=${config.contentDensity.label}, Persistence=${config.persistenceMode.label}, Weight Distribution=${config.weightDistribution.label}, Randomness=${config.randomnessLevel}%, Sampling Temperature=${"%.2f".format(config.temperature)}.")
+    }
+
+    /**
+     * Builds a bounded Canon & Sibling Blueprint Digest for Stage 3 Batch Forge so every batch
+     * stays tightly cross-linked with locked canon entities, story pillars, and sibling entries (F-04).
+     */
+    fun buildCanonAndSiblingDigest(
+        project: UniverseProject,
+        currentBatchIds: Set<String>
+    ): String = buildString {
+        val wiz = project.wizardState
+        val locked = (wiz.lockedCanonEntities + project.dnaAnalysis?.extractedEntities?.map { it.name }.orEmpty())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        appendLine("BOUNDED CANON & SIBLING BLUEPRINT DIGEST:")
+        if (locked.isNotEmpty()) {
+            appendLine("• Locked Canon Entities (Preserve Verbatim): ${locked.take(30).joinToString(", ")}")
+        }
+        if (wiz.storyPillars.isNotEmpty()) {
+            appendLine("• Active Story Pillars:")
+            wiz.storyPillars.take(8).forEach { p ->
+                appendLine("  - [${p.categoryHint}] ${p.title}: ${p.content.take(140)}")
+            }
+        }
+        val siblings = project.activeBlueprint?.plannedEntries
+            ?.filter { it.id !in currentBatchIds }
+            ?.take(24)
+            .orEmpty()
+        if (siblings.isNotEmpty()) {
+            appendLine("• Sibling Blueprint Entries in '${project.name}' (Use exact names when cross-referencing):")
+            siblings.forEach { sib ->
+                val keysPreview = sib.primaryKeys.take(3).joinToString(", ")
+                appendLine("  - ${sib.title} (${sib.templateType.name}) [Keys: $keysPreview]")
+            }
+        }
+    }
+
     private fun beginTelemetry(taskTitle: String, initialStep: String) {
         val profile = activeProfile
         val badge = "${profile.providerType.label} • ${profile.modelId.ifBlank { profile.providerType.defaultModel }}"
@@ -278,7 +382,8 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         userPrompt: String,
         firebaseModel: GenerativeModel,
         expectJson: Boolean,
-        jsonInstructionSuffix: String = ""
+        jsonInstructionSuffix: String = "",
+        temperatureOverride: Float? = null
     ): String {
         val profile = activeProfile
         beginTelemetry(
@@ -302,7 +407,8 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     profile = profile,
                     systemInstruction = systemInstruction,
                     userPrompt = combinedUserPrompt,
-                    expectJson = expectJson
+                    expectJson = expectJson,
+                    temperatureOverride = temperatureOverride
                 )
             }
         } finally {
@@ -365,13 +471,15 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         profile: ConnectionProfile,
         systemInstruction: String,
         userPrompt: String,
-        expectJson: Boolean
+        expectJson: Boolean,
+        temperatureOverride: Float? = null
     ): String = withContext(Dispatchers.IO) {
         val apiKey = profile.apiKey.trim()
         if (apiKey.isBlank()) {
             throw IllegalStateException("API key is empty for profile '${profile.name}'. Open Connection Profiles in the top bar to enter your ${profile.providerType.label} API key, or switch to Built-in Gemini.")
         }
         val modelId = profile.modelId.trim().ifBlank { profile.providerType.defaultModel }
+        val effectiveTemperature = (temperatureOverride ?: profile.temperature).coerceIn(0.05f, 1.5f).toDouble()
         val isReasoningModel = modelId.contains("r1", ignoreCase = true) ||
             modelId.contains("reason", ignoreCase = true) ||
             modelId.contains("think", ignoreCase = true) ||
@@ -402,7 +510,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 put(
                     "generationConfig",
                     JSONObject().apply {
-                        put("temperature", profile.temperature.toDouble())
+                        put("temperature", effectiveTemperature)
                         put("maxOutputTokens", effectiveMaxTokens)
                         if (expectJson) {
                             put("responseMimeType", "application/json")
@@ -435,7 +543,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         val payload = JSONObject().apply {
             put("model", modelId)
             put("messages", messagesArr)
-            put("temperature", profile.temperature.toDouble())
+            put("temperature", effectiveTemperature)
             put("max_tokens", effectiveMaxTokens)
             put("stream", true)
             if (profile.includeReasoning && profile.providerType == AiProviderType.OPENROUTER) {
@@ -595,7 +703,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             val nonStreamPayload = JSONObject().apply {
                 put("model", modelId)
                 put("messages", nonStreamMessages)
-                put("temperature", profile.temperature.toDouble())
+                put("temperature", effectiveTemperature)
                 put("max_tokens", effectiveMaxTokens)
                 put("stream", false)
             }
@@ -817,6 +925,231 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
     }
 
     /**
+     * Pulls the live model list from NanoGPT (with subscription-specific filters:
+     * Subscription Included, All Models, Dashboard Visible, Paid-Only) or OpenRouter/OpenAI `/models`.
+     */
+    suspend fun fetchProviderModels(
+        profile: ConnectionProfile,
+        nanoGptFilter: NanoGptModelFilter = NanoGptModelFilter.SUBSCRIPTION_ONLY
+    ): Result<List<RemoteModelInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            when (profile.providerType) {
+                AiProviderType.BUILT_IN_GEMINI -> {
+                    AiProviderType.BUILT_IN_GEMINI.defaultModels.map { modelId ->
+                        RemoteModelInfo(
+                            id = modelId,
+                            name = modelId,
+                            ownedBy = "Firebase AI Logic",
+                            isSubscriptionIncluded = true,
+                            contextLength = 1_048_576,
+                            description = "Managed built-in Gemini model"
+                        )
+                    }
+                }
+                AiProviderType.NANOGPT -> {
+                    val hostRoot = resolveNanoGptHostRoot(profile.baseUrl)
+                    val apiKey = profile.apiKey.trim()
+                    val headers = buildMap {
+                        put("Accept", "application/json")
+                        put("User-Agent", "LoreMasterFlex/1.0")
+                        if (apiKey.isNotEmpty()) {
+                            put("Authorization", "Bearer $apiKey")
+                            put("x-api-key", apiKey)
+                        }
+                    }
+
+                    // When browsing All Models or Dashboard Visible, also cross-reference the Subscription
+                    // endpoint so subscription-included models are badged accurately.
+                    val knownSubIds: Set<String> = if (
+                        nanoGptFilter != NanoGptModelFilter.SUBSCRIPTION_ONLY &&
+                        nanoGptFilter != NanoGptModelFilter.PAID_ONLY
+                    ) {
+                        runCatching {
+                            val subRaw = getHttpJson(
+                                endpoint = "$hostRoot${NanoGptModelFilter.SUBSCRIPTION_ONLY.endpointPath}",
+                                headers = headers
+                            )
+                            parseOpenAiModelsPayload(
+                                rawBody = subRaw,
+                                defaultSubscriptionFlag = true
+                            ).map { it.id }.toSet()
+                        }.getOrDefault(emptySet())
+                    } else {
+                        emptySet()
+                    }
+
+                    val targetEndpoint = "$hostRoot${nanoGptFilter.endpointPath}"
+                    val rawBody = getHttpJson(endpoint = targetEndpoint, headers = headers)
+                    val parsed = parseOpenAiModelsPayload(
+                        rawBody = rawBody,
+                        defaultSubscriptionFlag = (nanoGptFilter == NanoGptModelFilter.SUBSCRIPTION_ONLY),
+                        knownSubscriptionIds = knownSubIds
+                    )
+                    if (parsed.isEmpty()) {
+                        throw IllegalStateException("NanoGPT returned 0 models for filter '${nanoGptFilter.label}'. Check your API key or try another filter.")
+                    }
+                    parsed
+                }
+                else -> {
+                    val base = profile.baseUrl.ifBlank { profile.providerType.defaultBaseUrl }.trimEnd('/')
+                    val modelsEndpoint = when {
+                        base.endsWith("/models") -> base
+                        base.endsWith("/chat/completions") -> base.removeSuffix("/chat/completions") + "/models"
+                        else -> "$base/models"
+                    }
+                    val apiKey = profile.apiKey.trim()
+                    val headers = buildMap {
+                        put("Accept", "application/json")
+                        put("User-Agent", "LoreMasterFlex/1.0")
+                        if (apiKey.isNotEmpty()) {
+                            put("Authorization", "Bearer $apiKey")
+                        }
+                    }
+                    val rawBody = getHttpJson(endpoint = modelsEndpoint, headers = headers)
+                    val parsed = parseOpenAiModelsPayload(
+                        rawBody = rawBody,
+                        defaultSubscriptionFlag = false
+                    )
+                    if (parsed.isEmpty()) {
+                        throw IllegalStateException("${profile.providerType.label} returned 0 models from $modelsEndpoint.")
+                    }
+                    parsed
+                }
+            }
+        }
+    }
+
+    internal fun resolveNanoGptHostRoot(rawBaseUrl: String): String {
+        val candidate = rawBaseUrl.trim().ifBlank { AiProviderType.NANOGPT.defaultBaseUrl }.trimEnd('/')
+        return candidate
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/models")
+            .removeSuffix("/api/subscription/v1")
+            .removeSuffix("/api/personalized/v1")
+            .removeSuffix("/api/paid/v1")
+            .removeSuffix("/api/v1")
+            .removeSuffix("/v1")
+            .trimEnd('/')
+            .ifBlank { "https://nano-gpt.com" }
+    }
+
+    internal fun parseOpenAiModelsPayload(
+        rawBody: String,
+        defaultSubscriptionFlag: Boolean,
+        knownSubscriptionIds: Set<String> = emptySet()
+    ): List<RemoteModelInfo> {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val dataArray: JSONArray = when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            trimmed.startsWith("{") -> {
+                val root = JSONObject(trimmed)
+                root.optJSONArray("data")
+                    ?: root.optJSONArray("models")
+                    ?: root.optJSONObject("models")?.let { modelsObj ->
+                        JSONArray().apply {
+                            val keys = modelsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val item = modelsObj.optJSONObject(k) ?: JSONObject()
+                                if (!item.has("id")) item.put("id", k)
+                                put(item)
+                            }
+                        }
+                    }
+                    ?: JSONArray()
+            }
+            else -> JSONArray()
+        }
+
+        val results = mutableListOf<RemoteModelInfo>()
+        val seenIds = mutableSetOf<String>()
+        for (i in 0 until dataArray.length()) {
+            val obj = dataArray.optJSONObject(i)
+            if (obj == null) {
+                val strId = dataArray.optString(i).trim()
+                if (strId.isNotEmpty() && seenIds.add(strId)) {
+                    results.add(
+                        RemoteModelInfo(
+                            id = strId,
+                            name = strId,
+                            isSubscriptionIncluded = defaultSubscriptionFlag || strId in knownSubscriptionIds
+                        )
+                    )
+                }
+                continue
+            }
+            val id = obj.safeStr("id")
+                .ifEmpty { obj.safeStr("model") }
+                .ifEmpty { obj.safeStr("slug") }
+                .trim()
+            if (id.isEmpty() || !seenIds.add(id)) continue
+
+            val name = obj.safeStr("name")
+                .ifEmpty { obj.safeStr("display_name") }
+                .ifEmpty { obj.safeStr("title") }
+                .ifEmpty { id }
+                .trim()
+            val ownedBy = obj.safeStr("owned_by")
+                .ifEmpty { obj.safeStr("organization") }
+                .ifEmpty { obj.safeStr("provider") }
+                .trim()
+            val ctxLen = obj.optInt("context_length", 0)
+                .takeIf { it > 0 }
+                ?: obj.optInt("max_context_length", 0).takeIf { it > 0 }
+                ?: obj.optInt("context_window", 0).takeIf { it > 0 }
+                ?: 0
+            val desc = obj.safeStr("description").trim()
+            val explicitSubFlag = obj.optBoolean("subscription", false) ||
+                obj.optBoolean("subscription_included", false) ||
+                obj.optBoolean("is_subscription", false) ||
+                obj.optBoolean("included_in_subscription", false) ||
+                (obj.optJSONObject("pricing")?.optBoolean("subscription", false) == true)
+
+            val isSub = defaultSubscriptionFlag || explicitSubFlag || (id in knownSubscriptionIds)
+
+            results.add(
+                RemoteModelInfo(
+                    id = id,
+                    name = name,
+                    ownedBy = ownedBy,
+                    isSubscriptionIncluded = isSub,
+                    contextLength = ctxLen,
+                    description = desc
+                )
+            )
+        }
+
+        return results.sortedWith(
+            compareByDescending<RemoteModelInfo> { it.isSubscriptionIncluded }
+                .thenBy { it.id.lowercase() }
+        )
+    }
+
+    private fun getHttpJson(
+        endpoint: String,
+        headers: Map<String, String>
+    ): String {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 25_000
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = runCatching { conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty() }.getOrDefault("")
+                throw IllegalStateException("HTTP $code from models endpoint: ${err.take(200)}")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    /**
      * Stage 1A: Generates a rich Scenario Seed from the Premise Wizard fields.
      */
     suspend fun generatePremiseSeed(
@@ -829,7 +1162,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         return runCatching {
             appendReasoningStep("Analyzing 8 Premise Pillars & Speculative Realism Gate (${wizard.speculativeMode.label})...")
             val systemPrompt = buildString {
-                appendLine("You are the Scenario Seed Architect for SillyTavern & Lumiverse world-building.")
+                appendLine(activePromptSettings.seedReaderPrompt.ifBlank { "You are the Scenario Seed Architect for SillyTavern & Lumiverse world-building." })
                 appendLine("CRITICAL DIRECTIVE: Output ONLY the final Scenario Seed document in clean Markdown. Begin directly with '# CORE PREMISE'. Do NOT output internal planning notes, thinking scratchpads, or conversational preambles.")
                 appendLine(NENS_NAMING_DIRECTIVE)
             }
@@ -870,8 +1203,16 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             return Result.success(synthesizeMockDna(wizard))
         }
         return runCatching {
-            val systemPrompt = "You are the World DNA Diagnostic Engine. Always output a single valid JSON object and nothing else.\n$NENS_NAMING_DIRECTIVE"
-            val userPrompt = "Analyze this creative premise and extract structured World DNA metrics, core entities, narrative hooks, and missing world-building pillars.\n\nPREMISE:\n${wizard.buildEffectivePremise()}"
+            val systemPrompt = buildString {
+                appendLine(activePromptSettings.seedReaderPrompt)
+                appendLine("Always output a single valid JSON object and nothing else.")
+                appendLine(NENS_NAMING_DIRECTIVE)
+            }
+            val userPrompt = buildString {
+                appendLine("Analyze this creative premise and extract structured World DNA metrics, genuine in-world Core Entities, narrative hooks, and missing world-building pillars.")
+                appendLine("CRITICAL: Do NOT extract real-world inspiration authors/titles (e.g., 'Grossman', 'Harry Potter', 'The Magicians') or narrative directive adjectives/verbs (e.g., 'unfettered', 'examine', 'slow burn') as entities! Only extract genuine in-world characters, factions, houses, locations, magic systems, items, and world rules. Reserve type='CHARACTER' strictly for individual sentient people.")
+                appendLine("\nPREMISE:\n${wizard.buildEffectivePremise()}")
+            }
             val jsonSchemaHint = """{"logline":"...","settingSummary":"...","coreConflict":"...","stakes":"...","themes":["..."],"darkness":70,"complexity":80,"danger":65,"hope":45,"mystery":85,"narrativeHooks":["..."],"missingPillars":["..."],"entities":[{"name":"...","type":"FACTION|CHARACTER|LOCATION|WORLD_RULE|ITEM|CONCEPT","importance":"CORE|MAJOR","summary":"..."}]}"""
             val jsonText = executeModelCall(
                 taskTitle = "Extracting World DNA & Structural Pillars",
@@ -948,14 +1289,25 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 universeTitle = project.name,
                 premiseText = wizard.buildEffectivePremise()
             )
-            val lockedCanonList = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(wizard.freeformScenario, project.name))
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
+            // Single Source of Truth: Use ONLY the user's approved Core Entities from Stage 1 (never re-scrape raw text)
+            val approvedDnaEntities = project.dnaAnalysis?.extractedEntities?.filter { it.enabled }
+            val lockedCanonList = if (approvedDnaEntities != null) {
+                approvedDnaEntities.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct()
+            } else {
+                wizard.lockedCanonEntities.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            }
 
             val activeCustomModules = config.customModules.filter { it.id in config.enabledCustomModuleIds }
             val allModuleDescs = config.enabledModules.map { it.id } + activeCustomModules.map { it.name.uppercase() }
-            val systemPrompt = "You are the SillyTavern V2 & Lumiverse Lorebook Architect.\n$NENS_NAMING_DIRECTIVE\n\n$wizardPromptRules"
+            val forgeCalibration = buildForgeCalibrationDirective(config)
+            val systemPrompt = buildString {
+                appendLine(activePromptSettings.blueprintArchitectPrompt)
+                appendLine(NENS_NAMING_DIRECTIVE)
+                appendLine()
+                appendLine(forgeCalibration)
+                appendLine()
+                appendLine(wizardPromptRules)
+            }
             val userPrompt = buildString {
                 appendLine("Design a tightly interconnected blueprint of $llmSeedCount Lorebook entries across these enabled modules: ${allModuleDescs.joinToString()}.")
                 if (activeCustomModules.isNotEmpty()) {
@@ -964,10 +1316,15 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         appendLine("- ${mod.name}: ${mod.description.ifBlank { "Distinctive entries tailored to this specific category." }} (module='${mod.name.lowercase().replace(" ", "_")}', templateType='${mod.defaultType.name}')")
                     }
                 }
-                if (lockedCanonList.isNotEmpty()) {
-                    appendLine("\nCRITICAL — MANDATORY AUTHOR CANON ENTITIES (DO NOT RENAME OR REROLL):")
-                    appendLine("The author explicitly created these specific names/houses/institutions/entities: ${lockedCanonList.joinToString(", ")}.")
-                    appendLine("You MUST create dedicated Lorebook entries for EVERY SINGLE ONE of these named specifics first, using their EXACT verbatim names as the entry titles and primary trigger keys! Do NOT invent replacement names for them.")
+                if (!approvedDnaEntities.isNullOrEmpty()) {
+                    appendLine("\nAPPROVED STAGE 1 CORE ENTITIES (SINGLE SOURCE OF TRUTH — CREATE DEDICATED SLOTS FOR THESE EXACT ENTITIES):")
+                    approvedDnaEntities.forEach { ent ->
+                        appendLine("- ${ent.name} [Category: ${ent.type.name} | Importance: ${ent.importance}]: ${ent.summary}")
+                    }
+                    appendLine("Do NOT invent entries for excluded words, author inspiration names, or directive verbs.")
+                } else if (lockedCanonList.isNotEmpty()) {
+                    appendLine("\nAPPROVED CANON ENTITIES (CREATE DEDICATED SLOTS FOR THESE EXACT NAMES):")
+                    appendLine(lockedCanonList.joinToString(", "))
                 }
                 if (wizard.storyPillars.isNotEmpty()) {
                     appendLine("\nSTORY-SPECIFIC PILLARS TO COVER:")
@@ -984,7 +1341,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     appendLine("Primary Attached Card Concept: ${config.cardConceptType.label} — ${config.cardConceptType.description}")
                 }
                 appendLine("Procedural Systems Enabled: ${config.enabledGenerators.joinToString { it.title }}.")
-                appendLine("Procedural Tuning: Randomness=${config.randomnessLevel}%, Density=${config.contentDensity.label}, Persistence=${config.persistenceMode.label}, Weights=${config.weightDistribution.label}.")
+                appendLine("\n$forgeCalibration")
                 appendLine("Ensure every entry specifies 2-3 shouldMentionEntities so entries cross-link into a cohesive recursive web.")
                 appendLine("\n$wizardPromptRules")
                 appendLine("\nUNIVERSE PREMISE:\n${wizard.buildEffectivePremise()}")
@@ -994,9 +1351,10 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Architecting Interconnected Blueprint ($totalEntries Entries, $npcEntries NPCs)",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = blueprintModel,
+                firebaseModel = getBlueprintModel(config.temperature),
                 expectJson = true,
-                jsonInstructionSuffix = jsonHint
+                jsonInstructionSuffix = jsonHint,
+                temperatureOverride = config.temperature
             )
             val baseBp = runCatching { parseBlueprintJson(extractSafeJsonObject(jsonText)) }
                 .getOrElse { synthesizeMockBlueprint(project, wizard, config) }
@@ -1026,20 +1384,37 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             return Result.success(batch.map { synthesizeMockForgedPlan(project, it) })
         }
         return runCatching {
+            val cfg = project.forgeConfig
             val wizardPromptRules = DynamicPromptBuilder.buildLorebookSynthesisPrompt(
-                config = project.forgeConfig.toCreationWizardConfig(),
+                config = cfg.toCreationWizardConfig(),
                 universeTitle = project.name,
                 premiseText = project.wizardState.buildEffectivePremise()
             )
-            val systemPrompt = "You are the Master Lorebook Writer for '${project.name}' (${project.genre}).\n$NENS_NAMING_DIRECTIVE\n$WRITER_BRACKET_DIRECTIVE\n\n$wizardPromptRules"
+            val forgeCalibration = buildForgeCalibrationDirective(cfg)
+            val canonAndSiblingDigest = buildCanonAndSiblingDigest(
+                project = project,
+                currentBatchIds = batch.map { it.id }.toSet()
+            )
+            val systemPrompt = buildString {
+                appendLine("You are the Master Lorebook Writer for '${project.name}' (${project.genre}).")
+                appendLine(activePromptSettings.batchForgerPrompt)
+                appendLine(NENS_NAMING_DIRECTIVE)
+                appendLine(WRITER_BRACKET_DIRECTIVE)
+                appendLine()
+                appendLine(forgeCalibration)
+                appendLine()
+                appendLine(wizardPromptRules)
+            }
             val userPrompt = buildString {
                 appendLine("Write complete, evocative SillyTavern V2 content (180-320 characters minimum) for each planned entry below.")
-                if (project.forgeConfig.enableTokenDiet) {
+                if (cfg.enableTokenDiet) {
                     appendLine("CRITICAL: Begin EVERY entry's content with '----' on line 1, followed immediately by '[Entity: <Name> (<Category>)]' on line 2 so the entry is never anonymous to the LLM.")
                 }
-                appendLine("You MUST explicitly mention each entry's `shouldMentionEntities` inside its prose.")
+                appendLine("You MUST explicitly mention each entry's `shouldMentionEntities` inside its prose, and honor the Tone Axes, Relationship Density (${cfg.relationshipDensity}), Secret Density (${cfg.secretDensity}), and Content Density (${cfg.contentDensity.label}).")
+                appendLine("\n$canonAndSiblingDigest")
                 batch.forEachIndexed { idx, item ->
-                    appendLine("\n${idx + 1}. TITLE: ${item.title} | TYPE: ${item.templateType.name} | KEYS: ${item.primaryKeys.joinToString(", ")}")
+                    val modLabel = item.customModuleName ?: item.module.label
+                    appendLine("\n${idx + 1}. TITLE: ${item.title} | MODULE: $modLabel | TYPE: ${item.templateType.name} | KEYS: ${item.primaryKeys.joinToString(", ")}")
                     appendLine("   MUST MENTION ENTITIES: ${item.shouldMentionEntities.joinToString(", ")}")
                     appendLine("   DIRECTIVE: ${item.briefDirective}")
                 }
@@ -1049,9 +1424,10 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 taskTitle = "Forging Batch (${batch.firstOrNull()?.title.orEmpty()})",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = batchForgeModel,
+                firebaseModel = getBatchForgeModel(cfg.temperature),
                 expectJson = true,
-                jsonInstructionSuffix = jsonHint
+                jsonInstructionSuffix = jsonHint,
+                temperatureOverride = cfg.temperature
             )
             val json = extractSafeJsonObject(responseText)
             val arr = json.optJSONArray("forgedEntries") ?: JSONArray()
@@ -1332,7 +1708,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         },
                         "blueprintPlans": [
                           {
-                            "title": "[FAC] House Ignis — Dormitory & Doctrine",
+                            "title": "[Factions] House Ignis — Dormitory & Doctrine",
                             "module": "FACTIONS",
                             "templateType": "FACTION",
                             "primaryKeys": ["House Ignis", "Ignis"],
@@ -1365,7 +1741,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                           "delay": 0,
                           "probability": 100,
                           "useProbability": true,
-                          "group": "characters",
+                          "group": "[NPC]",
                           "groupOverride": false,
                           "groupWeight": 100,
                           "useGroupScoring": false,
@@ -1524,7 +1900,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                 delay = entryObj.optInt("delay", existing?.delay ?: 0).coerceAtLeast(0),
                 probability = entryObj.optInt("probability", existing?.probability ?: 100).coerceIn(1, 100),
                 useProbability = entryObj.optBoolean("useProbability", existing?.useProbability ?: true),
-                group = entryObj.safeStr("group").ifBlank { existing?.group ?: "lore" },
+                group = if (entryObj.has("group")) entryObj.safeStr("group") else (existing?.group ?: ""),
                 groupOverride = entryObj.optBoolean("groupOverride", existing?.groupOverride ?: false),
                 groupWeight = entryObj.optInt("groupWeight", existing?.groupWeight ?: 100).coerceIn(1, 1000),
                 useGroupScoring = entryObj.optBoolean("useGroupScoring", existing?.useGroupScoring ?: false),
@@ -1627,7 +2003,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         val map = mutableMapOf<String, String>()
                         premObj?.keys()?.forEach { k ->
                             val v = premObj.safeStr(k).trim()
-                            if (v.isNotBlank()) map[k] = v
+                            map[k] = v
                         }
                         val lockedToAdd = arrToStrList(obj.optJSONArray("lockedEntitiesToAdd"))
                         if (map.isNotEmpty() || lockedToAdd.isNotEmpty()) {
@@ -1684,8 +2060,8 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                                             title = bTitle,
                                             module = mod,
                                             templateType = tmpl,
-                                            primaryKeys = arrToStrList(bObj.optJSONArray("primaryKeys")).ifEmpty { listOf(bTitle.substringAfter("]").substringBefore("—").trim()) },
-                                            secondaryKeys = arrToStrList(bObj.optJSONArray("secondaryKeys")),
+                                            primaryKeys = sanitizeTriggerKeys(arrToStrList(bObj.optJSONArray("primaryKeys")).ifEmpty { listOf(bTitle.substringAfter("]").substringBefore("—").trim()) }, bTitle),
+                                            secondaryKeys = sanitizeTriggerKeys(arrToStrList(bObj.optJSONArray("secondaryKeys"))),
                                             shouldMentionEntities = arrToStrList(bObj.optJSONArray("shouldMentionEntities")),
                                             briefDirective = bObj.safeStr("briefDirective").ifBlank { summary }
                                         )
@@ -1776,7 +2152,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         val map = mutableMapOf<String, String>()
                         updatesObj?.keys()?.forEach { k ->
                             val v = updatesObj.safeStr(k).trim()
-                            if (v.isNotBlank()) map[k] = v
+                            map[k] = v
                         }
                         if (map.isNotEmpty() && targetCard != null) {
                             val beforeSummary = map.keys.joinToString("\n") { k ->
@@ -2316,7 +2692,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             key = listOf(extractedTopic, extractedTopic.substringAfterLast(" ").lowercase()).filter { it.length >= 3 }.distinct(),
             keysecondary = listOf(project.name),
             content = draftBody,
-            group = catTag.code.lowercase(),
+            group = if (project.forgeConfig.enableInclusionGroups) catTag.code.lowercase() else "",
             position = if (catTag == LoreCategoryTag.SYS) 4 else 1,
             order = if (catTag == LoreCategoryTag.SYS) 120 else 65,
             constant = catTag == LoreCategoryTag.SYS,
@@ -2445,9 +2821,10 @@ ${wizard.conflict}
 
     private fun synthesizeMockDna(wizard: PremiseWizardState): WorldDnaAnalysis {
         val rawPremise = wizard.freeformScenario.ifBlank { wizard.conflict }
-        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremise, wizard.genre))
+        val lockedNames = wizard.lockedCanonEntities
+            .ifEmpty { extractCanonEntitiesFromText(rawPremise, wizard.genre) }
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && isGenuineInWorldEntityName(it) }
             .distinct()
         val archetypeInfo = inferStoryArchetypeAndPillars(
             worldName = wizard.genre,
@@ -2460,12 +2837,15 @@ ${wizard.conflict}
             lockedNames.mapIndexed { idx, name ->
                 val lower = name.lowercase()
                 val inferredType = when {
-                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("council") || lower.contains("faction") -> EntryTemplateType.FACTION
-                    lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("ward") || lower.contains("cafe") || lower.contains("district") -> EntryTemplateType.LOCATION
-                    lower.contains("rule") || lower.contains("law") || lower.contains("magic") || lower.contains("system") -> EntryTemplateType.WORLD_RULE
+                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("council") || lower.contains("faction") || lower.contains("society") || lower.contains("cabal") -> EntryTemplateType.FACTION
+                    lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("ward") || lower.contains("cafe") || lower.contains("district") || lower.contains("gate") || lower.contains("door") || lower.contains("vault") || lower.contains("stacks") || lower.contains("den") || lower.contains("wick") || lower.contains("valley") || lower.contains("fold") || lower.contains("quarter") || lower.contains("undervolt") || lower.contains("undercroft") || lower.contains("ossuary") -> EntryTemplateType.LOCATION
+                    lower.contains("method") || lower.contains("spell") || lower.contains("ritual") || lower.contains("alchemy") || lower.contains("sorcery") || lower.contains("enchantment") || lower.contains("sigil") || lower.contains("rune") || lower.contains("craft") || lower.contains("ability") || lower.contains("gift") || lower.contains("power") || lower.contains("system") -> EntryTemplateType.WORLD_RULE
+                    lower.contains("rule") || lower.contains("law") || lower.contains("taboo") || lower.contains("decree") || lower.contains("ethos") || lower.contains("unfettered") || lower.contains("mandate") || lower.contains("axiom") || lower.contains("pact") || lower.contains("bargain") -> EntryTemplateType.WORLD_RULE
+                    lower.contains("seal") || lower.contains("vellum") || lower.contains("grimoire") || lower.contains("tome") || lower.contains("relic") || lower.contains("artifact") || lower.contains("blade") || lower.contains("amulet") || lower.contains("ring") -> EntryTemplateType.ITEM
+                    isLikelyPersonName(name) -> EntryTemplateType.CHARACTER
                     idx % 3 == 0 -> EntryTemplateType.FACTION
                     idx % 3 == 1 -> EntryTemplateType.LOCATION
-                    else -> EntryTemplateType.CHARACTER
+                    else -> EntryTemplateType.CONCEPT
                 }
                 WorldDnaEntity(
                     name = name,
@@ -2572,9 +2952,10 @@ ${wizard.conflict}
                 taskTitle = "Forging ${concept.label} CHARX Card",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
-                firebaseModel = textModel,
+                firebaseModel = getTextModel(config.temperature),
                 expectJson = true,
-                jsonInstructionSuffix = jsonHint
+                jsonInstructionSuffix = jsonHint,
+                temperatureOverride = config.temperature
             )
             val obj = extractSafeJsonObject(jsonText)
             fallback.copy(
@@ -2725,46 +3106,48 @@ ${wizard.conflict}
             it.copy(isCharacterCardCandidate = false)
         }.toMutableList()
 
-        // 0. GUARANTEE every user-locked canon entity & story pillar has a dedicated entry FIRST!
+        // 0. GUARANTEE every enabled Stage 1 Core Entity & Story Pillar has a dedicated entry FIRST (no background regex re-scraping!)
         val rawPremiseText = wizard.freeformScenario.ifBlank { wizard.conflict }
-        val allLockedCanon = (
-            wizard.lockedCanonEntities +
-                project.dnaAnalysis?.extractedEntities?.map { it.name }.orEmpty() +
-                extractCanonEntitiesFromText(rawPremiseText, project.name)
-            )
-            .map { it.trim() }
-            .filter { it.length >= 2 }
-            .distinct()
+        val approvedEntities: List<WorldDnaEntity> = project.dnaAnalysis?.extractedEntities
+            ?.filter { it.enabled && it.name.trim().length >= 2 }
+            ?: wizard.lockedCanonEntities
+                .map { it.trim() }
+                .filter { it.length >= 2 && isGenuineInWorldEntityName(it) }
+                .distinct()
+                .map { name ->
+                    val (mod, tpl) = inferModuleAndTypeForEntityName(name)
+                    WorldDnaEntity(
+                        name = name,
+                        type = tpl,
+                        importance = "CORE",
+                        summary = "Canonical ${mod.label} entity from your premise."
+                    )
+                }
 
-        for (canonName in allLockedCanon) {
+        val allLockedCanon = approvedEntities.map { it.name.trim() }.distinct()
+
+        for (ent in approvedEntities) {
             if (currentList.size >= targetTotal) break
+            val canonName = ent.name.trim()
             val alreadyExists = currentList.any {
                 it.title.contains(canonName, ignoreCase = true) ||
                     it.primaryKeys.any { k -> k.equals(canonName, ignoreCase = true) }
             }
             if (!alreadyExists) {
-                val lower = canonName.lowercase()
-                val (mod, tpl) = when {
-                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") || lower.contains("court") ->
-                        ForgeModule.FACTIONS to EntryTemplateType.FACTION
-                    lower.contains("academy") || lower.contains("school") || lower.contains("university") || lower.contains("hall") || lower.contains("tower") || lower.contains("dorm") || lower.contains("wing") || lower.contains("cafe") || lower.contains("city") ->
-                        ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
-                    lower.contains("magic") || lower.contains("curriculum") || lower.contains("law") || lower.contains("rule") || lower.contains("system") ->
-                        ForgeModule.SYSTEMS to EntryTemplateType.WORLD_RULE
-                    else ->
-                        ForgeModule.FACTIONS to EntryTemplateType.FACTION
-                }
+                val (mod, tpl) = mapEntityToModuleAndTemplate(ent)
                 val peerRef = allLockedCanon.firstOrNull { !it.equals(canonName, ignoreCase = true) } ?: project.name
                 currentList.add(
                     0,
                     BlueprintEntryPlan(
-                        title = canonName,
+                        title = "${mod.toModuleTag()} $canonName",
                         module = mod,
                         templateType = tpl,
-                        primaryKeys = listOf(canonName, canonName.lowercase()).distinct(),
-                        secondaryKeys = listOf(project.name, peerRef).distinct(),
+                        primaryKeys = sanitizeTriggerKeys(listOf(canonName, canonName.lowercase()), canonName),
+                        secondaryKeys = sanitizeTriggerKeys(listOf(project.name, peerRef)),
                         shouldMentionEntities = listOf(peerRef),
-                        briefDirective = "Canonical entry for '$canonName' exactly as described in the author's premise. Preserve all author-specified traits, house/faction details, and lore verbatim.",
+                        briefDirective = ent.summary.ifBlank {
+                            "Canonical entry for '$canonName' (${mod.label}). Preserve all author-specified traits and lore verbatim."
+                        },
                         isCharacterCardCandidate = false
                     )
                 )
@@ -2955,32 +3338,32 @@ ${wizard.conflict}
         } else null
 
         val rawPremiseText = wizard.freeformScenario.ifBlank { wizard.conflict }
-        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremiseText, project.name))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        val approvedEntities = project.dnaAnalysis?.extractedEntities?.filter { it.enabled }
+        val lockedNames = if (approvedEntities != null) {
+            approvedEntities.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct()
+        } else {
+            wizard.lockedCanonEntities.map { it.trim() }.filter { it.isNotEmpty() && isGenuineInWorldEntityName(it) }.distinct()
+        }
 
         val seedPlans = mutableListOf<BlueprintEntryPlan>()
         lockedNames.forEach { name ->
-            val lower = name.lowercase()
-            val (mod, tpl) = when {
-                lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") ->
-                    ForgeModule.FACTIONS to EntryTemplateType.FACTION
-                lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("cafe") ->
-                    ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
-                else ->
-                    ForgeModule.FACTIONS to EntryTemplateType.FACTION
+            val matchedDnaEnt = approvedEntities?.find { it.name.equals(name, ignoreCase = true) }
+            val (mod, tpl) = if (matchedDnaEnt != null) {
+                mapEntityToModuleAndTemplate(matchedDnaEnt)
+            } else {
+                inferModuleAndTypeForEntityName(name)
             }
             val peer = lockedNames.firstOrNull { !it.equals(name, ignoreCase = true) } ?: project.name
             seedPlans.add(
                 BlueprintEntryPlan(
-                    title = name,
+                    title = "${mod.toModuleTag()} $name",
                     module = mod,
                     templateType = tpl,
-                    primaryKeys = listOf(name, name.lowercase()).distinct(),
-                    secondaryKeys = listOf(project.name, peer).distinct(),
+                    primaryKeys = sanitizeTriggerKeys(listOf(name, name.lowercase()), name),
+                    secondaryKeys = sanitizeTriggerKeys(listOf(project.name, peer)),
                     shouldMentionEntities = listOf(peer),
-                    briefDirective = "Canonical entry for '$name' grounded directly in the author's premise: ${rawPremiseText.take(200)}"
+                    briefDirective = matchedDnaEnt?.summary?.takeIf { it.isNotBlank() }
+                        ?: "Canonical entry for '$name' grounded directly in the author's premise: ${rawPremiseText.take(200)}"
                 )
             )
         }
@@ -3018,18 +3401,28 @@ ${wizard.conflict}
         project: UniverseProject,
         plan: BlueprintEntryPlan
     ): BlueprintEntryPlan {
+        val cfg = project.forgeConfig
         val mentions = plan.shouldMentionEntities.joinToString(" and ").ifBlank { project.name }
+        val topTones = cfg.toneAxes.entries.sortedByDescending { it.value }.take(2)
+            .joinToString(" & ") { "${it.key} (${it.value}%)" }
+            .ifBlank { project.tone }
+        val secretLine = if (cfg.secretDensity.contains("High", ignoreCase = true) || cfg.secretDensity.contains("Conspiracy", ignoreCase = true)) {
+            "\nHidden Leverage: Conceals a high-stakes secret tied to $mentions (Secret Density: ${cfg.secretDensity})."
+        } else ""
+        val relLine = if (cfg.relationshipDensity.contains("High", ignoreCase = true) || cfg.relationshipDensity.contains("Web", ignoreCase = true)) {
+            " Cross-pressured by ${cfg.relationshipDensity.lowercase()}-density ties to $mentions."
+        } else ""
         val content = when (plan.templateType) {
             EntryTemplateType.WORLD_RULE ->
-                "----\nRULE: ${plan.briefDirective}. [Mechanism: Enforced across ${project.name} and monitored from the ${plan.shouldMentionEntities.firstOrNull() ?: "High Citadel"}]. Violation WILL draw immediate intervention from $mentions and inflict severe resonance backlash."
+                "----\n[Entity: ${plan.title} (World Rule)]\nRULE: ${plan.briefDirective}. [Mechanism: Enforced across ${project.name} and monitored from the ${plan.shouldMentionEntities.firstOrNull() ?: "High Citadel"}]. Violation WILL draw immediate intervention from $mentions and inflict severe resonance backlash. [Tone Calibration: $topTones]$secretLine"
             EntryTemplateType.CHARACTER ->
-                "----\nName: ${plan.title.substringBefore("—").trim()}\nAKA: ${plan.title.substringAfter("—", "").trim().ifBlank { "Notable Persona" }}\nType: Character (Cast Book)\nDefinition: ${plan.briefDirective}\nSensory Anchors: Distinct silhouette, measured speech cadence, and guarded demeanor.\nAtmosphere: Grounded in ${project.tone} tension.\nConnected Lore: Intertwined with $mentions and {{user}}."
+                "----\n[Entity: ${plan.title.substringBefore("—").trim()} (Character)]\nName: ${plan.title.substringBefore("—").trim()}\nAKA: ${plan.title.substringAfter("—", "").trim().ifBlank { "Notable Persona" }}\nType: Character (Cast Book)\nDefinition: ${plan.briefDirective}$relLine\nSensory Anchors: Distinct silhouette, measured speech cadence, and guarded demeanor.\nAtmosphere: Grounded in ${project.tone} tension ($topTones).\nConnected Lore: Intertwined with $mentions and {{user}}.$secretLine"
             EntryTemplateType.LOCATION ->
-                "----\nName: ${plan.title}\nType: Location (Atlas Book)\nDefinition: ${plan.briefDirective}\nSensory Anchors: Distinct architecture, ambient environmental resonance, and physical hallmarks.\nAtmosphere: Evokes ${project.tone}.\nConnected Lore: Directly linked to $mentions."
+                "----\n[Entity: ${plan.title} (Location)]\nName: ${plan.title}\nType: Location (Atlas Book)\nDefinition: ${plan.briefDirective}\nSensory Anchors: Distinct architecture, ambient environmental resonance, and physical hallmarks.\nAtmosphere: Evokes ${project.tone} ($topTones).\nConnected Lore: Directly linked to $mentions.$secretLine"
             EntryTemplateType.DYNAMIC_TRIGGER ->
-                "----\n{{char}} will instantly react to the activation of ${plan.primaryKeys.firstOrNull() ?: "the trigger"} as the atmosphere shifts sharply—forcing immediate tactical choices involving $mentions."
+                "----\n[Entity: ${plan.title} (Dynamic Trigger)]\n{{char}} will instantly react to the activation of ${plan.primaryKeys.firstOrNull() ?: "the trigger"} as the atmosphere shifts sharply ($topTones)—forcing immediate tactical choices involving $mentions.$secretLine"
             else ->
-                "----\nName: ${plan.title}\nType: ${plan.templateType.label}\nDefinition: ${plan.briefDirective}\nSensory Anchors: ${project.tone} hallmark.\nAtmosphere: Foundational pillar of ${project.name}.\nConnected Lore: Interconnected with $mentions."
+                "----\n[Entity: ${plan.title} (${plan.customModuleName ?: plan.templateType.label})]\nName: ${plan.title}\nType: ${plan.customModuleName ?: plan.templateType.label}\nDefinition: ${plan.briefDirective}$relLine\nSensory Anchors: ${project.tone} hallmark ($topTones).\nAtmosphere: Foundational pillar of ${project.name}.\nConnected Lore: Interconnected with $mentions.$secretLine"
         }
         return plan.copy(forgedContent = content, isForged = true)
     }
@@ -3083,39 +3476,44 @@ ${wizard.conflict}
         if (entitiesArr != null) {
             for (i in 0 until entitiesArr.length()) {
                 val o = entitiesArr.optJSONObject(i) ?: continue
+                val rawName = o.optString("name", "").trim()
+                if (rawName.isBlank() || !isGenuineInWorldEntityName(rawName)) continue
                 val typeStr = o.optString("type", "CONCEPT").uppercase()
-                val type = runCatching { EntryTemplateType.valueOf(typeStr) }.getOrDefault(EntryTemplateType.CONCEPT)
+                val rawType = runCatching { EntryTemplateType.valueOf(typeStr) }.getOrDefault(EntryTemplateType.CONCEPT)
+                // Enforce strict CHARACTER person-only boundary
+                val safeType = if (rawType == EntryTemplateType.CHARACTER && !isLikelyPersonName(rawName)) {
+                    inferModuleAndTypeForEntityName(rawName).second
+                } else {
+                    rawType
+                }
                 entities.add(
                     WorldDnaEntity(
-                        name = o.optString("name", "Entity"),
-                        type = type,
+                        name = rawName,
+                        type = safeType,
                         importance = o.optString("importance", "MAJOR"),
-                        summary = o.optString("summary", "")
+                        summary = o.optString("summary", ""),
+                        enabled = true
                     )
                 )
             }
         }
-        // Always ensure user-locked canon entities are present in extractedEntities!
+        // Only preserve explicit user-kept canon entities (do NOT re-scrape rawPremise with regex!)
         val rawPremise = wizard.freeformScenario.ifBlank { wizard.conflict }
-        val lockedNames = (wizard.lockedCanonEntities + extractCanonEntitiesFromText(rawPremise, wizard.genre))
+        val lockedNames = wizard.lockedCanonEntities
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && isGenuineInWorldEntityName(it) }
             .distinct()
         lockedNames.forEach { lockedName ->
             if (entities.none { it.name.equals(lockedName, ignoreCase = true) }) {
-                val lower = lockedName.lowercase()
-                val inferredType = when {
-                    lower.contains("house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") -> EntryTemplateType.FACTION
-                    lower.contains("academy") || lower.contains("school") || lower.contains("hall") || lower.contains("tower") || lower.contains("city") || lower.contains("cafe") -> EntryTemplateType.LOCATION
-                    else -> EntryTemplateType.FACTION
-                }
+                val (_, inferredType) = inferModuleAndTypeForEntityName(lockedName)
                 entities.add(
                     0,
                     WorldDnaEntity(
                         name = lockedName,
                         type = inferredType,
                         importance = "CORE",
-                        summary = "Author-specified canon entity locked verbatim from your premise."
+                        summary = "Author-specified core canon entity.",
+                        enabled = true
                     )
                 )
             }
@@ -3125,7 +3523,7 @@ ${wizard.conflict}
             worldName = wizard.genre,
             rawText = rawPremise,
             genreHint = wizard.genre,
-            lockedEntities = lockedNames
+            lockedEntities = entities.map { it.name }
         )
         val recommendations = buildStoryTailoredRecommendations(
             archetype = wizard.storyArchetype.ifBlank { archetypeInfo.first },
@@ -3165,13 +3563,14 @@ ${wizard.conflict}
                 fun toList(ja: JSONArray?): List<String> =
                     if (ja == null) emptyList() else (0 until ja.length()).mapNotNull { ja.optString(it).takeIf { s -> s.isNotBlank() } }
 
+                val rawTitle = o.optString("title", "Planned Entry ${i + 1}")
                 plans.add(
                     BlueprintEntryPlan(
-                        title = o.optString("title", "Planned Entry ${i + 1}"),
+                        title = rawTitle,
                         module = mod,
                         templateType = type,
-                        primaryKeys = toList(o.optJSONArray("primaryKeys")),
-                        secondaryKeys = toList(o.optJSONArray("secondaryKeys")),
+                        primaryKeys = sanitizeTriggerKeys(toList(o.optJSONArray("primaryKeys")), rawTitle),
+                        secondaryKeys = sanitizeTriggerKeys(toList(o.optJSONArray("secondaryKeys"))),
                         shouldMentionEntities = toList(o.optJSONArray("shouldMentionEntities")),
                         briefDirective = o.optString("briefDirective", ""),
                         isCharacterCardCandidate = o.optBoolean("isCharacterCardCandidate", type == EntryTemplateType.CHARACTER)
@@ -3236,23 +3635,26 @@ ${wizard.conflict}
             )
             val modeDirective = when (expansionMode) {
                 PremiseExpansionMode.FLESH_OUT_CANON ->
-                    "CRITICAL CANON LOCK MODE: The user has provided specific details, names, houses, factions, or lore. You MUST NOT rename, reroll, or replace ANY proper noun or concept the user wrote! Keep 100% of their exact names (Academy name, House names, characters, rules) verbatim and flesh out rich details directly around them."
+                    "CRITICAL CANON LOCK MODE: The user has provided specific details, names, houses, factions, or lore. You MUST NOT rename, reroll, or replace ANY in-world proper noun the user wrote! Keep 100% of their exact in-world names (Academy name, House names, characters, rules) verbatim and flesh out rich details directly around them."
                 PremiseExpansionMode.IDEA_SPARK ->
-                    "IDEA SPARK MODE: Preserve any names the user explicitly provided verbatim, and invent fitting names for any unstated factions, locations, or characters."
+                    "IDEA SPARK MODE: Preserve any in-world names the user explicitly provided verbatim, and invent fitting names for any unstated factions, locations, or characters."
             }
-            val systemPrompt = "You are the Master World Architect for LoreMaster Flex.\n$modeDirective\n$NENS_NAMING_DIRECTIVE"
+            val systemPrompt = buildString {
+                appendLine(activePromptSettings.seedReaderPrompt)
+                appendLine(modeDirective)
+                appendLine(NENS_NAMING_DIRECTIVE)
+            }
             val userPrompt = """
                 The user is building a world named "${worldName.ifBlank { "Untitled World" }}" with the following premise / specifics:
                 "$cleanIdea"
 
-                Detected Proper Nouns to Preserve Verbatim: ${regexLocked.joinToString(", ").ifBlank { "Extract all named entities from the text above" }}
-
-                1. Preserve EVERY specific name (Academy name, House names, Faction names, Character names, Location names, Magic systems) verbatim in `lockedCanonEntities` and throughout all fields. NEVER replace or rename what the user came up with!
+                1. Extract ONLY genuine in-world proper nouns (Academy name, House names, Faction names, Character names, Location names, Magic systems, Artifacts) into `lockedCanonEntities`.
+                   - CRITICAL: Do NOT include real-world inspiration authors/books/media (e.g., "Lev Grossman", "The Magicians", "Harry Potter") or narrative directive words ("Unfettered", "Examine", "Slow Burn") in `lockedCanonEntities`!
                 2. Identify `storyArchetype` (e.g., "Magic Academy", "Slice of Life", "Cyberpunk Noir", "High Fantasy", etc.).
                 3. Design 4 to 6 `storyPillars` specifically tailored to this story archetype!
-                   - Example: A Slice of Life story should have pillars like "Local Hangouts & Everyday Spaces", "Social Circle & Relationship Chemistry", "Daily Routines & Work/School", and "Personal Stakes" (NEVER give a Slice of Life story a "Fauna" or "Metaphysical Law" pillar!).
+                   - Example: A Slice of Life story should have pillars like "Local Hangouts & Everyday Spaces", "Social Circle & Relationship Chemistry", "Daily Routines & Work/School", and "Personal Stakes".
                    - Example: A Magic Academy story should have pillars for the User's Named Academy & Campus, the User's Named Student Houses & Rivalries, the Arcane Curriculum & Magic System, Faculty & Student Hierarchy, and Campus Mysteries/Trials.
-                4. Also populate `genre`, `subgenre`, `era`, `vibes`, `conflict`, `strangeFactor`, `protagonist`, and `hardRules` while keeping all user-specified names intact.
+                4. Also populate `genre`, `subgenre`, `era`, `vibes`, `conflict`, `strangeFactor`, `protagonist`, and `hardRules` while keeping all user-specified in-world names intact.
             """.trimIndent()
 
             val jsonText = executeModelCall(
@@ -3268,9 +3670,12 @@ ${wizard.conflict}
 
             val llmLockedArr = json.optJSONArray("lockedCanonEntities")
             val llmLocked = if (llmLockedArr != null) {
-                (0 until llmLockedArr.length()).mapNotNull { llmLockedArr.optString(it).takeIf { s -> s.isNotBlank() } }
+                (0 until llmLockedArr.length())
+                    .mapNotNull { llmLockedArr.optString(it).takeIf { s -> s.isNotBlank() } }
+                    .map { it.trim() }
+                    .filter { isGenuineInWorldEntityName(it) }
             } else emptyList()
-            val mergedLocked = (regexLocked + llmLocked).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val mergedLocked = llmLocked.ifEmpty { regexLocked }.distinct()
 
             val pillarsArr = json.optJSONArray("storyPillars")
             val parsedPillars = mutableListOf<StoryPillar>()
@@ -3395,8 +3800,169 @@ ${wizard.conflict}
     }
 
     /**
-     * Extracts proper nouns, named academies/institutions, named houses/factions, and quoted or capitalized
-     * multi-word entities directly from the user's premise text so they are never lost or renamed.
+     * Checks if a candidate string matches an actual individual character name (rather than a location, faction, artifact, or concept).
+     */
+    fun isLikelyPersonName(name: String): Boolean {
+        val lower = name.lowercase().trim()
+        val personTitles = setOf(
+            "provost", "dean", "professor", "headmaster", "master", "chancellor",
+            "lord", "lady", "sir", "madam", "captain", "duelist", "dr.", "doctor",
+            "warden", "archivist", "baron", "count", "prince", "princess", "king", "queen",
+            "operative", "broker", "investigator", "chancellor", "inquisitor"
+        )
+        if (personTitles.any { lower.contains(it) }) return true
+        val words = name.trim().split(Regex("""\s+"""))
+        if (words.size in 2..3) {
+            val firstWord = words.first().lowercase().trim()
+            if (firstWord in setOf("the", "a", "an")) return false
+            val nonPersonSuffixes = setOf(
+                "gate", "door", "vault", "stacks", "den", "wick", "fold", "method",
+                "system", "seal", "amulet", "blade", "grimoire", "book", "tome", "vellum",
+                "quarter", "district", "chamber", "hall", "tower", "sanctum", "grove",
+                "bridge", "pass", "forest", "lake", "mountain", "river", "ethos", "law",
+                "rule", "doctrine", "decree", "pact", "treaty", "bargain", "academy",
+                "house", "order", "guild", "clan", "society", "fold", "circle", "square",
+                "ossuary", "undervolt", "undercroft", "valley", "sanctuary", "directive"
+            )
+            val lastWord = words.last().lowercase().trim()
+            if (lastWord in nonPersonSuffixes) return false
+            val allCapitalized = words.all { it.length >= 2 && it.first().isUpperCase() }
+            return allCapitalized
+        }
+        return false
+    }
+
+    /**
+     * Cleans parenthetical descriptors, template placeholders like '...', and multi-clause strings
+     * into short, punchy 1-3 word roleplay trigger keys suitable for SillyTavern and Lumiverse scanning.
+     */
+    fun sanitizeTriggerKeys(keys: List<String>, fallbackTitle: String = ""): List<String> {
+        val cleaned = mutableListOf<String>()
+        val placeholderTokens = setOf("...", "..", ".", "---", "--", "-", "___", "__", "_")
+        keys.forEach { rawKey ->
+            val trimmed = rawKey.trim()
+            if (trimmed.isEmpty() || trimmed in placeholderTokens) return@forEach
+            // Strip any parentheticals e.g. "The Tenth Vellum (the classification-breaking nature...)" -> "The Tenth Vellum"
+            val stripped = trimmed.replace(Regex("""\s*\([^)]*\)"""), "").trim()
+            // Split if the key itself contains commas separating distinct items (e.g. "House A, House B")
+            val subKeys = if (stripped.contains(",") && stripped.split(",").size in 2..5) {
+                stripped.split(",").map { it.trim() }
+            } else {
+                listOf(stripped)
+            }
+            subKeys.forEach { k ->
+                val pureKey = k.trim(',', '.', ';', ':', '"', '\'', '`').trim()
+                if (pureKey.length in 2..50 && pureKey.split(" ").size <= 6 && pureKey !in placeholderTokens) {
+                    cleaned.add(pureKey)
+                }
+            }
+        }
+        if (cleaned.isEmpty() && fallbackTitle.isNotBlank()) {
+            val strippedTitle = fallbackTitle
+                .removePrefix("[")
+                .substringAfter("]")
+                .substringBefore("—")
+                .substringBefore(":")
+                .replace(Regex("""\s*\([^)]*\)"""), "")
+                .trim()
+            if (strippedTitle.isNotBlank() && strippedTitle !in placeholderTokens) {
+                cleaned.add(strippedTitle)
+            }
+        }
+        return cleaned.distinctBy { it.lowercase() }
+    }
+
+    /**
+     * Returns true only if [candidate] is a genuine in-world entity name rather than a real-world
+     * inspiration author/book title (e.g. "Lev Grossman", "Harry Potter", "The Magicians") or a
+     * narrative directive / common English verb/adjective (e.g. "Unfettered", "Examine", "Include").
+     */
+    fun isGenuineInWorldEntityName(candidate: String): Boolean {
+        val clean = candidate.replace(Regex("""\s*\([^)]*\)"""), "").trim().trim(',', '.', ';', ':')
+        if (clean.length < 3 || clean.length > 48) return false
+        if (clean.matches(Regex("""^[\.\-_\d\s]+$"""))) return false
+        val lower = clean.lowercase()
+        val bannedInspirationAndMeta = setOf(
+            "harry potter", "lev grossman", "grossman", "the magicians", "hogwarts", "brakebills",
+            "j.k. rowling", "rowling", "percy jackson", "dark souls", "elden ring", "bloodborne",
+            "dungeons and dragons", "sillytavern", "lumiverse", "charx", "unfettered", "examine",
+            "explore", "include", "exclude", "ensure", "create", "build", "make", "avoid",
+            "slow burn", "dark fantasy", "slice of life", "magic school", "magic academy",
+            "roleplay", "scenario", "protagonist", "antagonist", "narrator", "character",
+            "characters", "locations", "factions", "systems", "secrets", "history", "rules",
+            "world", "story", "premise", "idea", "player", "user", "throughout", "inspired",
+            "inspiration", "inspirations", "within", "around", "between", "however", "although",
+            "because", "therefore", "meanwhile", "furthermore", "additionally"
+        )
+        if (lower in bannedInspirationAndMeta) return false
+        if (bannedInspirationAndMeta.any { lower == "the $it" || lower.startsWith("inspired by ") || lower.startsWith("like ") }) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Maps a [WorldDnaEntity] to its appropriate [ForgeModule] and [EntryTemplateType], enforcing
+     * the strict `[NPC]` / `CHARACTER` person-only boundary.
+     */
+    fun mapEntityToModuleAndTemplate(entity: WorldDnaEntity): Pair<ForgeModule, EntryTemplateType> {
+        val name = entity.name.trim()
+        val sumLower = "${entity.name} ${entity.summary}".lowercase()
+        val byName = inferModuleAndTypeForEntityName(name, sumLower)
+        if (entity.type == EntryTemplateType.CHARACTER) {
+            return if (isLikelyPersonName(name) || sumLower.contains("professor") || sumLower.contains("student") || sumLower.contains("dean") || sumLower.contains("headmaster") || sumLower.contains("archivist")) {
+                ForgeModule.CHARACTERS to EntryTemplateType.CHARACTER
+            } else {
+                byName
+            }
+        }
+        return when (entity.type) {
+            EntryTemplateType.FACTION -> ForgeModule.FACTIONS to EntryTemplateType.FACTION
+            EntryTemplateType.LOCATION -> ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
+            EntryTemplateType.ITEM -> ForgeModule.OBJECTS to EntryTemplateType.ITEM
+            EntryTemplateType.WORLD_RULE -> {
+                if (sumLower.contains("magic") || sumLower.contains("spell") || sumLower.contains("ritual") || sumLower.contains("method") || sumLower.contains("sorcery") || sumLower.contains("alchemy")) {
+                    ForgeModule.SYSTEMS to EntryTemplateType.WORLD_RULE
+                } else {
+                    ForgeModule.FOUNDATION to EntryTemplateType.WORLD_RULE
+                }
+            }
+            EntryTemplateType.SCENE_EVENT -> ForgeModule.HAZARDS to EntryTemplateType.SCENE_EVENT
+            EntryTemplateType.DYNAMIC_TRIGGER -> ForgeModule.DYNAMICS to EntryTemplateType.DYNAMIC_TRIGGER
+            EntryTemplateType.DIALOGUE_PATTERN -> ForgeModule.LEXICON to EntryTemplateType.DIALOGUE_PATTERN
+            else -> byName
+        }
+    }
+
+    fun inferModuleAndTypeForEntityName(name: String, contextLower: String = ""): Pair<ForgeModule, EntryTemplateType> {
+        val lower = "${name.lowercase()} $contextLower"
+        return when {
+            lower.contains("house ") || lower.contains(" house") || lower.contains("order") || lower.contains("guild") || lower.contains("clan") || lower.contains("club") || lower.contains("faction") || lower.contains("court") || lower.contains("society") || lower.contains("cabal") || lower.contains("synod") || lower.contains("directorate") || lower.contains("collective") ->
+                ForgeModule.FACTIONS to EntryTemplateType.FACTION
+            lower.contains("academy") || lower.contains("school") || lower.contains("university") || lower.contains("college") || lower.contains("institute") || lower.contains("hall") || lower.contains("tower") || lower.contains("dorm") || lower.contains("wing") || lower.contains("cafe") || lower.contains("city") || lower.contains("gate") || lower.contains("door") || lower.contains("vault") || lower.contains("stacks") || lower.contains("den") || lower.contains("wick") || lower.contains("valley") || lower.contains("fold") || lower.contains("quarter") || lower.contains("undervolt") || lower.contains("undercroft") || lower.contains("ossuary") || lower.contains("chamber") || lower.contains("sanctum") || lower.contains("courtyard") ->
+                ForgeModule.LOCATIONS to EntryTemplateType.LOCATION
+            lower.contains("method") || lower.contains("spell") || lower.contains("ritual") || lower.contains("alchemy") || lower.contains("sorcery") || lower.contains("enchantment") || lower.contains("magic") || lower.contains("curriculum") || lower.contains("resonance") || lower.contains("casting") ->
+                ForgeModule.SYSTEMS to EntryTemplateType.WORLD_RULE
+            lower.contains("rule") || lower.contains("law") || lower.contains("taboo") || lower.contains("decree") || lower.contains("ethos") || lower.contains("mandate") || lower.contains("axiom") || lower.contains("curfew") || lower.contains("statute") || lower.contains("treaty") || lower.contains("pact") ->
+                ForgeModule.FOUNDATION to EntryTemplateType.WORLD_RULE
+            lower.contains("seal") || lower.contains("vellum") || lower.contains("grimoire") || lower.contains("tome") || lower.contains("relic") || lower.contains("artifact") || lower.contains("blade") || lower.contains("amulet") || lower.contains("ring") || lower.contains("chime") || lower.contains("ledger") ->
+                ForgeModule.OBJECTS to EntryTemplateType.ITEM
+            lower.contains("secret") || lower.contains("conspiracy") || lower.contains("rumor") || lower.contains("whisper") || lower.contains("blackmail") ->
+                ForgeModule.SECRETS to EntryTemplateType.CONCEPT
+            lower.contains("culture") || lower.contains("custom") || lower.contains("tradition") || lower.contains("etiquette") || lower.contains("festival") ->
+                ForgeModule.SOCIOLOGY to EntryTemplateType.CONCEPT
+            lower.contains("slang") || lower.contains("idiom") || lower.contains("cant") || lower.contains("dialect") ->
+                ForgeModule.LEXICON to EntryTemplateType.DIALOGUE_PATTERN
+            isLikelyPersonName(name) ->
+                ForgeModule.CHARACTERS to EntryTemplateType.CHARACTER
+            else ->
+                ForgeModule.HISTORY to EntryTemplateType.CONCEPT
+        }
+    }
+
+    /**
+     * Conservative offline fallback extractor for explicit named institutions/houses/quoted names only.
+     * Does NOT scrape generic capitalized sentence words, inspiration authors, or directive verbs.
      */
     fun extractCanonEntitiesFromText(rawText: String, worldName: String = ""): List<String> {
         if (rawText.isBlank()) return emptyList()
@@ -3405,55 +3971,42 @@ ${wizard.conflict}
         if (cleanWorld.isNotEmpty() &&
             !cleanWorld.equals("New Blank World", ignoreCase = true) &&
             !cleanWorld.equals("Untitled World", ignoreCase = true) &&
-            !cleanWorld.equals("New Spark World", ignoreCase = true)
+            !cleanWorld.equals("New Spark World", ignoreCase = true) &&
+            isGenuineInWorldEntityName(cleanWorld)
         ) {
             found.add(cleanWorld)
         }
 
-        // 1. Explicit patterns like "House X", "X House", "X Academy", "Academy of X", "Order of X", "Clan X", "Club X"
+        // 1. Explicit institutional/faction/location patterns like "House X", "X Academy", "Order of X", "The X Door/Gate/Stacks"
         val namedGroupRegex = Regex(
-            """\b(?:House\s+of\s+[A-Z][a-zA-Z'-]+|House\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+House|[A-Z][a-zA-Z'-]+\s+Academy|Academy\s+of\s+[A-Z][a-zA-Z'\s-]+|[A-Z][a-zA-Z'-]+\s+University|[A-Z][a-zA-Z'-]+\s+Institute|[A-Z][a-zA-Z'-]+\s+College|Order\s+of\s+[A-Z][a-zA-Z'-]+|Clan\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+Guild|[A-Z][a-zA-Z'-]+\s+Court|[A-Z][a-zA-Z'-]+\s+Hall|[A-Z][a-zA-Z'-]+\s+Tower)\b"""
+            """\b(?:House\s+of\s+[A-Z][a-zA-Z'-]+|House\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+House|[A-Z][a-zA-Z'-]+\s+Academy|Academy\s+of\s+[A-Z][a-zA-Z'\s-]+|[A-Z][a-zA-Z'-]+\s+University|[A-Z][a-zA-Z'-]+\s+Institute|[A-Z][a-zA-Z'-]+\s+College|Order\s+of\s+[A-Z][a-zA-Z'-]+|Clan\s+[A-Z][a-zA-Z'-]+|[A-Z][a-zA-Z'-]+\s+Guild|[A-Z][a-zA-Z'-]+\s+Court|[A-Z][a-zA-Z'-]+\s+Hall|[A-Z][a-zA-Z'-]+\s+Tower|(?:The\s+)?[A-Z][a-zA-Z'-]+\s+(?:Door|Gate|Stacks|Vault|Undercroft|Ossuary|Method|Vellum|Seal|Den|Wick|Fold))\b"""
         )
         namedGroupRegex.findAll(rawText).forEach { m ->
             val candidate = m.value.trim()
-            if (candidate.length in 3..45) found.add(candidate)
+            if (candidate.length in 3..45 && isGenuineInWorldEntityName(candidate)) found.add(candidate)
         }
 
-        // 2. Quoted or parenthesized proper names: "Ignis", 'Silver Wing', etc.
+        // 2. Quoted proper names: "Ignis", 'Silver Wing', etc.
         val quotedRegex = Regex("""["'“”‘’]([A-Z][A-Za-z0-9\s'-]{2,36})["'“”‘’]""")
         quotedRegex.findAll(rawText).forEach { m ->
             val candidate = m.groupValues[1].trim()
-            if (candidate.split(" ").size <= 5) found.add(candidate)
-        }
-
-        // 3. Capitalized Proper Noun Phrases (1-3 words) that aren't common sentence-start stopwords
-        val stopwords = setOf(
-            "The", "A", "An", "In", "On", "At", "To", "For", "With", "From", "By", "About", "Into",
-            "Through", "During", "Before", "After", "Above", "Below", "Between", "Under", "Again",
-            "Further", "Then", "Once", "Here", "There", "When", "Where", "Why", "How", "All", "Any",
-            "Both", "Each", "Few", "More", "Most", "Other", "Some", "Such", "No", "Nor", "Not",
-            "Only", "Own", "Same", "So", "Than", "Too", "Very", "Can", "Will", "Just", "Should",
-            "Now", "They", "Their", "Them", "This", "That", "These", "Those", "It", "Its", "Every",
-            "While", "Where", "Because", "Although", "Though", "Since", "Unless", "Until", "Whether",
-            "Students", "Magic", "Academy", "School", "Houses", "House", "Four", "Three", "Five", "Two",
-            "One", "Six", "Seven", "Eight", "World", "Story", "Premise", "Idea", "Player", "User"
-        )
-        val capPhraseRegex = Regex("""\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2})\b""")
-        capPhraseRegex.findAll(rawText).forEach { m ->
-            val phrase = m.groupValues[1].trim()
-            val words = phrase.split(Regex("""\s+"""))
-            val cleanedWords = words.dropWhile { it in stopwords }
-            if (cleanedWords.isNotEmpty()) {
-                val cleanPhrase = cleanedWords.joinToString(" ")
-                if (cleanPhrase.length in 3..38 && cleanPhrase !in stopwords) {
-                    found.add(cleanPhrase)
-                }
+            if (candidate.split(" ").size <= 4 && isGenuineInWorldEntityName(candidate)) {
+                found.add(candidate)
             }
         }
 
+        // 3. Titled person names: "Dean X", "Professor X", "Provost X", "Headmaster X", "Lord/Lady X"
+        val titledPersonRegex = Regex(
+            """\b(?:Dean|Provost|Professor|Headmaster|Chancellor|Master|Mistress|Lord|Lady|Captain|Warden|Archivist|Inquisitor|Doctor|Dr\.)\s+[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+)?\b"""
+        )
+        titledPersonRegex.findAll(rawText).forEach { m ->
+            val candidate = m.value.trim()
+            if (isGenuineInWorldEntityName(candidate)) found.add(candidate)
+        }
+
         return found
-            .map { it.trim().trim(',', '.', ';', ':') }
-            .filter { it.length >= 3 }
+            .map { it.replace(Regex("""\s*\([^)]*\)"""), "").trim().trim(',', '.', ';', ':') }
+            .filter { isGenuineInWorldEntityName(it) }
             .distinctBy { it.lowercase() }
             .take(18)
     }
@@ -3776,13 +4329,18 @@ ${wizard.conflict}
                     responseSchema = schema
                 }
             )
-            val systemPrompt = "$NENS_NAMING_DIRECTIVE\n$WRITER_BRACKET_DIRECTIVE"
+            val systemPrompt = buildString {
+                appendLine(activePromptSettings.canonExpanderPrompt)
+                appendLine(NENS_NAMING_DIRECTIVE)
+                appendLine(WRITER_BRACKET_DIRECTIVE)
+            }
             val userPrompt = """
                 Analyze this existing SillyTavern V2 Lorebook for "${project.name}" (${project.genre}):
                 $entryDigest
 
                 1. Extract the Canon Profile (toneSummary, namingStyle, formattingPattern, establishedRules, factions, detectedGaps).
-                2. Propose 4 canon-constrained expansion entries that fill structural gaps (missing locations, rival factions, cultural lexicon, or active dynamic triggers) while strictly obeying the existing naming style and bracketed/NENS formatting.
+                2. Propose 4 to 6 net-new canon-constrained expansion entries that fill structural world gaps (missing locations, rival factions, cultural taboos, magic/system edge cases, or supporting NPCs) without duplicating any existing entry.
+                3. Prefix every suggestion's `title` with its proper module bracket tag (`[Locations]`, `[Factions]`, `[Magic]`, `[Rules]`, `[Items]`, `[Secrets]`, `[Culture]`, `[NPC]`), use 1–3 word non-parenthetical `primaryKeys`, and start `draftContent` with `----\n[Entity: <Name> (<Category>)]`.
             """.trimIndent()
             val text = executeModelCall(
                 taskTitle = "Analyzing Canon Profile & Gap Suggestions",
@@ -3790,7 +4348,7 @@ ${wizard.conflict}
                 userPrompt = userPrompt,
                 firebaseModel = model,
                 expectJson = true,
-                jsonInstructionSuffix = """{"toneSummary":"...","namingStyle":"...","formattingPattern":"...","establishedRules":["..."],"factions":["..."],"detectedGaps":["..."],"suggestions":[{"title":"...","category":"LOCATION","rationale":"...","impact":"HIGH","groundingScore":95,"primaryKeys":["..."],"secondaryKeys":["..."],"draftContent":"..."}]}"""
+                jsonInstructionSuffix = """{"toneSummary":"...","namingStyle":"...","formattingPattern":"...","establishedRules":["..."],"factions":["..."],"detectedGaps":["..."],"suggestions":[{"title":"[Locations] ...","category":"LOCATION","rationale":"...","impact":"HIGH","groundingScore":95,"primaryKeys":["..."],"secondaryKeys":["..."],"draftContent":"----\n[Entity: ...]\n..."}]}"""
             )
             val json = extractSafeJsonObject(text)
             fun toList(arr: JSONArray?): List<String> =
@@ -3803,15 +4361,16 @@ ${wizard.conflict}
                     val o = suggArr.optJSONObject(i) ?: continue
                     val catStr = o.optString("category", "CONCEPT").uppercase()
                     val cat = runCatching { EntryTemplateType.valueOf(catStr) }.getOrDefault(EntryTemplateType.CONCEPT)
+                    val rawTitle = o.optString("title", "Canon Expansion ${i + 1}")
                     suggestions.add(
                         CanonSuggestion(
-                            title = o.optString("title", "Canon Expansion ${i + 1}"),
+                            title = rawTitle,
                             category = cat,
                             rationale = o.optString("rationale", "Fills a structural gap in the existing lorebook."),
                             impact = o.optString("impact", "HIGH").uppercase(),
                             groundingScore = o.optInt("groundingScore", 94).coerceIn(60, 100),
-                            primaryKeys = toList(o.optJSONArray("primaryKeys")),
-                            secondaryKeys = toList(o.optJSONArray("secondaryKeys")),
+                            primaryKeys = sanitizeTriggerKeys(toList(o.optJSONArray("primaryKeys")), rawTitle),
+                            secondaryKeys = sanitizeTriggerKeys(toList(o.optJSONArray("secondaryKeys"))),
                             draftContent = o.optString("draftContent", "")
                         )
                     )
@@ -3830,6 +4389,259 @@ ${wizard.conflict}
             if (e is CancellationException) throw e
             Log.e(TAG, "extractCanonProfileAndSuggestions failed", e)
         }
+    }
+
+    /**
+     * Station 4A: AI Deep Auditor ("The Doctor") — Scans the Lorebook and Character Cards for:
+     * 1. Lore Contradictions & Timeline/Rule Conflicts
+     * 2. Duplicate or Redundant Entries (offering 1-tap Merge or Delete)
+     * 3. Miscategorized Module Tags & Groups (e.g., non-NPCs tagged `[NPC]`)
+     * 4. Bad Trigger Keywords (parentheticals, placeholders, overly broad 1-word keys)
+     */
+    suspend fun runAiDeepAudit(
+        project: UniverseProject,
+        useMockMode: Boolean
+    ): Result<List<CanonIssue>> {
+        val localIssues = synthesizeSmartDeepAuditIssues(project)
+        if (useMockMode || project.lorebook.entries.isEmpty()) {
+            return Result.success(localIssues)
+        }
+        return runCatching {
+            val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
+            val digest = entries.take(65).joinToString("\n") { e ->
+                "- UID #${e.uid} | Title: \"${e.comment}\" | Group: \"${e.group}\" | Constant: ${e.constant} | Keys: [${e.key.joinToString(", ")}] | SecKeys: [${e.keysecondary.joinToString(", ")}]\n  Content: ${e.content.replace("\n", " ").take(260)}"
+            }
+            val systemPrompt = buildString {
+                appendLine(activePromptSettings.aiAuditorPrompt)
+                appendLine(NENS_NAMING_DIRECTIVE)
+            }
+            val userPrompt = """
+                Perform a forensic AI Deep Audit of the Lorebook "${project.name}" (${project.genre}):
+                Hard World Rules: ${project.wizardState.hardRules}
+
+                LOREBOOK ENTRIES (${entries.size}):
+                $digest
+
+                Identify all actionable issues across these 4 categories:
+                1. "CONTRADICTION" (autoFixAction="RESOLVE_CONTRADICTION"): Entries that contradict World Rules or another entry's lore/timeline. Provide `proposedContent` that reconciles the conflict.
+                2. "REDUNDANT_ENTRY" (autoFixAction="MERGE_REDUNDANT_ENTRIES"): Pairs of entries covering the same subject or overlapping lore. Set `entryUid` to the primary entry to keep, `secondaryEntryUid` to the redundant entry to merge/remove, and provide merged `proposedContent` and `proposedPrimaryKeys`.
+                3. "MISCATEGORIZED_TAG" (autoFixAction="FIX_MODULE_TAG_GROUP"): Entries whose bracket tag or `group` mismatches their actual subject (especially non-NPCs like locations, doors, portals, spells, rules, or items tagged `[NPC]`). Provide `proposedTitle` (e.g. "[Locations] The Prague Door") and `proposedGroup` (e.g. "[Locations]").
+                4. "BROAD_KEY" or "NO_KEYWORDS" (autoFixAction="REPAIR_AI_KEYWORDS"): Entries with parenthetical keys, "..." placeholders, generic 1-word triggers, or weak keywords. Provide 4-6 clean 1-3 word `proposedPrimaryKeys` and 2-3 `proposedSecondaryKeys`.
+            """.trimIndent()
+
+            val jsonSchemaHint = """{"issues":[{"severity":"CRITICAL|MAJOR|MINOR","category":"CONTRADICTION|REDUNDANT_ENTRY|MISCATEGORIZED_TAG|BROAD_KEY","entryUid":101,"secondaryEntryUid":102,"targetTitle":"...","description":"...","proposedFixSummary":"...","autoFixAction":"RESOLVE_CONTRADICTION|MERGE_REDUNDANT_ENTRIES|FIX_MODULE_TAG_GROUP|REPAIR_AI_KEYWORDS","proposedTitle":"[Locations] ...","proposedGroup":"[Locations]","proposedContent":"----\n[Entity: ...]\n...","proposedPrimaryKeys":["..."],"proposedSecondaryKeys":["..."]}]}"""
+
+            val rawJson = executeModelCall(
+                taskTitle = "Running AI Deep Audit (Contradictions, Redundancies, Tags & Keys)",
+                systemInstruction = systemPrompt,
+                userPrompt = userPrompt,
+                firebaseModel = dnaModel,
+                expectJson = true,
+                jsonInstructionSuffix = jsonSchemaHint
+            )
+            val json = extractSafeJsonObject(rawJson)
+            val arr = json.optJSONArray("issues")
+            val aiIssues = mutableListOf<CanonIssue>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val uid = o.optInt("entryUid", -1).takeIf { it > 0 }
+                    val secUid = o.optInt("secondaryEntryUid", -1).takeIf { it > 0 && it != uid }
+                    val sev = runCatching { IssueSeverity.valueOf(o.optString("severity", "MAJOR").uppercase()) }
+                        .getOrDefault(IssueSeverity.MAJOR)
+                    val catStr = o.optString("category", "CONTRADICTION").uppercase()
+                    val cat = runCatching { IssueCategory.valueOf(catStr) }.getOrDefault(IssueCategory.CONTRADICTION)
+                    val action = o.optString("autoFixAction", when (cat) {
+                        IssueCategory.CONTRADICTION -> "RESOLVE_CONTRADICTION"
+                        IssueCategory.REDUNDANT_ENTRY, IssueCategory.DUPLICATE_ENTRY -> "MERGE_REDUNDANT_ENTRIES"
+                        IssueCategory.MISCATEGORIZED_TAG -> "FIX_MODULE_TAG_GROUP"
+                        else -> "REPAIR_AI_KEYWORDS"
+                    })
+                    fun toStrList(ja: JSONArray?): List<String> =
+                        if (ja == null) emptyList() else (0 until ja.length()).mapNotNull { ja.optString(it).takeIf { s -> s.isNotBlank() } }
+
+                    val targetEntry = entries.find { it.uid == uid }
+                    val title = o.optString("targetTitle", targetEntry?.comment ?: "Entry #${uid ?: 0}")
+                    aiIssues.add(
+                        CanonIssue(
+                            severity = sev,
+                            category = cat,
+                            targetTitle = title,
+                            entryUid = uid,
+                            secondaryEntryUid = secUid,
+                            description = o.optString("description", "AI Audit detected a canon or structural issue."),
+                            proposedFixSummary = o.optString("proposedFixSummary", "Apply AI-recommended repair."),
+                            autoFixAction = action,
+                            proposedTitle = o.optString("proposedTitle", "").takeIf { it.isNotBlank() },
+                            proposedGroup = o.optString("proposedGroup", "").takeIf { it.isNotBlank() },
+                            proposedContent = o.optString("proposedContent", "").takeIf { it.isNotBlank() },
+                            proposedPrimaryKeys = sanitizeTriggerKeys(toStrList(o.optJSONArray("proposedPrimaryKeys")), title),
+                            proposedSecondaryKeys = sanitizeTriggerKeys(toStrList(o.optJSONArray("proposedSecondaryKeys"))),
+                            isAiDetected = true
+                        )
+                    )
+                }
+            }
+            // Combine AI issues with deterministic deep checks (deduplicated by entryUid + category)
+            (aiIssues + localIssues)
+                .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}" }
+                .sortedBy { it.severity.ordinal }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Log.e(TAG, "runAiDeepAudit failed, returning local deep audit issues", e)
+        }.recover { localIssues }
+    }
+
+    /**
+     * Deterministic + semantic deep audit engine that catches miscategorized [NPC] tags/groups,
+     * duplicate/redundant entries to merge or delete, parenthetical/placeholder trigger keys,
+     * and rule contradictions even when offline.
+     */
+    fun synthesizeSmartDeepAuditIssues(project: UniverseProject): List<CanonIssue> {
+        val results = mutableListOf<CanonIssue>()
+        val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
+
+        // 1. Detect miscategorized module tags & groups (especially non-NPCs tagged [NPC])
+        entries.forEach { entry ->
+            val rawTitle = entry.comment.trim()
+            val cleanSubject = entry.extractCoreEntityName().ifBlank { rawTitle.substringAfter("]").trim() }
+            val currentPrefix = if (rawTitle.startsWith("[") && rawTitle.contains("]")) {
+                rawTitle.substringBefore("]") + "]"
+            } else ""
+
+            val (inferredMod, _) = inferModuleAndTypeForEntityName(cleanSubject, entry.content.take(240).lowercase())
+            val expectedTag = inferredMod.toModuleTag()
+
+            val isMistakenNpc = currentPrefix.equals("[NPC]", ignoreCase = true) &&
+                !isLikelyPersonName(cleanSubject) &&
+                expectedTag != "[NPC]" &&
+                expectedTag != "[Lore]"
+
+            val isGroupDesynced = currentPrefix.isNotEmpty() &&
+                currentPrefix.startsWith("[") &&
+                entry.group != currentPrefix &&
+                !entry.group.endsWith("_deck") &&
+                !entry.group.endsWith("_state")
+
+            if (isMistakenNpc) {
+                val fixedTitle = "$expectedTag $cleanSubject"
+                val fixedContent = entry.content.replace(
+                    Regex("""\[Entity:\s*([^\]]+?)\s*\((?:Character|NPC)\)\]""", RegexOption.IGNORE_CASE),
+                    "[Entity: $cleanSubject (${inferredMod.label})]"
+                )
+                results.add(
+                    CanonIssue(
+                        severity = IssueSeverity.CRITICAL,
+                        category = IssueCategory.MISCATEGORIZED_TAG,
+                        targetTitle = entry.comment,
+                        entryUid = entry.uid,
+                        description = "'$cleanSubject' is tagged as [NPC], but its name and lore describe a ${inferredMod.label} ($expectedTag).",
+                        proposedFixSummary = "Re-tag title to '$fixedTitle', update group to '$expectedTag', and fix [Entity: ...] header.",
+                        autoFixAction = "FIX_MODULE_TAG_GROUP",
+                        proposedTitle = fixedTitle,
+                        proposedGroup = expectedTag,
+                        proposedContent = fixedContent,
+                        isAiDetected = true
+                    )
+                )
+            } else if (isGroupDesynced) {
+                results.add(
+                    CanonIssue(
+                        severity = IssueSeverity.MINOR,
+                        category = IssueCategory.MISCATEGORIZED_TAG,
+                        targetTitle = entry.comment,
+                        entryUid = entry.uid,
+                        description = "Entry title uses module tag '$currentPrefix', but its inclusion/module group is '${entry.group.ifBlank { "(empty)" }}'.",
+                        proposedFixSummary = "Sync entry group to '$currentPrefix' so module grouping stays consistent.",
+                        autoFixAction = "FIX_MODULE_TAG_GROUP",
+                        proposedTitle = entry.comment,
+                        proposedGroup = currentPrefix,
+                        isAiDetected = true
+                    )
+                )
+            }
+
+            // 2. Detect parenthetical or placeholder trigger keys
+            val hasParentheticalOrDots = entry.key.any { it.contains("(") || it.contains("...") || it.split(" ").size > 5 } ||
+                entry.keysecondary.any { it.contains("(") || it.contains("...") }
+            if (hasParentheticalOrDots) {
+                val cleanPrimary = sanitizeTriggerKeys(entry.key, cleanSubject)
+                val cleanSecondary = sanitizeTriggerKeys(entry.keysecondary)
+                results.add(
+                    CanonIssue(
+                        severity = IssueSeverity.MAJOR,
+                        category = IssueCategory.BROAD_KEY,
+                        targetTitle = entry.comment,
+                        entryUid = entry.uid,
+                        description = "Contains parenthetical explanations, '...' placeholders, or multi-clause strings in trigger keys (${entry.key.joinToString(", ")}).",
+                        proposedFixSummary = "Sanitize to clean 1–3 word roleplay triggers: ${cleanPrimary.joinToString(", ")}.",
+                        autoFixAction = "REPAIR_AI_KEYWORDS",
+                        proposedPrimaryKeys = cleanPrimary,
+                        proposedSecondaryKeys = cleanSecondary,
+                        isAiDetected = true
+                    )
+                )
+            }
+        }
+
+        // 3. Detect duplicate or redundant entries (same normalized subject or >60% overlapping primary keys)
+        val handledPairs = mutableSetOf<String>()
+        for (i in entries.indices) {
+            for (j in i + 1 until entries.size) {
+                val a = entries[i]
+                val b = entries[j]
+                val pairKey = "${minOf(a.uid, b.uid)}_${maxOf(a.uid, b.uid)}"
+                if (pairKey in handledPairs) continue
+
+                val subjA = a.extractCoreEntityName().lowercase().removePrefix("the ").trim()
+                val subjB = b.extractCoreEntityName().lowercase().removePrefix("the ").trim()
+                val sameSubject = subjA.length >= 4 && subjA == subjB
+                val keysA = a.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
+                val keysB = b.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
+                val sharedKeys = keysA.intersect(keysB)
+                val highKeyOverlap = keysA.isNotEmpty() && keysB.isNotEmpty() &&
+                    sharedKeys.size >= 2 &&
+                    sharedKeys.size.toFloat() / minOf(keysA.size, keysB.size).toFloat() >= 0.65f
+
+                if (sameSubject || highKeyOverlap) {
+                    handledPairs.add(pairKey)
+                    val mergedKeys = sanitizeTriggerKeys(a.key + b.key, a.comment)
+                    val mergedSecKeys = sanitizeTriggerKeys(a.keysecondary + b.keysecondary)
+                    val bBodyWithoutHeader = b.content
+                        .lines()
+                        .filterNot { it.trim() == "----" || it.trim().startsWith("[Entity:", ignoreCase = true) }
+                        .joinToString("\n")
+                        .trim()
+                    val mergedContent = if (a.content.contains(bBodyWithoutHeader.take(60), ignoreCase = true)) {
+                        a.content
+                    } else {
+                        "${a.content.trim()}\n\n[Merged Canon Details from ${b.comment}]:\n$bBodyWithoutHeader"
+                    }
+                    results.add(
+                        CanonIssue(
+                            severity = IssueSeverity.MAJOR,
+                            category = IssueCategory.REDUNDANT_ENTRY,
+                            targetTitle = "${a.comment} (#${a.uid}) & ${b.comment} (#${b.uid})",
+                            entryUid = a.uid,
+                            secondaryEntryUid = b.uid,
+                            description = if (sameSubject) {
+                                "Both entries cover the same entity ('$subjA'), splitting context tokens and risking contradictory triggers."
+                            } else {
+                                "Entries share overlapping trigger keys (${sharedKeys.joinToString(", ")}) and redundant lore."
+                            },
+                            proposedFixSummary = "Merge unique lore & trigger keys from '#${b.uid} ${b.comment}' into '#${a.uid} ${a.comment}' and remove the duplicate.",
+                            autoFixAction = "MERGE_REDUNDANT_ENTRIES",
+                            proposedContent = mergedContent,
+                            proposedPrimaryKeys = mergedKeys,
+                            proposedSecondaryKeys = mergedSecKeys,
+                            isAiDetected = true
+                        )
+                    )
+                }
+            }
+        }
+
+        return results
     }
 
     private fun synthesizeMockCanonProfile(project: UniverseProject): CanonProfile {

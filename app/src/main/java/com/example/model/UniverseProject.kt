@@ -10,6 +10,7 @@ data class UniverseProject(
     val tone: String = "Atmospheric, Conspiratorial, Morally Grey",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    val revision: Long = 1L,
     val lorebook: STLorebookRoot = STLorebookRoot(name = name, description = description),
     val characterCards: List<CharacterCardV2> = emptyList(),
     val wizardState: PremiseWizardState = PremiseWizardState(),

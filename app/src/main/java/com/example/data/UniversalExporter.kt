@@ -15,12 +15,31 @@ data class DatabankTriageItem(
     val isOversized: Boolean
 )
 
+data class CompatibilityReceipt(
+    val targetFormatName: String,
+    val totalEntries: Int,
+    val preservedFields: List<String>,
+    val convertedEnums: List<String>,
+    val retainedRawExtensions: List<String>,
+    val unsupportedTargetMechanics: List<String>,
+    val warnings: List<String>
+)
+
 data class UniversalExportResult(
     val target: UniversalExportTarget,
     val payloadString: String,
     val fileName: String,
     val mimeType: String,
-    val databankTriageAlerts: List<DatabankTriageItem>
+    val databankTriageAlerts: List<DatabankTriageItem>,
+    val receipt: CompatibilityReceipt = CompatibilityReceipt(
+        targetFormatName = target.label,
+        totalEntries = 0,
+        preservedFields = emptyList(),
+        convertedEnums = emptyList(),
+        retainedRawExtensions = emptyList(),
+        unsupportedTargetMechanics = emptyList(),
+        warnings = emptyList()
+    )
 )
 
 object UniversalExporter {
@@ -61,12 +80,22 @@ object UniversalExporter {
         return when (target) {
             UniversalExportTarget.SILLYTAVERN_V2_DICT -> {
                 val json = LorebookAndCardCodec.exportLorebookV2Json(safeBook)
+                val stDictReceipt = CompatibilityReceipt(
+                    targetFormatName = "SillyTavern World Info (V2 Dictionary)",
+                    totalEntries = safeBook.entries.size,
+                    preservedFields = listOf("Name", "Description", "Scan Depth", "Token Budget", "Recursive Scanning", "All UIDs", "Primary Keys", "Secondary Keys", "Selective Logic", "Priority Order", "Position", "Depth", "Role", "Group", "Probability", "Timers (Sticky, Cooldown, Delay)"),
+                    convertedEnums = listOf("Selective Logic mapped to SillyTavern logic codes (0=AND_ANY, 1=NOT_ALL, 2=NOT_ANY, 3=AND_ALL)", "Role mapped to extensions.role (0=System, 1=User, 2=Assistant)"),
+                    retainedRawExtensions = listOf("extensions.chub", "extensions.risu_lore_depth", "extensions.lumiverse_selective_logic"),
+                    unsupportedTargetMechanics = if (safeBook.entries.any { it.vectorized }) listOf("Vectorized / Lore Recall retrieval is evaluated as standard keyword activation in pure SillyTavern JSON") else emptyList(),
+                    warnings = if (triage.any { it.isOversized }) listOf("${triage.count { it.isOversized }} entry/entries exceed 1,500 tokens (consider Databank offload)") else emptyList()
+                )
                 UniversalExportResult(
                     target = target,
                     payloadString = json,
                     fileName = "${safeName}_st_v2.json",
                     mimeType = "application/json",
-                    databankTriageAlerts = triage
+                    databankTriageAlerts = triage,
+                    receipt = stDictReceipt
                 )
             }
             UniversalExportTarget.SILLYTAVERN_V2_ARRAY -> {
@@ -74,12 +103,22 @@ object UniversalExporter {
                 safeBook.entries.forEach { entry ->
                     arrayPayload.put(LorebookAndCardCodec.entryToJson(entry.copy(displayIndex = entry.order)))
                 }
+                val stArrayReceipt = CompatibilityReceipt(
+                    targetFormatName = "SillyTavern World Info (Sequential Array)",
+                    totalEntries = safeBook.entries.size,
+                    preservedFields = listOf("All Entry Objects in sequential array", "Keys", "Secondary Keys", "Content", "Selective Logic", "Priority Order"),
+                    convertedEnums = listOf("displayIndex mapped to entry.order"),
+                    retainedRawExtensions = listOf("extensions block preserved"),
+                    unsupportedTargetMechanics = emptyList(),
+                    warnings = emptyList()
+                )
                 UniversalExportResult(
                     target = target,
                     payloadString = arrayPayload.toString(2),
                     fileName = "${safeName}_st_array.json",
                     mimeType = "application/json",
-                    databankTriageAlerts = triage
+                    databankTriageAlerts = triage,
+                    receipt = stArrayReceipt
                 )
             }
             UniversalExportTarget.LUMIVERSE_WORLDBOOK_DTO -> {
@@ -151,12 +190,22 @@ object UniversalExporter {
                     }
                     put("entries", entriesArray)
                 }
+                val lumiReceipt = CompatibilityReceipt(
+                    targetFormatName = "Lumiverse Native WorldBookEntryDTO",
+                    totalEntries = safeBook.entries.size,
+                    preservedFields = listOf("Worldbook Name", "Description", "All Entries with Lumiverse folder & category taxonomy", "Lore Recall semantic metadata", "Full timing parameters (sticky, cooldown, delay)"),
+                    convertedEnums = listOf("Selective Logic mapped to Lumiverse native codes (0=AND_ALL, 1=NOT_ANY, 2=AND_ANY, 3=NOT_ALL)"),
+                    retainedRawExtensions = emptyList(),
+                    unsupportedTargetMechanics = emptyList(),
+                    warnings = if (triage.any { it.isOversized }) listOf("${triage.count { it.isOversized }} entry/entries exceed 1,500 tokens") else emptyList()
+                )
                 UniversalExportResult(
                     target = target,
                     payloadString = root.toString(2),
                     fileName = "${safeName}_lumiverse_worldbook.json",
                     mimeType = "application/json",
-                    databankTriageAlerts = triage
+                    databankTriageAlerts = triage,
+                    receipt = lumiReceipt
                 )
             }
             UniversalExportTarget.LUMIVERSE_DATABANK_MD -> {
@@ -178,12 +227,22 @@ object UniversalExporter {
                         appendLine()
                     }
                 }
+                val databankReceipt = CompatibilityReceipt(
+                    targetFormatName = "Lumiverse Databank Offload Markdown",
+                    totalEntries = safeBook.entries.size,
+                    preservedFields = listOf("Markdown Headings (# and ##)", "Slug identifiers", "Folders", "Tags", "Full text content"),
+                    convertedEnums = listOf("Structured entries flattened to Markdown sections with slug anchors"),
+                    retainedRawExtensions = emptyList(),
+                    unsupportedTargetMechanics = listOf("Interactive logic gates (selective, probability) are not active in pure Databank documents"),
+                    warnings = emptyList()
+                )
                 UniversalExportResult(
                     target = target,
                     payloadString = md,
                     fileName = "${safeName}_databanks.md",
                     mimeType = "text/markdown",
-                    databankTriageAlerts = triage
+                    databankTriageAlerts = triage,
+                    receipt = databankReceipt
                 )
             }
         }

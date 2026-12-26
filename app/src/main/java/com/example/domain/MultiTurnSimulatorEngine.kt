@@ -28,6 +28,64 @@ object MultiTurnSimulatorEngine {
 
         val isGreetingTurn = turns.size <= 1
         val conversationText = turns.takeLast(scanTurnsCount).joinToString("\n") { it.content }
+        val currentTurnText = turns.lastOrNull()?.content.orEmpty()
+        val defaultMatchWhole = project.lorebook.settings.matchWholeWords
+        val isSillyTavernPlatform = project.forgeConfig.targetPlatform == com.example.model.TargetPlatform.SILLYTAVERN_V2_V3
+
+        // Track per-entry temporal timers (sticky, cooldown, delay) across earlier turns 0 until turns.lastIndex (F-13)
+        val stickyTurnsLeft = mutableMapOf<Int, Int>()
+        val stickyTriggeredAtTurn = mutableMapOf<Int, Int>()
+        val cooldownTurnsLeft = mutableMapOf<Int, Int>()
+        val consecutiveMatchStreak = mutableMapOf<Int, Int>()
+
+        if (turns.size > 1) {
+            for (t in 0 until (turns.size - 1)) {
+                val turnText = turns[t].content
+                val turnNumber = t + 1
+                val isTurnZeroGreeting = (t == 0)
+                for (entry in conditionalPool) {
+                    val hasTimers = entry.sticky > 0 || entry.cooldown > 0 || entry.delay > 0
+                    if (!hasTimers) continue
+
+                    val rawMatch = findMatchingKeyword(entry, turnText, defaultMatchWhole)
+                    val nextStreak = if (rawMatch != null) (consecutiveMatchStreak[entry.uid] ?: 0) + 1 else 0
+                    consecutiveMatchStreak[entry.uid] = nextStreak
+
+                    val sLeft = stickyTurnsLeft[entry.uid] ?: 0
+                    val cLeft = cooldownTurnsLeft[entry.uid] ?: 0
+
+                    if (sLeft > 0) {
+                        val nextS = sLeft - 1
+                        stickyTurnsLeft[entry.uid] = nextS
+                        if (nextS == 0 && entry.cooldown > 0) {
+                            cooldownTurnsLeft[entry.uid] = entry.cooldown
+                        }
+                    } else if (cLeft > 0) {
+                        cooldownTurnsLeft[entry.uid] = cLeft - 1
+                    } else {
+                        if (isTurnZeroGreeting && entry.excludeGreeting) continue
+                        if (entry.delayUntilRecursion) continue
+                        if (rawMatch != null) {
+                            val passesDelay = if (entry.delay <= 0) {
+                                true
+                            } else if (isSillyTavernPlatform) {
+                                turnNumber >= entry.delay
+                            } else {
+                                nextStreak >= entry.delay
+                            }
+                            if (passesDelay) {
+                                if (entry.sticky > 0) {
+                                    stickyTurnsLeft[entry.uid] = entry.sticky
+                                    stickyTriggeredAtTurn[entry.uid] = turnNumber
+                                } else if (entry.cooldown > 0) {
+                                    cooldownTurnsLeft[entry.uid] = entry.cooldown
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         val activatedSteps = mutableListOf<ActivatedEntryStep>()
         val activatedUids = constants.map { it.uid }.toMutableSet()
@@ -36,7 +94,7 @@ object MultiTurnSimulatorEngine {
 
         var runningTokens = constants.sumOf { it.estimateTokens() }
 
-        // STAGE 1: Depth 0 — Direct Keyword Scanning on Recent Chat Turns
+        // STAGE 1: Depth 0 — Direct Keyword Scanning & Temporal Timer State Machine on Current Turn
         val depthZeroTriggered = mutableListOf<STEntry>()
         for (entry in conditionalPool) {
             if (isGreetingTurn && entry.excludeGreeting) {
@@ -50,20 +108,95 @@ object MultiTurnSimulatorEngine {
             }
             if (entry.delayUntilRecursion) continue
 
-            val match = findMatchingKeyword(entry, conversationText, project.lorebook.settings.matchWholeWords)
-            if (match != null) {
-                activatedUids.add(entry.uid)
-                runningTokens += entry.estimateTokens()
-                val step = ActivatedEntryStep(
-                    entry = entry,
-                    depthLevel = 0,
-                    matchedKeyword = match,
-                    triggeredBySource = "Chat Turn History (Direct Match)",
-                    cumulativeTokens = runningTokens
-                )
-                activatedSteps.add(step)
-                depthZeroTriggered.add(entry)
-                matchedKeywordsMap.getOrPut(match) { mutableListOf() }.add(entry.comment)
+            val hasTimers = entry.sticky > 0 || entry.cooldown > 0 || entry.delay > 0
+            if (hasTimers) {
+                val currentTurnMatch = findMatchingKeyword(entry, currentTurnText, defaultMatchWhole)
+                val streak = if (currentTurnMatch != null) (consecutiveMatchStreak[entry.uid] ?: 0) + 1 else 0
+                consecutiveMatchStreak[entry.uid] = streak
+
+                val sLeft = stickyTurnsLeft[entry.uid] ?: 0
+                val cLeft = cooldownTurnsLeft[entry.uid] ?: 0
+
+                if (sLeft > 0) {
+                    val originTurn = stickyTriggeredAtTurn[entry.uid] ?: 1
+                    val stickyKey = currentTurnMatch ?: entry.key.firstOrNull()?.trim()?.ifEmpty { "(Sticky)" } ?: "(Sticky)"
+                    activatedUids.add(entry.uid)
+                    runningTokens += entry.estimateTokens()
+                    val step = ActivatedEntryStep(
+                        entry = entry,
+                        depthLevel = 0,
+                        matchedKeyword = stickyKey,
+                        triggeredBySource = "Sticky Persistence ($sLeft turn(s) remaining from Turn #$originTurn)",
+                        cumulativeTokens = runningTokens
+                    )
+                    activatedSteps.add(step)
+                    depthZeroTriggered.add(entry)
+                    matchedKeywordsMap.getOrPut(stickyKey) { mutableListOf() }.add(entry.comment)
+                    continue
+                }
+
+                if (cLeft > 0) {
+                    if (currentTurnMatch != null) {
+                        suppressed.add(
+                            SuppressedEntryDiagnostic(
+                                entry = entry,
+                                reason = "Suppressed by cooldown timer ($cLeft turn(s) remaining after previous activation)"
+                            )
+                        )
+                    }
+                    continue
+                }
+
+                if (currentTurnMatch != null) {
+                    if (entry.delay > 0) {
+                        if (isSillyTavernPlatform && turns.size < entry.delay) {
+                            suppressed.add(
+                                SuppressedEntryDiagnostic(
+                                    entry = entry,
+                                    reason = "Blocked by SillyTavern turn delay (requires turn >= ${entry.delay}, current turn = ${turns.size})"
+                                )
+                            )
+                            continue
+                        } else if (!isSillyTavernPlatform && entry.delay > 1 && streak < entry.delay) {
+                            suppressed.add(
+                                SuppressedEntryDiagnostic(
+                                    entry = entry,
+                                    reason = "Blocked by Lumiverse Sustained Theme delay (matched $streak/${entry.delay} consecutive turns)"
+                                )
+                            )
+                            continue
+                        }
+                    }
+
+                    activatedUids.add(entry.uid)
+                    runningTokens += entry.estimateTokens()
+                    val step = ActivatedEntryStep(
+                        entry = entry,
+                        depthLevel = 0,
+                        matchedKeyword = currentTurnMatch,
+                        triggeredBySource = "Chat Turn History (Direct Match)",
+                        cumulativeTokens = runningTokens
+                    )
+                    activatedSteps.add(step)
+                    depthZeroTriggered.add(entry)
+                    matchedKeywordsMap.getOrPut(currentTurnMatch) { mutableListOf() }.add(entry.comment)
+                }
+            } else {
+                val match = findMatchingKeyword(entry, conversationText, defaultMatchWhole)
+                if (match != null) {
+                    activatedUids.add(entry.uid)
+                    runningTokens += entry.estimateTokens()
+                    val step = ActivatedEntryStep(
+                        entry = entry,
+                        depthLevel = 0,
+                        matchedKeyword = match,
+                        triggeredBySource = "Chat Turn History (Direct Match)",
+                        cumulativeTokens = runningTokens
+                    )
+                    activatedSteps.add(step)
+                    depthZeroTriggered.add(entry)
+                    matchedKeywordsMap.getOrPut(match) { mutableListOf() }.add(entry.comment)
+                }
             }
         }
 
@@ -112,7 +245,7 @@ object MultiTurnSimulatorEngine {
             }
         }
 
-        // STAGE 3: Inclusion Group Resolution (State Overrides & Group Weights)
+        // STAGE 3: Inclusion Group Resolution (State Overrides & Mutual-Exclusion Group Weights, F-14)
         val resolvedSteps = mutableListOf<ActivatedEntryStep>()
         val groupedCandidates = activatedSteps.groupBy { it.entry.group.trim().lowercase() }
 
@@ -120,17 +253,17 @@ object MultiTurnSimulatorEngine {
             if (groupKey.isEmpty() || groupSteps.size == 1) {
                 resolvedSteps.addAll(groupSteps)
             } else {
-                val hasOverride = groupSteps.any { it.entry.groupOverride }
-                if (hasOverride) {
-                    // Highest priority order wins; others in group are suppressed
-                    val winner = groupSteps.maxByOrNull { it.entry.order }
+                val overridePool = groupSteps.filter { it.entry.groupOverride }
+                if (overridePool.isNotEmpty()) {
+                    // Highest priority order within the override pool wins; others in group are suppressed
+                    val winner = overridePool.maxByOrNull { it.entry.order }
                     if (winner != null) {
                         resolvedSteps.add(winner)
                         groupSteps.filter { it.entry.uid != winner.entry.uid }.forEach { loser ->
                             suppressed.add(
                                 SuppressedEntryDiagnostic(
                                     entry = loser.entry,
-                                    reason = "Overridden by higher-order state '${winner.entry.comment}' (order ${winner.entry.order} > ${loser.entry.order})",
+                                    reason = "Overridden in group '$groupKey' by override state '${winner.entry.comment}' (order ${winner.entry.order})",
                                     group = groupKey,
                                     winningUid = winner.entry.uid
                                 )
@@ -138,9 +271,30 @@ object MultiTurnSimulatorEngine {
                         }
                     }
                 } else {
-                    // Check if group uses groupWeight for probabilistic / priority ordering
-                    val sortedByWeight = groupSteps.sortedByDescending { it.entry.groupWeight }
-                    resolvedSteps.addAll(sortedByWeight)
+                    // Weighted mutual-exclusion selection across groupWeight
+                    val totalWeight = groupSteps.sumOf { it.entry.groupWeight.coerceAtLeast(1) }.coerceAtLeast(1)
+                    val seed = kotlin.math.abs(conversationText.hashCode() xor groupKey.hashCode())
+                    val targetRoll = seed % totalWeight
+                    var cumulative = 0
+                    var winner = groupSteps.first()
+                    for (candidate in groupSteps) {
+                        cumulative += candidate.entry.groupWeight.coerceAtLeast(1)
+                        if (targetRoll < cumulative) {
+                            winner = candidate
+                            break
+                        }
+                    }
+                    resolvedSteps.add(winner)
+                    groupSteps.filter { it.entry.uid != winner.entry.uid }.forEach { loser ->
+                        suppressed.add(
+                            SuppressedEntryDiagnostic(
+                                entry = loser.entry,
+                                reason = "Lost mutual-exclusion group roll in '$groupKey' to '${winner.entry.comment}' (weight ${loser.entry.groupWeight}/$totalWeight)",
+                                group = groupKey,
+                                winningUid = winner.entry.uid
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -152,7 +306,7 @@ object MultiTurnSimulatorEngine {
                 .thenByDescending { it.entry.order }
         )
 
-        val budgetCap = project.lorebook.tokenBudget
+        val budgetCap = project.lorebook.effectiveTokenCeiling()
         val finalActiveSteps = mutableListOf<ActivatedEntryStep>()
         var allocatedTokens = constants.sumOf { it.estimateTokens() }
 
@@ -208,29 +362,46 @@ object MultiTurnSimulatorEngine {
     private fun findMatchingKeyword(entry: STEntry, text: String, defaultMatchWholeWords: Boolean): String? {
         if (text.isBlank() || entry.key.isEmpty()) return null
         val matchWhole = entry.matchWholeWords ?: defaultMatchWholeWords
-        val primaryMatch = entry.key.firstOrNull { key ->
-            matchesKey(text, key, entry.caseSensitive, matchWhole)
+        val primaryMatch = entry.key.map { it.trim() }.firstOrNull { key ->
+            key.isNotEmpty() && matchesKey(text, key, entry.caseSensitive, matchWhole, entry.useRegex)
         } ?: return null
 
         if (entry.selective && entry.keysecondary.isNotEmpty()) {
-            val secondaryMatches = entry.keysecondary.map { sec ->
-                matchesKey(text, sec, entry.caseSensitive, matchWhole)
+            val cleanSecondary = entry.keysecondary.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanSecondary.isNotEmpty()) {
+                val secondaryMatches = cleanSecondary.map { sec ->
+                    matchesKey(text, sec, entry.caseSensitive, matchWhole, entry.useRegex)
+                }
+                val passes = when (entry.selectiveLogic) {
+                    0 -> secondaryMatches.all { it } // AND ALL
+                    1 -> secondaryMatches.none { it } // NOT ANY / NOT NONE
+                    2 -> secondaryMatches.any { it } // AND ANY / OR ANY
+                    3 -> !secondaryMatches.all { it } // NOT ALL
+                    else -> secondaryMatches.any { it }
+                }
+                if (!passes) return null
             }
-            val passes = when (entry.selectiveLogic) {
-                0 -> secondaryMatches.all { it } // AND ALL
-                1 -> secondaryMatches.none { it } // NOT ANY / NOT NONE
-                2 -> secondaryMatches.any { it } // AND ANY / OR ANY
-                3 -> !secondaryMatches.all { it } // NOT ALL
-                else -> secondaryMatches.any { it }
-            }
-            if (!passes) return null
         }
         return primaryMatch
     }
 
-    private fun matchesKey(text: String, key: String, caseSensitive: Boolean, wholeWord: Boolean): Boolean {
+    private fun matchesKey(
+        text: String,
+        key: String,
+        caseSensitive: Boolean,
+        wholeWord: Boolean,
+        useRegex: Boolean = false
+    ): Boolean {
         val cleanKey = key.trim()
         if (cleanKey.isEmpty()) return false
+        val isSlashRegex = cleanKey.length > 2 && cleanKey.startsWith("/") && cleanKey.lastIndexOf('/') > 0
+        if (useRegex || isSlashRegex) {
+            return runCatching {
+                val pattern = if (isSlashRegex) cleanKey.substring(1, cleanKey.lastIndexOf('/')) else cleanKey
+                val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                Regex(pattern, opts).containsMatchIn(text)
+            }.getOrDefault(false)
+        }
         return if (wholeWord) {
             val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
             Regex("""\b${Regex.escape(cleanKey)}\b""", opts).containsMatchIn(text)
@@ -240,7 +411,10 @@ object MultiTurnSimulatorEngine {
     }
 
     private fun stripWiExclude(content: String): String {
-        return content.replace(Regex("""<wi-exclude>.*?</wi-exclude>""", RegexOption.DOT_MATCHES_ALL), " ")
+        return content.replace(
+            Regex("""<wi-exclude>.*?</wi-exclude>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            " "
+        )
     }
 
     private fun buildSimulationNarration(

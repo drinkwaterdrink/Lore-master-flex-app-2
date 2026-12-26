@@ -241,7 +241,10 @@ object RecursionLinterEngine {
     }
 
     private fun stripWiExclude(content: String): String {
-        return content.replace(Regex("""<wi-exclude>.*?</wi-exclude>""", RegexOption.DOT_MATCHES_ALL), " ")
+        return content.replace(
+            Regex("""<wi-exclude>.*?</wi-exclude>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            " "
+        )
     }
 
     private fun wrapWordInWiExclude(text: String, word: String): String {

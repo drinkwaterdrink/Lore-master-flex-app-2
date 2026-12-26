@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.model.ActivatedEntryStep
 import com.example.model.STEntry
 import com.example.model.SimulationResult
+import com.example.model.SuppressedEntryDiagnostic
 import com.example.model.UniverseProject
 
 object ActivationSimulatorEngine {
@@ -23,31 +24,52 @@ object ActivationSimulatorEngine {
 
         val activatedUids = constants.map { it.uid }.toMutableSet()
         val steps = mutableListOf<ActivatedEntryStep>()
+        val suppressed = mutableListOf<SuppressedEntryDiagnostic>()
         var runningTriggeredTokens = 0
 
         // Depth 0: Direct scan against sampleInput
         val depthZeroTriggered = mutableListOf<STEntry>()
         for (entry in conditionalPool) {
-            if (isGreetingTurn && entry.excludeGreeting) continue
-            if (entry.delayUntilRecursion) continue // Only triggers on recursive passes
-
-            val match = findMatchingKeyword(entry, sampleInput, project.lorebook.settings.matchWholeWords)
-            if (match != null) {
-                val probRoll = evaluateProbabilityRoll(entry, sampleInput)
-                if (!probRoll.first) continue
-                activatedUids.add(entry.uid)
-                runningTriggeredTokens += entry.estimateTokens()
-                steps.add(
-                    ActivatedEntryStep(
+            if (isGreetingTurn && entry.excludeGreeting) {
+                suppressed.add(
+                    SuppressedEntryDiagnostic(
                         entry = entry,
-                        depthLevel = 0,
-                        matchedKeyword = match,
-                        triggeredBySource = "Chat Input (Direct Match)${probRoll.second}",
-                        cumulativeTokens = runningTriggeredTokens
+                        reason = "Suppressed on initial greeting turn (excludeGreeting: true)"
                     )
                 )
-                depthZeroTriggered.add(entry)
+                continue
             }
+            if (entry.delayUntilRecursion) continue // Only triggers on recursive passes
+
+            val (match, blockReason) = evaluateKeywordAndSelectiveGate(entry, sampleInput, project.lorebook.settings.matchWholeWords)
+            if (match == null) {
+                if (blockReason != null) {
+                    suppressed.add(SuppressedEntryDiagnostic(entry = entry, reason = blockReason))
+                }
+                continue
+            }
+            val probRoll = evaluateProbabilityRoll(entry, sampleInput)
+            if (!probRoll.first) {
+                suppressed.add(
+                    SuppressedEntryDiagnostic(
+                        entry = entry,
+                        reason = "Primary key '$match' matched, but probability roll failed${probRoll.second}"
+                    )
+                )
+                continue
+            }
+            activatedUids.add(entry.uid)
+            runningTriggeredTokens += entry.estimateTokens()
+            steps.add(
+                ActivatedEntryStep(
+                    entry = entry,
+                    depthLevel = 0,
+                    matchedKeyword = match,
+                    triggeredBySource = "Chat Input (Direct Match)${probRoll.second}",
+                    cumulativeTokens = runningTriggeredTokens
+                )
+            )
+            depthZeroTriggered.add(entry)
         }
 
         // Depth 1..maxRecursionDepth: Recursive scan if enabled
@@ -57,32 +79,45 @@ object ActivationSimulatorEngine {
                 if (currentWave.isEmpty()) break
                 val nextWave = mutableListOf<STEntry>()
                 for (parent in currentWave) {
+                    val cleanParentContent = stripWiExclude(parent.content)
                     for (candidate in conditionalPool) {
                         if (candidate.uid in activatedUids || candidate.excludeRecursion) continue
                         if (isGreetingTurn && candidate.excludeGreeting) continue
 
-                        val match = findMatchingKeyword(
+                        val (match, blockReason) = evaluateKeywordAndSelectiveGate(
                             candidate,
-                            parent.content,
+                            cleanParentContent,
                             project.lorebook.settings.matchWholeWords
                         )
-                        if (match != null) {
-                            val probRoll = evaluateProbabilityRoll(candidate, sampleInput)
-                            if (!probRoll.first) continue
-                            activatedUids.add(candidate.uid)
-                            runningTriggeredTokens += candidate.estimateTokens()
-                            steps.add(
-                                ActivatedEntryStep(
+                        if (match == null) {
+                            if (blockReason != null && suppressed.none { it.entry.uid == candidate.uid }) {
+                                suppressed.add(SuppressedEntryDiagnostic(entry = candidate, reason = "$blockReason (in '${parent.comment}')"))
+                            }
+                            continue
+                        }
+                        val probRoll = evaluateProbabilityRoll(candidate, sampleInput)
+                        if (!probRoll.first) {
+                            suppressed.add(
+                                SuppressedEntryDiagnostic(
                                     entry = candidate,
-                                    depthLevel = depth,
-                                    matchedKeyword = match,
-                                    triggeredBySource = "${parent.comment.ifBlank { "Entry #${parent.uid}" }}${probRoll.second}",
-                                    cumulativeTokens = runningTriggeredTokens
+                                    reason = "Recursive key '$match' matched, but probability roll failed${probRoll.second}"
                                 )
                             )
-                            if (!candidate.preventRecursion) {
-                                nextWave.add(candidate)
-                            }
+                            continue
+                        }
+                        activatedUids.add(candidate.uid)
+                        runningTriggeredTokens += candidate.estimateTokens()
+                        steps.add(
+                            ActivatedEntryStep(
+                                entry = candidate,
+                                depthLevel = depth,
+                                matchedKeyword = match,
+                                triggeredBySource = "${parent.comment.ifBlank { "Entry #${parent.uid}" }}${probRoll.second}",
+                                cumulativeTokens = runningTriggeredTokens
+                            )
+                        )
+                        if (!candidate.preventRecursion) {
+                            nextWave.add(candidate)
                         }
                     }
                 }
@@ -90,9 +125,9 @@ object ActivationSimulatorEngine {
             }
         }
 
-        // Lumiverse / ST Inclusion Group Filtering (`applyWorldInfoGroupLogic`):
+        // Lumiverse / ST Inclusion Group Filtering (`applyWorldInfoGroupLogic`, F-14):
         // When multiple entries in the same inclusion group trigger:
-        // - If any has groupOverride == true, the highest-order entry wins.
+        // - If any has groupOverride == true, restrict priority winner selection to the override pool!
         // - Otherwise, a weighted roll across `groupWeight` selects the single group winner!
         val resolvedSteps = mutableListOf<ActivatedEntryStep>()
         val groupedCandidates = steps.groupBy { it.entry.group.trim().lowercase() }
@@ -100,15 +135,25 @@ object ActivationSimulatorEngine {
             if (groupKey.isEmpty() || groupSteps.size == 1) {
                 resolvedSteps.addAll(groupSteps)
             } else {
-                val hasOverride = groupSteps.any { it.entry.groupOverride }
-                if (hasOverride) {
-                    val winner = groupSteps.maxByOrNull { it.entry.order }
+                val overridePool = groupSteps.filter { it.entry.groupOverride }
+                if (overridePool.isNotEmpty()) {
+                    val winner = overridePool.maxByOrNull { it.entry.order }
                     if (winner != null) {
                         resolvedSteps.add(
                             winner.copy(
                                 triggeredBySource = "${winner.triggeredBySource} • Group Override Winner"
                             )
                         )
+                        groupSteps.filter { it.entry.uid != winner.entry.uid }.forEach { loser ->
+                            suppressed.add(
+                                SuppressedEntryDiagnostic(
+                                    entry = loser.entry,
+                                    reason = "Outranked in inclusion group '$groupKey' by override winner '${winner.entry.comment}' (order ${winner.entry.order})",
+                                    group = groupKey,
+                                    winningUid = winner.entry.uid
+                                )
+                            )
+                        }
                     }
                 } else {
                     val totalWeight = groupSteps.sumOf { it.entry.groupWeight.coerceAtLeast(1) }.coerceAtLeast(1)
@@ -128,6 +173,16 @@ object ActivationSimulatorEngine {
                             triggeredBySource = "${chosen.triggeredBySource} • Inclusion Group Winner (Weight ${chosen.entry.groupWeight}/$totalWeight)"
                         )
                     )
+                    groupSteps.filter { it.entry.uid != chosen.entry.uid }.forEach { loser ->
+                        suppressed.add(
+                            SuppressedEntryDiagnostic(
+                                entry = loser.entry,
+                                reason = "Lost weighted inclusion group roll in '$groupKey' to '${chosen.entry.comment}' (Weight ${loser.entry.groupWeight}/$totalWeight)",
+                                group = groupKey,
+                                winningUid = chosen.entry.uid
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -145,39 +200,56 @@ object ActivationSimulatorEngine {
             totalConstantTokens = constantTokens,
             totalTriggeredTokens = finalTriggeredSteps.sumOf { it.entry.estimateTokens() },
             tokenBudget = project.lorebook.effectiveTokenCeiling(),
-            simulatedRoleplayReply = previewReply
+            simulatedRoleplayReply = previewReply,
+            suppressedEntries = suppressed
         )
     }
 
     private fun evaluateProbabilityRoll(entry: STEntry, sampleInput: String): Pair<Boolean, String> {
         if (!entry.useProbability || entry.probability >= 100) return true to ""
-        if (entry.probability <= 0) return false to ""
+        if (entry.probability <= 0) return false to " (Prob 0%)"
         val roll = (kotlin.math.abs(sampleInput.hashCode() xor (entry.uid * 31)) % 100) + 1
         val passed = roll <= entry.probability
-        return passed to " (Prob Roll $roll% ≤ ${entry.probability}%)"
+        return passed to " (Prob Roll $roll% vs ${entry.probability}%)"
     }
 
-    private fun findMatchingKeyword(entry: STEntry, text: String, defaultMatchWholeWords: Boolean): String? {
-        if (text.isBlank() || entry.key.isEmpty()) return null
+    private fun evaluateKeywordAndSelectiveGate(
+        entry: STEntry,
+        text: String,
+        defaultMatchWholeWords: Boolean
+    ): Pair<String?, String?> {
+        if (text.isBlank() || entry.key.isEmpty()) return null to null
         val matchWhole = entry.matchWholeWords ?: defaultMatchWholeWords
-        val primaryMatch = entry.key.firstOrNull { key ->
-            matchesKey(text, key, entry.caseSensitive, matchWhole, entry.useRegex)
-        } ?: return null
+        val primaryMatch = entry.key.map { it.trim() }.firstOrNull { key ->
+            key.isNotEmpty() && matchesKey(text, key, entry.caseSensitive, matchWhole, entry.useRegex)
+        } ?: return null to null
 
         if (entry.selective && entry.keysecondary.isNotEmpty()) {
-            val secondaryMatches = entry.keysecondary.map { sec ->
-                matchesKey(text, sec, entry.caseSensitive, matchWhole, entry.useRegex)
+            val cleanSecondary = entry.keysecondary.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanSecondary.isNotEmpty()) {
+                val secondaryMatches = cleanSecondary.map { sec ->
+                    matchesKey(text, sec, entry.caseSensitive, matchWhole, entry.useRegex)
+                }
+                val passesSelective = when (entry.selectiveLogic) {
+                    0 -> secondaryMatches.all { it } // Lumiverse 0 = AND ALL
+                    1 -> secondaryMatches.none { it } // Lumiverse 1 = NOT ANY
+                    2 -> secondaryMatches.any { it } // Lumiverse 2 = AND ANY
+                    3 -> !secondaryMatches.all { it } // Lumiverse 3 = NOT ALL
+                    else -> secondaryMatches.any { it }
+                }
+                if (!passesSelective) {
+                    val gateLabel = when (entry.selectiveLogic) {
+                        0 -> "AND_ALL"
+                        1 -> "NOT_ANY"
+                        2 -> "AND_ANY"
+                        3 -> "NOT_ALL"
+                        else -> "SELECTIVE"
+                    }
+                    return null to "Primary key '$primaryMatch' matched, but blocked by Secondary Gate ($gateLabel on ${cleanSecondary.joinToString(", ")})"
+                }
             }
-            val passesSelective = when (entry.selectiveLogic) {
-                0 -> secondaryMatches.all { it } // Lumiverse 0 = AND ALL: All secondary keys must match
-                1 -> secondaryMatches.none { it } // Lumiverse 1 = NOT ANY (NOT NONE): None of the secondary keys may match
-                2 -> secondaryMatches.any { it } // Lumiverse 2 = AND ANY (OR ANY): At least one secondary key matches
-                3 -> !secondaryMatches.all { it } // Lumiverse 3 = NOT ALL: Not all secondary keys match together
-                else -> secondaryMatches.any { it }
-            }
-            if (!passesSelective) return null
         }
-        return primaryMatch
+        return primaryMatch to null
     }
 
     private fun matchesKey(
@@ -208,6 +280,13 @@ object ActivationSimulatorEngine {
         } else {
             text.contains(cleanKey, ignoreCase = !caseSensitive)
         }
+    }
+
+    private fun stripWiExclude(content: String): String {
+        return content.replace(
+            Regex("""<wi-exclude>.*?</wi-exclude>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            " "
+        )
     }
 
     private fun buildSimulatedRoleplayPreview(

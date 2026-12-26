@@ -108,6 +108,8 @@ data class CharacterCardV2(
     val worldBookName: String = "",
     val talkativeness: Float = 0.5f,
     val rawExtensionsJson: String = "{}",
+    // SHA-256 hash of raw portrait bytes in AssetRepository for bit-for-bit preservation & gallery replacement (F-09)
+    val portraitAssetHash: String = "",
     // CHARX / CCV3 Assets, Expressions & Lumiverse Modules (`lumiverse_modules.json`)
     val expressions: List<CharxExpressionAsset> = defaultExpressions(),
     val assets: List<CharxAssetDescriptor> = defaultAssetDescriptors(defaultExpressions()),

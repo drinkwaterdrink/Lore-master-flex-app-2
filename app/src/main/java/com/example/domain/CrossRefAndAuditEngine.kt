@@ -1,5 +1,6 @@
 package com.example.domain
 
+import com.example.ai.GeminiLoreService
 import com.example.model.CanonIssue
 import com.example.model.CharacterCardV2
 import com.example.model.CrossRefMention
@@ -11,6 +12,16 @@ import com.example.model.STEntry
 import com.example.model.UniverseProject
 
 object CrossRefAndAuditEngine {
+
+    private val WI_EXCLUDE_REGEX = Regex(
+        """<wi-exclude>.*?</wi-exclude>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    fun stripWiExcludedBlocks(text: String): String {
+        if (!text.contains("<wi-exclude>", ignoreCase = true)) return text
+        return text.replace(WI_EXCLUDE_REGEX, " ")
+    }
 
     /**
      * Scans every Lorebook Entry and Character Card in the Universe to detect entity cross-references,
@@ -57,9 +68,9 @@ object CrossRefAndAuditEngine {
             }
         }
 
-        // 1. Scan Lorebook Entries -> Targets
+        // 1. Scan Lorebook Entries -> Targets (ignoring <wi-exclude> blocks)
         entries.forEach { sourceEntry ->
-            val text = sourceEntry.content
+            val text = stripWiExcludedBlocks(sourceEntry.content)
             val existingKeysLower = (sourceEntry.key + sourceEntry.keysecondary).map { it.lowercase() }.toSet()
 
             targets.forEach { target ->
@@ -132,7 +143,8 @@ object CrossRefAndAuditEngine {
         val ignoredPhrases = setOf("Great Pendulum", "High Spire", "Sunken Ward", "Obsidian Synod", "Half Time", "Eclipse Bell", "Chrono Tithe")
 
         entries.forEach { entry ->
-            properNounRegex.findAll(entry.content).forEach { match ->
+            val scannableContent = stripWiExcludedBlocks(entry.content)
+            properNounRegex.findAll(scannableContent).forEach { match ->
                 val candidate = match.groupValues[1].trim()
                 if (candidate !in ignoredPhrases &&
                     allKnownTermsLower.none { it.contains(candidate.lowercase()) } &&
@@ -147,7 +159,7 @@ object CrossRefAndAuditEngine {
                             targetType = "UNCREATED_ENTITY",
                             targetUidOrId = candidate,
                             matchedPhrase = candidate,
-                            contextSnippet = extractSnippet(entry.content, candidate),
+                            contextSnippet = extractSnippet(scannableContent, candidate),
                             isKeywordAlreadyLinked = false
                         )
                     )
@@ -173,11 +185,11 @@ object CrossRefAndAuditEngine {
             val namingStyle = project.forgeConfig.namingStyle
             val rawStub = STEntry(
                 uid = nextUid,
-                comment = "[LORE] $phrase — Stub",
+                comment = "[Lore] $phrase — Stub",
                 key = listOf(phrase, phrase.substringAfterLast(" ")).filter { it.length >= 3 }.distinct().ifEmpty { listOf(phrase) },
                 keysecondary = listOf(mention.sourceTitle.substringBefore("—").trim()),
                 content = "----\n[Entity: $phrase (Lore / Concept)]\n[ entity($phrase); origin(Referenced in ${mention.sourceTitle}); significance(Key figure, faction, or landmark within ${project.name}); details(${mention.contextSnippet}); ]",
-                group = "concepts",
+                group = if (project.forgeConfig.enableInclusionGroups) "[Lore]" else "",
                 position = 0,
                 order = 115,
                 preventRecursion = true,
@@ -218,7 +230,7 @@ object CrossRefAndAuditEngine {
     }
 
     /**
-     * Runs the Real-Time Canon Auditor (Lorebook Linter 2.0 + Cross-Card Consistency + Recursion Loop Detection).
+     * Runs the Real-Time Canon Auditor (Lorebook Linter 2.0 + Cross-Card Consistency + Recursion Loop Detection + Smart Deep Audit).
      */
     fun runCanonAudit(project: UniverseProject): List<CanonIssue> {
         val issues = mutableListOf<CanonIssue>()
@@ -395,13 +407,16 @@ object CrossRefAndAuditEngine {
         }
 
         // 3. Circular Recursion Detection (Entry A triggers Entry B AND Entry B triggers Entry A while neither prevents recursion)
+        // Respects <wi-exclude>...</wi-exclude> blocks so repaired entries are not falsely flagged!
         for (i in entries.indices) {
             for (j in i + 1 until entries.size) {
                 val a = entries[i]
                 val b = entries[j]
                 if (!a.preventRecursion && !b.preventRecursion && !b.excludeRecursion && !a.excludeRecursion) {
-                    val aMentionsB = b.key.any { k -> k.length >= 4 && containsWholePhrase(a.content, k) }
-                    val bMentionsA = a.key.any { k -> k.length >= 4 && containsWholePhrase(b.content, k) }
+                    val aScannable = stripWiExcludedBlocks(a.content)
+                    val bScannable = stripWiExcludedBlocks(b.content)
+                    val aMentionsB = b.key.any { k -> k.length >= 4 && containsWholePhrase(aScannable, k) }
+                    val bMentionsA = a.key.any { k -> k.length >= 4 && containsWholePhrase(bScannable, k) }
                     if (aMentionsB && bMentionsA) {
                         issues.add(
                             CanonIssue(
@@ -475,6 +490,20 @@ object CrossRefAndAuditEngine {
             }
         }
 
+        // 6. Merge Smart Deep Audit checks (Miscategorized [NPC] tags, Redundant/Duplicate entries, Parenthetical keys)
+        val smartDeepIssues = GeminiLoreService.synthesizeSmartDeepAuditIssues(project)
+        smartDeepIssues.forEach { deepIssue ->
+            val alreadyExists = issues.any {
+                it.category == deepIssue.category &&
+                    it.entryUid == deepIssue.entryUid &&
+                    it.secondaryEntryUid == deepIssue.secondaryEntryUid &&
+                    it.autoFixAction == deepIssue.autoFixAction
+            }
+            if (!alreadyExists) {
+                issues.add(deepIssue)
+            }
+        }
+
         return issues.sortedBy { it.severity.ordinal }
     }
 
@@ -530,6 +559,80 @@ object CrossRefAndAuditEngine {
                     entries[idx] = e.copy(key = filtered)
                 }
             }
+            "REPAIR_AI_KEYWORDS" -> {
+                val idx = entries.indexOfFirst { it.uid == issue.entryUid }
+                if (idx >= 0) {
+                    val e = entries[idx]
+                    val cleanedPrimary = issue.proposedPrimaryKeys.ifEmpty {
+                        e.key.map { k -> k.replace(Regex("""\s*\([^)]*\)"""), "").trim() }
+                            .filter { it.length >= 3 && it.lowercase() !in LoreKeywordValidator.BROAD_KEYS }
+                            .distinct()
+                    }.ifEmpty { listOf(e.extractCoreEntityName().ifBlank { "entry_${e.uid}" }) }
+                    val cleanedSecondary = issue.proposedSecondaryKeys.ifEmpty { e.keysecondary }
+                    entries[idx] = e.copy(
+                        key = cleanedPrimary,
+                        keysecondary = cleanedSecondary
+                    )
+                }
+            }
+            "FIX_MODULE_TAG_GROUP" -> {
+                val idx = entries.indexOfFirst { it.uid == issue.entryUid }
+                if (idx >= 0) {
+                    val e = entries[idx]
+                    entries[idx] = e.copy(
+                        comment = issue.proposedTitle.orEmpty().ifBlank { e.comment },
+                        group = issue.proposedGroup.orEmpty().ifBlank { e.group },
+                        content = issue.proposedContent.orEmpty().ifBlank { e.content }
+                    )
+                }
+            }
+            "MERGE_REDUNDANT_ENTRIES" -> {
+                val idxA = entries.indexOfFirst { it.uid == issue.entryUid }
+                val idxB = entries.indexOfFirst { it.uid == issue.secondaryEntryUid }
+                if (idxA >= 0) {
+                    val a = entries[idxA]
+                    val b = if (idxB >= 0) entries[idxB] else null
+                    val mergedKeys = issue.proposedPrimaryKeys.ifEmpty {
+                        (a.key + b?.key.orEmpty())
+                            .map { it.replace(Regex("""\s*\([^)]*\)"""), "").trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                    }
+                    val mergedSecondary = issue.proposedSecondaryKeys.ifEmpty {
+                        (a.keysecondary + b?.keysecondary.orEmpty())
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                    }
+                    val mergedContent = issue.proposedContent.orEmpty().ifBlank {
+                        if (b != null && !a.content.contains(b.content.take(40))) {
+                            val bBody = b.content.lines()
+                                .filterNot { it.trim() == "----" || it.trim().startsWith("[Entity:", ignoreCase = true) }
+                                .joinToString("\n")
+                                .trim()
+                            if (bBody.isNotBlank()) "${a.content.trim()}\n\n[Merged Canon Details from ${b.comment}]:\n$bBody" else a.content
+                        } else {
+                            a.content
+                        }
+                    }
+                    entries[idxA] = a.copy(
+                        comment = issue.proposedTitle.orEmpty().ifBlank { a.comment },
+                        group = issue.proposedGroup.orEmpty().ifBlank { a.group },
+                        key = mergedKeys,
+                        keysecondary = mergedSecondary,
+                        content = mergedContent
+                    )
+                    if (idxB >= 0 && idxB != idxA) {
+                        entries.removeAt(idxB)
+                    }
+                }
+            }
+            "DELETE_REDUNDANT_ENTRY" -> {
+                val targetRemoveUid = issue.secondaryEntryUid ?: issue.entryUid
+                if (targetRemoveUid != null) {
+                    entries.removeAll { it.uid == targetRemoveUid }
+                }
+            }
             "REPAIR_TRUNCATION" -> {
                 val idx = entries.indexOfFirst { it.uid == issue.entryUid }
                 if (idx >= 0) {
@@ -578,10 +681,15 @@ object CrossRefAndAuditEngine {
                 val idx = entries.indexOfFirst { it.uid == issue.entryUid }
                 if (idx >= 0) {
                     val e = entries[idx]
-                    val patched = e.content
-                        .replace(Regex("resurrected", RegexOption.IGNORE_CASE), "preserved as a chronal memory-echo")
-                        .replace(Regex("brought back from the dead", RegexOption.IGNORE_CASE), "sustained in half-time stasis")
-                    entries[idx] = e.copy(content = patched)
+                    val patched = issue.proposedContent.orEmpty().ifBlank {
+                        e.content
+                            .replace(Regex("resurrected", RegexOption.IGNORE_CASE), "preserved as a chronal memory-echo")
+                            .replace(Regex("brought back from the dead", RegexOption.IGNORE_CASE), "sustained in half-time stasis")
+                    }
+                    entries[idx] = e.copy(
+                        comment = issue.proposedTitle.orEmpty().ifBlank { e.comment },
+                        content = patched
+                    )
                 }
             }
             "INSERT_FOUR_DASH_DELIMITER" -> {
@@ -622,6 +730,7 @@ object CrossRefAndAuditEngine {
                         position = 1,
                         order = 38,
                         sticky = 0,
+                        group = if (project.forgeConfig.enableInclusionGroups) original.group else "",
                         preventRecursion = true
                     )
                     entries[idx] = part1Raw.copy(
@@ -641,7 +750,7 @@ object CrossRefAndAuditEngine {
                         order = 75,
                         sticky = 3,
                         preventRecursion = true,
-                        group = "cast_presence",
+                        group = "",
                         displayIndex = entries.size
                     )
                     entries.add(part2Raw.copy(comment = part2Raw.formatTitleWithTaxonomy(smartNaming, style)))
@@ -659,7 +768,7 @@ object CrossRefAndAuditEngine {
                         order = 85,
                         sticky = 0,
                         preventRecursion = true,
-                        group = "cast_secrets",
+                        group = "",
                         displayIndex = entries.size
                     )
                     entries.add(part3Raw.copy(comment = part3Raw.formatTitleWithTaxonomy(smartNaming, style)))
@@ -697,12 +806,31 @@ object CrossRefAndAuditEngine {
         val repairedProject = repairCanonIssue(project, issue)
         if (issue.entryUid != null) {
             val beforeEntry = project.lorebook.entries.find { it.uid == issue.entryUid }
+            val secondaryBefore = issue.secondaryEntryUid?.let { secUid ->
+                project.lorebook.entries.find { it.uid == secUid }
+            }
             val afterEntry = repairedProject.lorebook.entries.find { it.uid == issue.entryUid }
-            if (beforeEntry != null && afterEntry != null) {
+            val secondaryAfter = issue.secondaryEntryUid?.let { secUid ->
+                repairedProject.lorebook.entries.find { it.uid == secUid }
+            }
+            if (beforeEntry != null) {
                 val spawnedExtras = repairedProject.lorebook.entries.size - project.lorebook.entries.size
-                val beforeText = formatEntrySnapshotForDiff(beforeEntry)
+                val beforeText = buildString {
+                    append(formatEntrySnapshotForDiff(beforeEntry))
+                    if (secondaryBefore != null) {
+                        appendLine("\n\n--- DUPLICATE / PAIRED ENTRY (#${secondaryBefore.uid}) ---")
+                        append(formatEntrySnapshotForDiff(secondaryBefore))
+                    }
+                }
                 val afterText = buildString {
-                    append(formatEntrySnapshotForDiff(afterEntry))
+                    if (afterEntry != null) {
+                        append(formatEntrySnapshotForDiff(afterEntry))
+                    } else {
+                        appendLine("[Entry #${beforeEntry.uid} ('${beforeEntry.comment}') Removed]")
+                    }
+                    if (secondaryBefore != null && secondaryAfter == null) {
+                        appendLine("\n\n✓ REDUNDANT ENTRY REMOVED: #${secondaryBefore.uid} ('${secondaryBefore.comment}') merged into #${beforeEntry.uid} and deleted.")
+                    }
                     if (spawnedExtras > 0) {
                         val added = repairedProject.lorebook.entries.takeLast(spawnedExtras)
                         appendLine("\n\n+ SPAWNED COMPANION ENTRIES (${added.size}):")
@@ -756,6 +884,7 @@ object CrossRefAndAuditEngine {
     fun formatEntrySnapshotForDiff(entry: STEntry): String {
         return buildString {
             appendLine("Title: ${entry.comment} (#${entry.uid})")
+            appendLine("Module Group: ${entry.group.ifBlank { "(none)" }}")
             appendLine("Primary Keys: ${entry.key.joinToString(", ").ifBlank { "(none)" }}")
             if (entry.keysecondary.isNotEmpty() || entry.selective) {
                 appendLine("Secondary Keys: ${entry.keysecondary.joinToString(", ").ifBlank { "(none)" }} (Selective=${entry.selective}, Logic=${entry.selectiveLogic})")
@@ -771,6 +900,15 @@ object CrossRefAndAuditEngine {
      */
     fun explainCanonIssueRationale(issue: CanonIssue): String {
         return when (issue.category) {
+            IssueCategory.CONTRADICTION ->
+                "Why this is suggested: Two entries or a World Rule and an entry state conflicting facts (e.g., opposing magic rules, timeline dates, or faction/NPC statuses). When both inject into the prompt, the LLM becomes confused and hallucinates inconsistent canon.\n\nWhat Resolve Contradiction does: Reconciles the entry prose so it aligns cleanly with your established Hard Rules and world canon."
+
+            IssueCategory.REDUNDANT_ENTRY ->
+                "Why this is suggested: Two entries cover the same entity, rule, or topic (or share overlapping primary trigger keys). When a player mentions that keyword, both entries fire at once—wasting double the context tokens and repeating lore.\n\nWhat Merge / Delete does: 'Merge Entries' combines their unique lore and trigger keys into the primary entry and deletes the duplicate; 'Delete Duplicate' removes the redundant entry outright."
+
+            IssueCategory.MISCATEGORIZED_TAG ->
+                "Why this is suggested: The entry's bracketed module prefix (such as '[NPC]') or its Inclusion Group does not match what the entity actually is (for example, a Location, Door, Spell, Faction, or World Rule labeled as '[NPC]'), or its '[Entity: ...]' header is out of sync.\n\nWhat Fix Module Tag & Group does: Updates the title prefix, Inclusion Group, and '[Entity: ...]' header to the exact module tag ('[Locations]', '[Magic]', '[Factions]', '[Rules]', '[Items]', '[Lore]', or '[NPC]')."
+
             IssueCategory.TOKEN_HYGIENE ->
                 "Why this is suggested: When multiple Lorebook entries trigger on the same turn, SillyTavern and Lumiverse stack their text bodies directly on top of each other in the prompt. Without a hard separator line, the AI can suffer from 'Prompt Bleeding'—accidentally blending facts from Entry A into Entry B.\n\nWhat the '----' Delimiter Fix does: Prepends a four-dash separator ('----') on Line 1 of the entry so the LLM clearly sees where the previous lore block ends and this entry begins."
 
@@ -784,7 +922,7 @@ object CrossRefAndAuditEngine {
                 "Why this is suggested: Long lore entries (>220 tokens) can accidentally trigger on words inside the Character Card's opening greeting on Turn 1, flooding the prompt before the user has even typed a single message.\n\nWhat Enable excludeGreeting does: Sets 'excludeGreeting = true' so the scanner ignores the character's opening greeting text on Turn 0 and only triggers this entry when the user or subsequent dialogue mentions its keywords."
 
             IssueCategory.BROAD_KEY ->
-                "Why this is suggested: Common English words (like 'man', 'room', 'city', 'magic', 'day') appear in almost every roleplay message. Using them as primary trigger keys causes the entry to fire constantly when irrelevant.\n\nWhat Remove Broad Keys does: Strips out overly generic words while preserving specific proper nouns and domain keywords."
+                "Why this is suggested: Common English words (like 'man', 'room', 'city', 'magic', 'day') or keys with parenthetical disambiguations (like 'Arthur (King)') either fire constantly when irrelevant or fail to match natural chat dialogue.\n\nWhat Repair Keys does: Strips out overly generic words and parenthetical notes while preserving specific proper nouns and domain keywords."
 
             IssueCategory.NO_KEYWORDS ->
                 "Why this is suggested: A conditional (non-Constant) entry with zero primary keywords can never be triggered by the scanner during chat, making it dead weight in your Lorebook.\n\nWhat Extract Keywords does: Automatically extracts specific entity names and nouns from the entry's title to serve as primary trigger keys."
@@ -820,3 +958,4 @@ object CrossRefAndAuditEngine {
         }
     }
 }
+

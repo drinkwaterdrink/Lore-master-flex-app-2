@@ -8,6 +8,8 @@ import com.example.ai.AiReasoningTelemetry
 import com.example.ai.GeminiLoreService
 import com.example.data.ExportValidationReport
 import com.example.data.LorebookAndCardCodec
+import com.example.data.ProjectSaveCoordinator
+import com.example.data.AssetRepository
 import com.example.data.UniverseDatabase
 import com.example.data.UniverseRepository
 import com.example.domain.ActivationSimulatorEngine
@@ -26,9 +28,14 @@ import com.example.model.CanonIssue
 import com.example.model.CanonProfile
 import com.example.model.CardConceptType
 import com.example.model.CharacterCardV2
+import com.example.model.DEFAULT_AI_AUDITOR_SYSTEM_PROMPT
 import com.example.model.DEFAULT_ARCHITECT_SYSTEM_INSTRUCTIONS
+import com.example.model.DEFAULT_BATCH_FORGER_SYSTEM_PROMPT
+import com.example.model.DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT
+import com.example.model.DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT
 import com.example.model.DEFAULT_SAVED_PERSONA_TEMPLATES
 import com.example.model.DEFAULT_SAVED_SYSTEM_TEMPLATES
+import com.example.model.DEFAULT_SEED_READER_SYSTEM_PROMPT
 import com.example.model.LumiverseCustomAction
 import com.example.model.ConnectionProfile
 import com.example.model.CrossRefMention
@@ -55,6 +62,8 @@ import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
 import com.example.model.UniverseProject
+import com.example.model.WorldDnaAnalysis
+import com.example.model.WorldDnaEntity
 import com.example.data.UniversalExportResult
 import com.example.data.UniversalExporter
 import com.example.domain.MultiTurnSimulatorEngine
@@ -69,7 +78,9 @@ import com.example.model.LorebookSortOption
 import com.example.model.LorebookStatusFilter
 import com.example.model.MultiTurnSimulationResult
 import com.example.model.NamingTaxonomyStyle
+import com.example.model.NanoGptModelFilter
 import com.example.model.RecursionLinterAlert
+import com.example.model.RemoteModelInfo
 import com.example.model.SimulatorTurn
 import com.example.model.TargetPlatform
 import com.example.model.UniversalExportTarget
@@ -113,7 +124,7 @@ enum class StudioSubMode(val label: String) {
 
 data class LoreMasterUiState(
     val projects: List<UniverseProject> = emptyList(),
-    val activeProjectId: String = "universe-vaelis-synod",
+    val activeProjectId: String = "",
     val activeTab: MainWorkspaceTab = MainWorkspaceTab.DESK,
     val isDarkTheme: Boolean = true,
     val hasEmergencyBackup: Boolean = false,
@@ -121,7 +132,7 @@ data class LoreMasterUiState(
     val selectedEntryUid: Int? = null,
     val selectedCardId: String? = null,
     // Master-Detail Full-Screen Editor Navigation & Worlds Home Launchpad
-    val showWorldsHome: Boolean = false,
+    val showWorldsHome: Boolean = true,
     val isEditingEntryFullScreen: Boolean = false,
     val isEditingCardFullScreen: Boolean = false,
     val multiSelectedEntryUids: Set<Int> = emptySet(),
@@ -151,6 +162,10 @@ data class LoreMasterUiState(
     val activeProfileId: String = "builtin-gemini-default",
     val isConnectionDialogOpen: Boolean = false,
     val connectionTestStatus: String? = null,
+    val fetchedProviderModels: List<RemoteModelInfo> = emptyList(),
+    val isFetchingModels: Boolean = false,
+    val selectedNanoGptFilter: NanoGptModelFilter = NanoGptModelFilter.SUBSCRIPTION_ONLY,
+    val modelFetchStatusMessage: String? = null,
     val reasoningTelemetry: AiReasoningTelemetry = AiReasoningTelemetry(),
     val isBusy: Boolean = false,
     val busyStepLabel: String = "",
@@ -194,7 +209,8 @@ data class LoreMasterUiState(
     val canRedo: Boolean = false
 ) {
     val activeProject: UniverseProject?
-        get() = projects.find { it.id == activeProjectId } ?: projects.firstOrNull()
+        get() = projects.find { it.id == activeProjectId }
+            ?: if (!showWorldsHome) projects.firstOrNull() else null
 
     val activeEntry: STEntry?
         get() = activeProject?.lorebook?.entries?.find { it.uid == selectedEntryUid }
@@ -210,11 +226,24 @@ data class LoreMasterUiState(
             ?: ConnectionProfile()
 }
 
+private data class AuditScanResults(
+    val mentions: List<CrossRefMention>,
+    val issues: List<CanonIssue>,
+    val alerts: List<RecursionLinterAlert>,
+    val sim: SimulationResult
+)
+
 class LoreMasterViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = UniverseRepository(
         UniverseDatabase.getInstance(application).universeDao()
     )
+    private val saveCoordinator = ProjectSaveCoordinator(
+        application,
+        repository,
+        viewModelScope
+    )
+    private val assetRepository = AssetRepository(application)
     private val prefs = application.getSharedPreferences("loremaster_profiles_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(LoreMasterUiState())
@@ -255,23 +284,40 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             "SYSTEM",
             DEFAULT_SAVED_SYSTEM_TEMPLATES
         )
-        val emergencyFile = java.io.File(application.cacheDir, "emergency_active_universe.json")
+        val savedSeedReaderPrompt = prefs.getString("stage_prompt_seed_reader", null)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_SEED_READER_SYSTEM_PROMPT.trimIndent()
+        val savedBlueprintArchitectPrompt = prefs.getString("stage_prompt_blueprint_architect", null)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT.trimIndent()
+        val savedBatchForgerPrompt = prefs.getString("stage_prompt_batch_forger", null)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_BATCH_FORGER_SYSTEM_PROMPT.trimIndent()
+        val savedAiAuditorPrompt = prefs.getString("stage_prompt_ai_auditor", null)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_AI_AUDITOR_SYSTEM_PROMPT.trimIndent()
+        val savedCanonExpanderPrompt = prefs.getString("stage_prompt_canon_expander", null)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT.trimIndent()
+        val loadedPromptSettings = ArchitectPromptSettings(
+            personaPreset = savedPreset,
+            personaPrompt = savedPersonaPrompt,
+            systemPromptInstructions = savedSysInstructions,
+            prefillText = savedPrefillText,
+            prefillPlacement = savedPlacement,
+            seedReaderPrompt = savedSeedReaderPrompt,
+            blueprintArchitectPrompt = savedBlueprintArchitectPrompt,
+            batchForgerPrompt = savedBatchForgerPrompt,
+            aiAuditorPrompt = savedAiAuditorPrompt,
+            canonExpanderPrompt = savedCanonExpanderPrompt,
+            savedPersonaTemplates = savedPersonaTemplates,
+            savedSystemTemplates = savedSystemTemplates
+        )
+        GeminiLoreService.activePromptSettings = loadedPromptSettings
+        val pendingSnapshots = saveCoordinator.loadPendingEmergencySnapshots()
         _uiState.update {
             it.copy(
                 isDarkTheme = savedDarkTheme,
                 codexDensity = savedDensity,
                 enableColorCards = savedDensity != "COMPACT",
                 studioEntryViewMode = if (savedDensity == "COMPACT") "COMPACT" else "CARDS",
-                hasEmergencyBackup = emergencyFile.exists() && emergencyFile.length() > 32L,
-                architectPromptSettings = ArchitectPromptSettings(
-                    personaPreset = savedPreset,
-                    personaPrompt = savedPersonaPrompt,
-                    systemPromptInstructions = savedSysInstructions,
-                    prefillText = savedPrefillText,
-                    prefillPlacement = savedPlacement,
-                    savedPersonaTemplates = savedPersonaTemplates,
-                    savedSystemTemplates = savedSystemTemplates
-                )
+                hasEmergencyBackup = pendingSnapshots.isNotEmpty(),
+                architectPromptSettings = loadedPromptSettings
             )
         }
         loadSavedConnectionProfiles()
@@ -292,33 +338,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         // If the user is actively typing or dragging a slider (< 600ms ago) and projects are already loaded,
                         // preserve the in-memory activeProject so asynchronous SQLite emissions never scramble characters!
                         val inMemoryActive = current.projects.find { it.id == current.activeProjectId }
-                        val mergedProjects = if (elapsedSinceLocalEdit < 600L && inMemoryActive != null) {
+                        val mergedProjects = if (inMemoryActive != null) {
                             loadedProjects.map { dbProj ->
-                                if (dbProj.id == inMemoryActive.id) inMemoryActive else dbProj
+                                if (dbProj.id == inMemoryActive.id &&
+                                    (elapsedSinceLocalEdit < 2000L || inMemoryActive.revision >= dbProj.revision)
+                                ) {
+                                    inMemoryActive
+                                } else {
+                                    dbProj
+                                }
                             }
                         } else {
                             loadedProjects
-                        }
-                        val active = mergedProjects.find { it.id == current.activeProjectId } ?: mergedProjects.first()
-                        val selEntryUid = current.selectedEntryUid?.takeIf { uid -> active.lorebook.entries.any { it.uid == uid } }
-                            ?: active.lorebook.entries.firstOrNull()?.uid
-                        val selCardId = current.selectedCardId?.takeIf { cid -> active.characterCards.any { it.id == cid } }
-                            ?: active.characterCards.firstOrNull()?.id
-                        val mentions = if (current.crossRefMentions.isEmpty()) {
-                            CrossRefAndAuditEngine.scanCrossReferences(active)
-                        } else current.crossRefMentions
-                        val issues = if (current.canonIssues.isEmpty()) {
-                            CrossRefAndAuditEngine.runCanonAudit(active)
-                        } else current.canonIssues
-                        val simResult = current.simulationResult ?: ActivationSimulatorEngine.simulateActivation(
-                            active,
-                            current.simulatorInput,
-                            current.simulatorMaxDepth
-                        )
-                        val initialArchitectMessages = if (current.projects.isEmpty()) {
-                            loadWorldArchitectHistory(active.id)
-                        } else {
-                            current.architectMessages
                         }
                         val savedCustomModules = deserializeCustomModules(prefs.getString("global_custom_forge_modules_json", null))
                         val projectsWithCustomModules = if (savedCustomModules.isNotEmpty()) {
@@ -330,18 +361,48 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         } else {
                             mergedProjects
                         }
-                        current.copy(
-                            projects = projectsWithCustomModules,
-                            activeProjectId = active.id,
-                            selectedEntryUid = selEntryUid,
-                            selectedCardId = selCardId,
-                            crossRefMentions = mentions,
-                            canonIssues = issues,
-                            simulationResult = simResult,
-                            architectMessages = initialArchitectMessages,
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty()
-                        )
+                        val explicitActive = projectsWithCustomModules.find { it.id == current.activeProjectId }
+                        val resolvedActive = explicitActive ?: if (!current.showWorldsHome) projectsWithCustomModules.firstOrNull() else null
+                        if (resolvedActive == null) {
+                            current.copy(
+                                projects = projectsWithCustomModules,
+                                canUndo = undoStack.isNotEmpty(),
+                                canRedo = redoStack.isNotEmpty()
+                            )
+                        } else {
+                            val selEntryUid = current.selectedEntryUid?.takeIf { uid -> resolvedActive.lorebook.entries.any { it.uid == uid } }
+                                ?: resolvedActive.lorebook.entries.firstOrNull()?.uid
+                            val selCardId = current.selectedCardId?.takeIf { cid -> resolvedActive.characterCards.any { it.id == cid } }
+                                ?: resolvedActive.characterCards.firstOrNull()?.id
+                            val mentions = if (current.crossRefMentions.isEmpty()) {
+                                CrossRefAndAuditEngine.scanCrossReferences(resolvedActive)
+                            } else current.crossRefMentions
+                            val issues = if (current.canonIssues.isEmpty()) {
+                                CrossRefAndAuditEngine.runCanonAudit(resolvedActive)
+                            } else current.canonIssues
+                            val simResult = current.simulationResult ?: ActivationSimulatorEngine.simulateActivation(
+                                resolvedActive,
+                                current.simulatorInput,
+                                current.simulatorMaxDepth
+                            )
+                            val initialArchitectMessages = if (current.projects.isEmpty()) {
+                                loadWorldArchitectHistory(resolvedActive.id)
+                            } else {
+                                current.architectMessages
+                            }
+                            current.copy(
+                                projects = projectsWithCustomModules,
+                                activeProjectId = resolvedActive.id,
+                                selectedEntryUid = selEntryUid,
+                                selectedCardId = selCardId,
+                                crossRefMentions = mentions,
+                                canonIssues = issues,
+                                simulationResult = simResult,
+                                architectMessages = initialArchitectMessages,
+                                canUndo = undoStack.isNotEmpty(),
+                                canRedo = redoStack.isNotEmpty()
+                            )
+                        }
                     }
                 }
             }
@@ -359,20 +420,25 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         immediatePersist: Boolean = false
     ) {
         lastLocalMutationEpochMs = System.currentTimeMillis()
+        val nextRevision = mutated.revision + 1L
+        val versionedProject = mutated.copy(
+            updatedAt = System.currentTimeMillis(),
+            revision = nextRevision
+        )
         val currentActive = _uiState.value.activeProject
         if (recordUndo && currentActive != null) {
-            if (undoStack.size >= 50) undoStack.removeFirst()
+            if (undoStack.size >= 12) undoStack.removeFirst()
             undoStack.addLast(currentActive)
             redoStack.clear()
         }
 
         // 1. Synchronous in-memory state update so UI never drops keystrokes or slider/chip selections
         _uiState.update { current ->
-            val exists = current.projects.any { it.id == mutated.id }
+            val exists = current.projects.any { it.id == versionedProject.id }
             val updatedProjects = if (exists) {
-                current.projects.map { if (it.id == mutated.id) mutated else it }
+                current.projects.map { if (it.id == versionedProject.id) versionedProject else it }
             } else {
-                listOf(mutated) + current.projects
+                listOf(versionedProject) + current.projects
             }
             current.copy(
                 projects = updatedProjects,
@@ -383,37 +449,36 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        // 2. Debounced background Room write + Emergency Cache Backup (P09)
-        debouncedSaveJob?.cancel()
-        debouncedSaveJob = viewModelScope.launch {
-            if (!immediatePersist) {
-                delay(180L)
-            }
-            runCatching {
-                val emergencyFile = java.io.File(getApplication<Application>().cacheDir, "emergency_active_universe.json")
-                emergencyFile.writeText(LorebookAndCardCodec.serializeProject(mutated))
-            }
-            repository.saveProject(mutated)
-        }
+        // 2. Coordinated background Room write + Multi-World Emergency Cache (F-15)
+        saveCoordinator.scheduleSave(
+            project = versionedProject,
+            revision = nextRevision,
+            immediate = immediatePersist
+        )
 
-        // 3. Debounced Cross-Ref & Canon Audit & Recursion refresh
+        // 3. Debounced Cross-Ref & Canon Audit & Recursion refresh on background dispatcher
         debouncedAuditJob?.cancel()
         debouncedAuditJob = viewModelScope.launch {
-            delay(320L)
-            val mentions = CrossRefAndAuditEngine.scanCrossReferences(mutated)
-            val issues = CrossRefAndAuditEngine.runCanonAudit(mutated)
-            val recursionAlerts = RecursionLinterEngine.auditRecursionAlerts(mutated)
-            val sim = ActivationSimulatorEngine.simulateActivation(
-                mutated,
-                _uiState.value.simulatorInput,
-                _uiState.value.simulatorMaxDepth
-            )
+            delay(350L)
+            val currentSimInput = _uiState.value.simulatorInput
+            val currentSimDepth = _uiState.value.simulatorMaxDepth
+            val results = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val m = CrossRefAndAuditEngine.scanCrossReferences(versionedProject)
+                val i = CrossRefAndAuditEngine.runCanonAudit(versionedProject)
+                val r = RecursionLinterEngine.auditRecursionAlerts(versionedProject)
+                val s = ActivationSimulatorEngine.simulateActivation(
+                    versionedProject,
+                    currentSimInput,
+                    currentSimDepth
+                )
+                AuditScanResults(m, i, r, s)
+            }
             _uiState.update {
                 it.copy(
-                    crossRefMentions = mentions,
-                    canonIssues = issues,
-                    recursionAlerts = recursionAlerts,
-                    simulationResult = sim
+                    crossRefMentions = results.mentions,
+                    canonIssues = results.issues,
+                    recursionAlerts = results.alerts,
+                    simulationResult = results.sim
                 )
             }
         }
@@ -636,6 +701,70 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun setNanoGptModelFilter(profile: ConnectionProfile, filter: NanoGptModelFilter) {
+        _uiState.update { it.copy(selectedNanoGptFilter = filter) }
+        fetchProviderModels(profile = profile, filter = filter)
+    }
+
+    fun fetchProviderModels(
+        profile: ConnectionProfile,
+        filter: NanoGptModelFilter = _uiState.value.selectedNanoGptFilter
+    ) {
+        viewModelScope.launch {
+            val filterLabel = if (profile.providerType == AiProviderType.NANOGPT) {
+                " (${filter.label})"
+            } else {
+                ""
+            }
+            _uiState.update {
+                it.copy(
+                    isFetchingModels = true,
+                    selectedNanoGptFilter = filter,
+                    modelFetchStatusMessage = "Pulling models from ${profile.providerType.label}$filterLabel..."
+                )
+            }
+            val res = GeminiLoreService.fetchProviderModels(
+                profile = profile,
+                nanoGptFilter = filter
+            )
+            res.fold(
+                onSuccess = { models ->
+                    val subCount = models.count { it.isSubscriptionIncluded }
+                    val summaryMsg = if (profile.providerType == AiProviderType.NANOGPT) {
+                        when (filter) {
+                            NanoGptModelFilter.SUBSCRIPTION_ONLY ->
+                                "Pulled ${models.size} NanoGPT subscription-included models."
+                            NanoGptModelFilter.ALL_MODELS ->
+                                "Pulled ${models.size} NanoGPT models ($subCount included in subscription)."
+                            NanoGptModelFilter.PERSONALIZED ->
+                                "Pulled ${models.size} dashboard-visible NanoGPT models ($subCount subscription)."
+                            NanoGptModelFilter.PAID_ONLY ->
+                                "Pulled ${models.size} paid-only NanoGPT models."
+                        }
+                    } else {
+                        "Pulled ${models.size} models from ${profile.providerType.label}."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            fetchedProviderModels = models,
+                            modelFetchStatusMessage = summaryMsg
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) return@fold
+                    _uiState.update {
+                        it.copy(
+                            isFetchingModels = false,
+                            modelFetchStatusMessage = "⚠️ Could not pull live models: ${err.localizedMessage ?: "Request failed"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun undo() {
         val current = _uiState.value.activeProject ?: return
         if (undoStack.isEmpty()) return
@@ -731,22 +860,39 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun recoverEmergencyBackup() {
-        val emergencyFile = java.io.File(getApplication<Application>().cacheDir, "emergency_active_universe.json")
-        if (!emergencyFile.exists()) return
+        val snapshots = saveCoordinator.loadPendingEmergencySnapshots()
+        if (snapshots.isEmpty()) {
+            _uiState.update { it.copy(hasEmergencyBackup = false) }
+            return
+        }
         runCatching {
-            val restored = LorebookAndCardCodec.deserializeProject(emergencyFile.readText())
-            commitProjectMutation(
-                restored,
-                toastMessage = "Recovered snapshot for '${restored.name}' from emergency cache",
-                immediatePersist = true
-            )
-            _uiState.update { it.copy(activeProjectId = restored.id, hasEmergencyBackup = false) }
+            snapshots.forEach { restored ->
+                commitProjectMutation(
+                    restored,
+                    toastMessage = null,
+                    immediatePersist = true
+                )
+            }
+            saveCoordinator.clearAllEmergencySnapshots()
+            val primary = snapshots.first()
+            _uiState.update {
+                it.copy(
+                    activeProjectId = primary.id,
+                    hasEmergencyBackup = false,
+                    statusBannerMessage = if (snapshots.size == 1) {
+                        "Recovered snapshot for '${primary.name}' from emergency cache"
+                    } else {
+                        "Recovered ${snapshots.size} world snapshots from emergency cache"
+                    }
+                )
+            }
         }.onFailure {
             _uiState.update { it.copy(errorBannerMessage = "Emergency backup could not be parsed.") }
         }
     }
 
     fun dismissEmergencyBackup() {
+        saveCoordinator.clearAllEmergencySnapshots()
         _uiState.update { it.copy(hasEmergencyBackup = false) }
     }
 
@@ -771,15 +917,21 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 activeProjectId = projectId,
                 showWorldsHome = false,
+                isArchitectOpen = false,
                 isEditingEntryFullScreen = false,
                 isEditingCardFullScreen = false,
                 selectedEntryUid = target.lorebook.entries.firstOrNull()?.uid,
                 selectedCardId = target.characterCards.firstOrNull()?.id,
                 multiSelectedEntryUids = emptySet(),
+                rawIdeaInput = target.wizardState.freeformScenario,
+                generatedSeedMarkdown = "",
+                premiseHistory = emptyList(),
+                forgeStage = 0,
                 canonProfile = null,
                 crossRefMentions = mentions,
                 canonIssues = issues,
                 simulationResult = sim,
+                multiTurnSimulationResult = null,
                 architectMessages = worldArchitectMessages,
                 canUndo = false,
                 canRedo = false,
@@ -797,6 +949,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         genre: String = "Custom Universe",
         description: String = ""
     ) {
+        undoStack.clear()
+        redoStack.clear()
         val cleanName = name.trim().ifBlank { "Untitled World" }
         val cleanGenre = genre.trim().ifBlank { "Custom Universe" }
         val cleanDesc = description.trim().ifBlank { "Blank world ready for custom Lorebook entries and CHARX Character Cards." }
@@ -818,29 +972,45 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 era = "",
                 vibes = "",
                 conflict = cleanDesc,
+                freeformScenario = description.trim(),
                 strangeFactor = "",
                 protagonist = "{{user}}",
                 hardRules = ""
             )
         )
+        val freshArchitectHistory = loadWorldArchitectHistory(blankProject.id)
         commitProjectMutation(blankProject, "Created blank world '$cleanName'", recordUndo = false, immediatePersist = true)
         _uiState.update {
             it.copy(
                 activeProjectId = blankProject.id,
                 showWorldsHome = false,
+                isArchitectOpen = false,
                 isEditingEntryFullScreen = false,
                 isEditingCardFullScreen = false,
                 selectedEntryUid = null,
                 selectedCardId = null,
+                rawIdeaInput = description.trim(),
+                generatedSeedMarkdown = "",
+                premiseHistory = emptyList(),
+                forgeStage = 0,
                 canonProfile = null,
+                crossRefMentions = emptyList(),
+                canonIssues = emptyList(),
+                recursionAlerts = emptyList(),
+                simulationResult = null,
+                multiTurnSimulationResult = null,
+                architectMessages = freshArchitectHistory,
+                canUndo = false,
+                canRedo = false,
                 activeTab = MainWorkspaceTab.STUDIO
             )
         }
     }
 
     /**
-     * Creates a new world from a raw user idea spark, automatically fleshes out the
-     * structured Premise Wizard & World DNA via AI, and opens the AI Forge tab.
+     * Creates a new world immediately from a user idea spark or locked specifics,
+     * switches to the new world right away so the Forge & AI Architect are 100% scoped
+     * to the new world, and then runs AI Fleshing Out & World DNA analysis in the background.
      */
     fun createUniverseFromIdeaSpark(
         worldName: String,
@@ -856,14 +1026,104 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             cleanIdea.split(" ").take(3).joinToString(" ").replaceFirstChar { it.uppercase() }.ifBlank { "New Custom World" }
         }
         activeAiJob?.cancel()
+        undoStack.clear()
+        redoStack.clear()
+
+        // 1. Immediately construct & switch to the new world synchronously so no previous world data is ever shown
+        val initialLocked = GeminiLoreService.extractCanonEntitiesFromText(cleanIdea, cleanName)
+        val (initialArch, initialPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+            worldName = cleanName,
+            rawText = cleanIdea,
+            genreHint = "",
+            lockedEntities = initialLocked
+        )
+        val initialWizard = PremiseWizardState(
+            genre = initialArch,
+            subgenre = initialArch,
+            era = "Contemporary / Custom Setting",
+            vibes = "Grounded, Character-Driven, Immersive",
+            conflict = cleanIdea,
+            freeformScenario = cleanIdea,
+            expansionMode = expansionMode,
+            storyArchetype = initialArch,
+            lockedCanonEntities = initialLocked,
+            storyPillars = initialPillars
+        )
+        val initialPillarModules = (initialPillars.map { it.targetModule }.toSet() +
+            com.example.model.ForgeModule.CHARACTERS +
+            com.example.model.ForgeModule.LOCATIONS)
+        val initialForgeConfig = if (initialPillars.isNotEmpty()) {
+            ForgeConfig(enabledModules = initialPillarModules)
+        } else {
+            ForgeConfig()
+        }
+        val initialRule = STEntry(
+            uid = 101,
+            comment = "RULE: Core Canon of $cleanName",
+            key = listOf(cleanName.lowercase(), "world law", "core axiom"),
+            content = "RULE: $cleanIdea",
+            constant = true,
+            position = 4,
+            order = 290,
+            preventRecursion = true,
+            folder = "01. Systems & Rules",
+            group = ""
+        )
+        val initialProj = UniverseProject(
+            name = cleanName,
+            description = cleanIdea,
+            genre = initialArch,
+            tone = initialWizard.vibes,
+            lorebook = STLorebookRoot(
+                name = cleanName,
+                description = cleanIdea,
+                entries = listOf(initialRule)
+            ),
+            characterCards = emptyList(),
+            wizardState = initialWizard,
+            forgeConfig = initialForgeConfig,
+            dnaAnalysis = null,
+            activeBlueprint = null
+        )
+        val freshArchitectMessages = loadWorldArchitectHistory(initialProj.id)
+
+        commitProjectMutation(
+            initialProj,
+            "Created '$cleanName' — AI fleshing out premise & story pillars...",
+            recordUndo = false,
+            immediatePersist = true
+        )
+        _uiState.update {
+            it.copy(
+                activeProjectId = initialProj.id,
+                showWorldsHome = false,
+                isArchitectOpen = false,
+                isEditingEntryFullScreen = false,
+                isEditingCardFullScreen = false,
+                selectedEntryUid = 101,
+                selectedCardId = null,
+                multiSelectedEntryUids = emptySet(),
+                rawIdeaInput = cleanIdea,
+                generatedSeedMarkdown = "",
+                premiseHistory = emptyList(),
+                forgeStage = 0,
+                canonProfile = null,
+                crossRefMentions = emptyList(),
+                canonIssues = emptyList(),
+                recursionAlerts = emptyList(),
+                simulationResult = null,
+                multiTurnSimulationResult = null,
+                architectMessages = freshArchitectMessages,
+                canUndo = false,
+                canRedo = false,
+                activeTab = MainWorkspaceTab.FORGE,
+                isBusy = true,
+                busyStepLabel = "AI Fleshing Out '$cleanName' (${expansionMode.label})..."
+            )
+        }
+
+        // 2. Run live AI fleshing out & DNA analysis and update the newly created world in place
         activeAiJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyStepLabel = "AI Fleshing Out '$cleanName' (${expansionMode.label})...",
-                    rawIdeaInput = cleanIdea
-                )
-            }
             var liveProviderError: String? = null
             val wizardRes = GeminiLoreService.fleshOutIdeaSpark(
                 worldName = cleanName,
@@ -874,28 +1134,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val fleshedWizard = wizardRes.getOrElse { err ->
                 if (err is CancellationException) return@launch
                 liveProviderError = err.localizedMessage
-                val locked = GeminiLoreService.extractCanonEntitiesFromText(cleanIdea, cleanName)
-                val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
-                    worldName = cleanName,
-                    rawText = cleanIdea,
-                    genreHint = "",
-                    lockedEntities = locked
-                )
-                PremiseWizardState(
-                    genre = arch,
-                    subgenre = arch,
-                    era = "Contemporary / Custom Setting",
-                    vibes = "Grounded, Character-Driven, Immersive",
-                    conflict = cleanIdea,
-                    freeformScenario = cleanIdea,
-                    expansionMode = expansionMode,
-                    storyArchetype = arch,
-                    lockedCanonEntities = locked,
-                    storyPillars = pillars
-                )
+                initialWizard
             }.copy(
                 freeformScenario = cleanIdea,
-                expansionMode = expansionMode
+                expansionMode = expansionMode,
+                lockedCanonEntities = (initialLocked + (wizardRes.getOrNull()?.lockedCanonEntities ?: emptyList())).distinct()
             )
 
             val dna = GeminiLoreService.analyzePremiseDna(fleshedWizard, _uiState.value.useMockAiMode)
@@ -908,40 +1151,32 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val pillarModules = (fleshedWizard.storyPillars.map { it.targetModule }.toSet() +
                 com.example.model.ForgeModule.CHARACTERS +
                 com.example.model.ForgeModule.LOCATIONS)
-            val initialForgeConfig = if (fleshedWizard.storyPillars.isNotEmpty()) {
-                ForgeConfig(enabledModules = pillarModules)
+            val updatedForgeConfig = if (fleshedWizard.storyPillars.isNotEmpty()) {
+                initialForgeConfig.copy(enabledModules = pillarModules)
             } else {
-                ForgeConfig()
+                initialForgeConfig
             }
 
-            val initialRule = STEntry(
-                uid = 101,
+            val updatedRule = initialRule.copy(
                 comment = "RULE: ${fleshedWizard.hardRules.take(42).ifBlank { "Core Canon of $cleanName" }}",
-                key = listOf(cleanName.lowercase(), "world law", "core axiom"),
-                content = "RULE: ${fleshedWizard.hardRules.ifBlank { cleanIdea }}. [Setting: ${fleshedWizard.era} — ${fleshedWizard.vibes}].",
-                constant = true,
-                position = 4,
-                order = 290,
-                preventRecursion = true,
-                group = "foundation"
+                content = "RULE: ${fleshedWizard.hardRules.ifBlank { cleanIdea }}. [Setting: ${fleshedWizard.era} — ${fleshedWizard.vibes}]."
             )
 
-            val newProj = UniverseProject(
-                name = cleanName,
-                description = fleshedWizard.conflict,
-                genre = fleshedWizard.genre,
-                tone = fleshedWizard.vibes,
-                lorebook = STLorebookRoot(
-                    name = cleanName,
-                    description = fleshedWizard.conflict,
-                    entries = listOf(initialRule)
+            val currentTarget = _uiState.value.projects.find { it.id == initialProj.id } ?: initialProj
+            val updatedProj = currentTarget.copy(
+                description = fleshedWizard.conflict.ifBlank { cleanIdea },
+                genre = fleshedWizard.genre.ifBlank { initialArch },
+                tone = fleshedWizard.vibes.ifBlank { initialWizard.vibes },
+                lorebook = currentTarget.lorebook.copy(
+                    description = fleshedWizard.conflict.ifBlank { cleanIdea },
+                    entries = listOf(updatedRule) + currentTarget.lorebook.entries.filterNot { it.uid == 101 }
                 ),
                 wizardState = fleshedWizard,
-                forgeConfig = initialForgeConfig,
+                forgeConfig = updatedForgeConfig,
                 dnaAnalysis = dna
             )
             commitProjectMutation(
-                newProj,
+                updatedProj,
                 "Fleshed out '$cleanName' (${fleshedWizard.lockedCanonEntities.size} locked names, ${fleshedWizard.storyPillars.size} story pillars)!",
                 recordUndo = false,
                 immediatePersist = true
@@ -949,14 +1184,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     isBusy = false,
-                    activeProjectId = newProj.id,
-                    showWorldsHome = false,
-                    isEditingEntryFullScreen = false,
-                    isEditingCardFullScreen = false,
-                    selectedEntryUid = 101,
-                    generatedSeedMarkdown = "",
-                    activeTab = MainWorkspaceTab.FORGE,
-                    forgeStage = 0,
                     errorBannerMessage = liveProviderError?.let { msg ->
                         "Live AI endpoint unreachable ($msg) — extracted your Locked Names & Story Pillars locally so you can continue."
                     }
@@ -967,7 +1194,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     /**
      * Fleshes out a raw idea string inside the currently active world's Forge tab,
-     * preserving 100% of user-provided proper nouns and generating story-tailored pillars.
+     * performing a clean, fresh analysis of [rawIdea] so edited ideas never retain
+     * stale locked canon entities, old house names, or outdated pillars from prior runs.
      */
     fun fleshOutCurrentWorldIdea(rawIdea: String) {
         val active = _uiState.value.activeProject ?: return
@@ -976,10 +1204,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val expMode = active.wizardState.expansionMode
+            val preservedSpeculativeMode = active.wizardState.speculativeMode
             _uiState.update {
                 it.copy(
                     isBusy = true,
                     rawIdeaInput = effectiveIdea,
+                    generatedSeedMarkdown = "",
                     busyStepLabel = "Analyzing & Fleshing Out '${active.name}' (${expMode.label})..."
                 )
             }
@@ -992,13 +1222,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             ).getOrElse { err ->
                 if (err is CancellationException) return@launch
                 liveProviderError = err.localizedMessage
-                val locked = (active.wizardState.lockedCanonEntities +
-                    GeminiLoreService.extractCanonEntitiesFromText(effectiveIdea, active.name)).distinct()
+                val freshLocked = GeminiLoreService.extractCanonEntitiesFromText(effectiveIdea, active.name).distinct()
                 val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
                     active.name,
                     effectiveIdea,
                     active.wizardState.genre,
-                    locked
+                    freshLocked
                 )
                 active.wizardState.copy(
                     genre = arch,
@@ -1006,15 +1235,29 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     freeformScenario = effectiveIdea,
                     conflict = effectiveIdea,
                     storyArchetype = arch,
-                    lockedCanonEntities = locked,
-                    storyPillars = pillars
+                    lockedCanonEntities = freshLocked,
+                    storyPillars = pillars,
+                    mustInclude = if (freshLocked.isNotEmpty()) {
+                        "Preserve verbatim: ${freshLocked.joinToString(", ")}"
+                    } else {
+                        ""
+                    }
                 )
             }.let { wiz ->
-                val mergedLocked = (active.wizardState.lockedCanonEntities + wiz.lockedCanonEntities).distinct()
+                val freshLocked = wiz.lockedCanonEntities
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
                 wiz.copy(
                     freeformScenario = effectiveIdea,
                     expansionMode = expMode,
-                    lockedCanonEntities = mergedLocked
+                    speculativeMode = preservedSpeculativeMode,
+                    lockedCanonEntities = freshLocked,
+                    mustInclude = if (freshLocked.isNotEmpty()) {
+                        "Preserve verbatim: ${freshLocked.joinToString(", ")}"
+                    } else {
+                        ""
+                    }
                 )
             }
 
@@ -1025,37 +1268,90 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     GeminiLoreService.analyzePremiseDna(fleshedWizard, useMockMode = true).getOrNull()
                 }
 
-            // Pre-align ForgeConfig modules with the story pillars so Stage 2 is immediately tailored
-            val pillarModules = (fleshedWizard.storyPillars.map { it.targetModule }.toSet() +
+            val unifiedEntities = buildUnifiedCoreEntities(fleshedWizard, dna)
+            val enabledNames = unifiedEntities.filter { it.enabled }.map { it.name.trim() }.filter { it.isNotEmpty() }.distinct()
+            val syncedWizard = fleshedWizard.copy(
+                lockedCanonEntities = enabledNames,
+                mustInclude = if (enabledNames.isNotEmpty()) "Preserve verbatim: ${enabledNames.joinToString(", ")}" else ""
+            )
+            val syncedDna = (dna ?: WorldDnaAnalysis(
+                logline = syncedWizard.conflict,
+                settingSummary = syncedWizard.vibes,
+                coreConflict = syncedWizard.conflict
+            )).copy(extractedEntities = unifiedEntities)
+
+            // Pre-align ForgeConfig modules with the fresh story pillars so Stage 2 is immediately tailored
+            val pillarModules = (syncedWizard.storyPillars.map { it.targetModule }.toSet() +
                 com.example.model.ForgeModule.CHARACTERS +
                 com.example.model.ForgeModule.LOCATIONS)
-            val updatedCfg = if (fleshedWizard.storyPillars.isNotEmpty()) {
+            val updatedCfg = if (syncedWizard.storyPillars.isNotEmpty()) {
                 active.forgeConfig.copy(enabledModules = pillarModules)
             } else {
                 active.forgeConfig
             }
 
+            // Refresh the auto-seeded Core Canon rule entry (uid == 101) if present so it matches the new analysis
+            val refreshedEntries = active.lorebook.entries.map { entry ->
+                if (entry.uid == 101 && entry.comment.startsWith("RULE:")) {
+                    entry.copy(
+                        comment = "RULE: ${syncedWizard.hardRules.take(42).ifBlank { "Core Canon of ${active.name}" }}",
+                        content = "RULE: ${syncedWizard.hardRules.ifBlank { effectiveIdea }}. [Setting: ${syncedWizard.era} — ${syncedWizard.vibes}]."
+                    )
+                } else {
+                    entry
+                }
+            }
+
             commitProjectMutation(
                 active.copy(
-                    genre = fleshedWizard.genre,
-                    tone = fleshedWizard.vibes,
-                    description = fleshedWizard.conflict,
-                    wizardState = fleshedWizard,
+                    genre = syncedWizard.genre,
+                    tone = syncedWizard.vibes,
+                    description = syncedWizard.conflict,
+                    lorebook = active.lorebook.copy(
+                        description = syncedWizard.conflict.ifBlank { effectiveIdea },
+                        entries = refreshedEntries
+                    ),
+                    wizardState = syncedWizard,
                     forgeConfig = updatedCfg,
-                    dnaAnalysis = dna
+                    dnaAnalysis = syncedDna,
+                    activeBlueprint = null
                 ),
-                "Fleshed out '${active.name}': ${fleshedWizard.lockedCanonEntities.size} locked names & ${fleshedWizard.storyPillars.size} story pillars ready!",
+                "Re-analyzed '${active.name}': ${unifiedEntities.size} core entities & ${syncedWizard.storyPillars.size} story pillars ready!",
                 immediatePersist = true
             )
             _uiState.update {
                 it.copy(
                     isBusy = false,
                     errorBannerMessage = liveProviderError?.let { msg ->
-                        "Live AI endpoint unreachable ($msg) — extracted your Locked Names & Story Pillars locally so you can continue."
+                        "Live AI endpoint unreachable ($msg) — extracted your Core Entities & Story Pillars locally so you can continue."
                     }
                 )
             }
         }
+    }
+
+    private fun buildUnifiedCoreEntities(
+        wizard: PremiseWizardState,
+        dna: WorldDnaAnalysis?
+    ): List<WorldDnaEntity> {
+        val contextLower = listOf(wizard.freeformScenario, wizard.conflict, wizard.vibes).joinToString(" ").lowercase()
+        val fromDna = dna?.extractedEntities.orEmpty()
+            .filter { GeminiLoreService.isGenuineInWorldEntityName(it.name) }
+        val existingLower = fromDna.map { it.name.lowercase() }.toSet()
+        val fromWizard = wizard.lockedCanonEntities
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && GeminiLoreService.isGenuineInWorldEntityName(it) && it.lowercase() !in existingLower }
+            .map { name ->
+                val (_, inferredType) = GeminiLoreService.inferModuleAndTypeForEntityName(name, contextLower)
+                WorldDnaEntity(
+                    name = name,
+                    type = inferredType,
+                    importance = "CORE",
+                    summary = "Core story entity from your scenario seed.",
+                    enabled = true
+                )
+            }
+        return (fromDna + fromWizard).distinctBy { it.name.lowercase() }
     }
 
     fun updateRawIdeaInput(text: String) {
@@ -1252,7 +1548,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     constant = false,
                     position = 4,
                     order = 999,
-                    group = "rules"
+                    group = ""
                 )
             )
         }
@@ -1266,7 +1562,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     constant = false,
                     position = 0,
                     order = 999,
-                    group = "atlas"
+                    group = ""
                 )
             )
         }
@@ -1280,7 +1576,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     constant = false,
                     position = 1,
                     order = 999,
-                    group = "cast"
+                    group = ""
                 )
             )
         }
@@ -1294,7 +1590,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     constant = false,
                     position = 3,
                     order = 999,
-                    group = "dynamics"
+                    group = ""
                 )
             )
         }
@@ -1631,6 +1927,58 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         commitProjectMutation(active.copy(characterCards = newCards), recordUndo = false)
     }
 
+    fun loadCardPortraitBytes(card: CharacterCardV2): ByteArray? {
+        return assetRepository.loadAssetBytes(card.portraitAssetHash)
+    }
+
+    fun updateActiveCardPortraitBytes(rawBytes: ByteArray) {
+        val active = _uiState.value.activeProject ?: return
+        val card = _uiState.value.activeCard ?: return
+        if (rawBytes.isEmpty()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val isPng = rawBytes.size > 8 && rawBytes[0] == 0x89.toByte() && rawBytes[1] == 0x50.toByte()
+            val normalizedPng = if (isPng) {
+                LorebookAndCardCodec.cleanExistingCardMetadataFromPng(rawBytes)
+            } else {
+                runCatching {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                    if (bmp != null) {
+                        val out = java.io.ByteArrayOutputStream()
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                        out.toByteArray()
+                    } else rawBytes
+                }.getOrDefault(rawBytes)
+            }
+            val hash = assetRepository.storeAssetBytes(normalizedPng)
+            val updatedCard = card.copy(
+                portraitAssetHash = hash,
+                modificationDate = System.currentTimeMillis() / 1000L
+            )
+            val newCards = active.characterCards.map { if (it.id == updatedCard.id) updatedCard else it }
+            commitProjectMutation(
+                active.copy(characterCards = newCards),
+                toastMessage = "Updated custom portrait artwork for '${card.name}' (${normalizedPng.size / 1024} KB preserved)",
+                immediatePersist = true
+            )
+        }
+    }
+
+    fun clearActiveCardCustomPortrait() {
+        val active = _uiState.value.activeProject ?: return
+        val card = _uiState.value.activeCard ?: return
+        if (card.portraitAssetHash.isBlank()) return
+        val updatedCard = card.copy(
+            portraitAssetHash = "",
+            modificationDate = System.currentTimeMillis() / 1000L
+        )
+        val newCards = active.characterCards.map { if (it.id == updatedCard.id) updatedCard else it }
+        commitProjectMutation(
+            active.copy(characterCards = newCards),
+            toastMessage = "Reset '${card.name}' to procedural card portrait",
+            immediatePersist = true
+        )
+    }
+
     fun deleteCharacterCard(cardId: String) {
         val active = _uiState.value.activeProject ?: return
         val remaining = active.characterCards.filterNot { it.id == cardId }
@@ -1704,12 +2052,49 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updatePremiseWizard(updated: PremiseWizardState) {
         val active = _uiState.value.activeProject ?: return
-        commitProjectMutation(active.copy(wizardState = updated), recordUndo = false)
+        val oldWiz = active.wizardState
+        val removedPillars = oldWiz.storyPillars.filter { oldPillar ->
+            updated.storyPillars.none { it.id == oldPillar.id }
+        }
+        val addedPillars = updated.storyPillars.filter { newPillar ->
+            oldWiz.storyPillars.none { it.id == newPillar.id }
+        }
+        val removedLocks = oldWiz.lockedCanonEntities - updated.lockedCanonEntities.toSet()
+        val addedLocks = updated.lockedCanonEntities - oldWiz.lockedCanonEntities.toSet()
+
+        val shouldRecordUndo = removedPillars.isNotEmpty() ||
+            addedPillars.isNotEmpty() ||
+            removedLocks.isNotEmpty() ||
+            addedLocks.isNotEmpty()
+
+        val statusMessage = when {
+            removedPillars.size == 1 ->
+                "Removed Story Pillar '${removedPillars.first().title}' (use Undo to restore)"
+            removedPillars.size > 1 ->
+                "Removed ${removedPillars.size} Story Pillars (use Undo to restore)"
+            removedLocks.size == 1 ->
+                "Unlocked '${removedLocks.first()}' (use Undo to restore)"
+            removedLocks.size > 1 ->
+                "Cleared ${removedLocks.size} locked canon names (use Undo to restore)"
+            else -> null
+        }
+
+        commitProjectMutation(
+            mutated = active.copy(wizardState = updated),
+            toastMessage = statusMessage,
+            recordUndo = shouldRecordUndo,
+            immediatePersist = shouldRecordUndo
+        )
     }
 
     fun updateForgeConfig(updated: ForgeConfig) {
         val active = _uiState.value.activeProject ?: return
-        commitProjectMutation(active.copy(forgeConfig = updated), recordUndo = false)
+        val modulesChanged = active.forgeConfig.enabledModules != updated.enabledModules ||
+            active.forgeConfig.enabledCustomModuleIds != updated.enabledCustomModuleIds
+        commitProjectMutation(
+            mutated = active.copy(forgeConfig = updated),
+            recordUndo = modulesChanged
+        )
     }
 
     fun generateScenarioSeedFromWizard() {
@@ -1752,16 +2137,36 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val syncedIdea = _uiState.value.rawIdeaInput.ifBlank { active.wizardState.freeformScenario }
-            val currentWiz = if (syncedIdea.isNotBlank() && active.wizardState.freeformScenario != syncedIdea) {
-                active.wizardState.copy(freeformScenario = syncedIdea)
+            val existingCuratedEntities = active.dnaAnalysis?.extractedEntities.orEmpty()
+                .filter { GeminiLoreService.isGenuineInWorldEntityName(it.name) }
+            val initialExtracted = if (existingCuratedEntities.isNotEmpty()) {
+                existingCuratedEntities.filter { it.enabled }.map { it.name }
             } else {
-                active.wizardState
+                GeminiLoreService.extractCanonEntitiesFromText(syncedIdea, active.name).distinct()
             }
-            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Extracting World DNA & Story Pillars...") }
-            val res = GeminiLoreService.analyzePremiseDna(currentWiz, _uiState.value.useMockAiMode)
+            val (inferredArch, inferredPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+                worldName = active.name,
+                rawText = syncedIdea.ifBlank { active.wizardState.conflict },
+                genreHint = active.wizardState.genre,
+                lockedEntities = initialExtracted
+            )
+            val cleanWiz = active.wizardState.copy(
+                freeformScenario = syncedIdea,
+                conflict = syncedIdea.ifBlank { active.wizardState.conflict },
+                storyArchetype = inferredArch,
+                lockedCanonEntities = initialExtracted,
+                storyPillars = inferredPillars,
+                mustInclude = if (initialExtracted.isNotEmpty()) {
+                    "Preserve verbatim: ${initialExtracted.joinToString(", ")}"
+                } else {
+                    ""
+                }
+            )
+            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Extracting World DNA & Core Entities...") }
+            val res = GeminiLoreService.analyzePremiseDna(cleanWiz, _uiState.value.useMockAiMode)
             val fallbackDna = res.getOrElse { err ->
                 if (err is CancellationException) return@launch
-                GeminiLoreService.analyzePremiseDna(currentWiz, useMockMode = true).getOrElse {
+                GeminiLoreService.analyzePremiseDna(cleanWiz, useMockMode = true).getOrElse {
                     _uiState.update {
                         it.copy(
                             isBusy = false,
@@ -1771,28 +2176,191 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     return@launch
                 }
             }
-            val mergedLocked = (currentWiz.lockedCanonEntities + fallbackDna.extractedEntities.map { it.name })
-                .map { it.trim() }
+            val unifiedEntities = fallbackDna.extractedEntities
+                .filter { GeminiLoreService.isGenuineInWorldEntityName(it.name) }
+                .distinctBy { it.name.lowercase() }
+            val freshLocked = unifiedEntities
+                .filter { it.enabled }
+                .map { it.name.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-            val (inferredArch, inferredPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
+            val (_, refreshedPillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
                 worldName = active.name,
-                rawText = syncedIdea.ifBlank { currentWiz.conflict },
-                genreHint = currentWiz.genre,
-                lockedEntities = mergedLocked
+                rawText = syncedIdea.ifBlank { cleanWiz.conflict },
+                genreHint = cleanWiz.genre,
+                lockedEntities = freshLocked
             )
-            val updatedWiz = currentWiz.copy(
-                storyArchetype = currentWiz.storyArchetype.ifBlank { inferredArch },
-                lockedCanonEntities = mergedLocked,
-                storyPillars = currentWiz.storyPillars.ifEmpty { inferredPillars }
+            val updatedWiz = cleanWiz.copy(
+                storyArchetype = inferredArch,
+                lockedCanonEntities = freshLocked,
+                storyPillars = refreshedPillars,
+                mustInclude = if (freshLocked.isNotEmpty()) {
+                    "Preserve verbatim: ${freshLocked.joinToString(", ")}"
+                } else {
+                    ""
+                }
             )
             commitProjectMutation(
-                active.copy(wizardState = updatedWiz, dnaAnalysis = fallbackDna),
-                "Extracted World DNA (${fallbackDna.extractedEntities.size} canon entities, ${updatedWiz.storyPillars.size} story pillars)",
+                active.copy(
+                    wizardState = updatedWiz,
+                    dnaAnalysis = fallbackDna.copy(extractedEntities = unifiedEntities),
+                    activeBlueprint = null
+                ),
+                "Extracted World DNA (${unifiedEntities.size} core entities, ${updatedWiz.storyPillars.size} story pillars)",
                 immediatePersist = true
             )
             _uiState.update { it.copy(isBusy = false) }
         }
+    }
+
+    private fun syncWizardWithCoreEntities(
+        wizard: PremiseWizardState,
+        entities: List<WorldDnaEntity>
+    ): PremiseWizardState {
+        val enabledNames = entities
+            .filter { it.enabled }
+            .map { it.name.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return wizard.copy(
+            lockedCanonEntities = enabledNames,
+            mustInclude = if (enabledNames.isNotEmpty()) {
+                "Preserve verbatim: ${enabledNames.joinToString(", ")}"
+            } else {
+                ""
+            }
+        )
+    }
+
+    fun addExtractedDnaEntity(
+        name: String,
+        type: EntryTemplateType,
+        importance: String,
+        summary: String
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        val active = _uiState.value.activeProject ?: return
+        val currentDna = active.dnaAnalysis ?: WorldDnaAnalysis(
+            logline = active.wizardState.conflict.ifBlank { active.description },
+            settingSummary = active.wizardState.vibes.ifBlank { active.tone },
+            coreConflict = active.wizardState.conflict,
+            extractedEntities = buildUnifiedCoreEntities(active.wizardState, null)
+        )
+        val newEntity = WorldDnaEntity(
+            name = cleanName,
+            type = type,
+            importance = importance.ifBlank { "CORE" },
+            summary = summary.trim().ifBlank { "Author-added core entity." },
+            enabled = true
+        )
+        val updatedEntities = (currentDna.extractedEntities + newEntity)
+            .distinctBy { it.name.lowercase() }
+        val updatedWiz = syncWizardWithCoreEntities(active.wizardState, updatedEntities)
+        commitProjectMutation(
+            active.copy(
+                wizardState = updatedWiz,
+                dnaAnalysis = currentDna.copy(extractedEntities = updatedEntities)
+            ),
+            "Added core entity '$cleanName' (${type.label})",
+            immediatePersist = true
+        )
+    }
+
+    fun updateExtractedDnaEntity(index: Int, updated: WorldDnaEntity) {
+        val cleanName = updated.name.trim()
+        if (cleanName.isBlank()) return
+        val active = _uiState.value.activeProject ?: return
+        val dna = active.dnaAnalysis ?: WorldDnaAnalysis(
+            logline = active.wizardState.conflict.ifBlank { active.description },
+            settingSummary = active.wizardState.vibes.ifBlank { active.tone },
+            coreConflict = active.wizardState.conflict,
+            extractedEntities = buildUnifiedCoreEntities(active.wizardState, null)
+        )
+        if (index !in dna.extractedEntities.indices) return
+        val updatedEntities = dna.extractedEntities.toMutableList().apply {
+            this[index] = updated.copy(name = cleanName, summary = updated.summary.trim())
+        }
+        val updatedWiz = syncWizardWithCoreEntities(active.wizardState, updatedEntities)
+        commitProjectMutation(
+            active.copy(
+                wizardState = updatedWiz,
+                dnaAnalysis = dna.copy(extractedEntities = updatedEntities)
+            ),
+            "Updated core entity '$cleanName'",
+            immediatePersist = true
+        )
+    }
+
+    fun toggleExtractedDnaEntity(index: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val dna = active.dnaAnalysis ?: WorldDnaAnalysis(
+            logline = active.wizardState.conflict.ifBlank { active.description },
+            settingSummary = active.wizardState.vibes.ifBlank { active.tone },
+            coreConflict = active.wizardState.conflict,
+            extractedEntities = buildUnifiedCoreEntities(active.wizardState, null)
+        )
+        if (index !in dna.extractedEntities.indices) return
+        val target = dna.extractedEntities[index]
+        val nextEnabled = !target.enabled
+        val updatedEntities = dna.extractedEntities.toMutableList().apply {
+            this[index] = target.copy(enabled = nextEnabled)
+        }
+        val updatedWiz = syncWizardWithCoreEntities(active.wizardState, updatedEntities)
+        val statusMsg = if (nextEnabled) {
+            "Included '${target.name}' in Stage 2 Blueprint"
+        } else {
+            "Excluded '${target.name}' from Stage 2 Blueprint"
+        }
+        commitProjectMutation(
+            active.copy(
+                wizardState = updatedWiz,
+                dnaAnalysis = dna.copy(extractedEntities = updatedEntities)
+            ),
+            statusMsg,
+            immediatePersist = true
+        )
+    }
+
+    fun deleteExtractedDnaEntity(index: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val dna = active.dnaAnalysis ?: WorldDnaAnalysis(
+            logline = active.wizardState.conflict.ifBlank { active.description },
+            settingSummary = active.wizardState.vibes.ifBlank { active.tone },
+            coreConflict = active.wizardState.conflict,
+            extractedEntities = buildUnifiedCoreEntities(active.wizardState, null)
+        )
+        if (index !in dna.extractedEntities.indices) return
+        val removed = dna.extractedEntities[index]
+        val updatedEntities = dna.extractedEntities.filterIndexed { idx, _ -> idx != index }
+        val updatedWiz = syncWizardWithCoreEntities(active.wizardState, updatedEntities)
+        commitProjectMutation(
+            active.copy(
+                wizardState = updatedWiz,
+                dnaAnalysis = dna.copy(extractedEntities = updatedEntities)
+            ),
+            "Removed '${removed.name}' from Core Entities",
+            immediatePersist = true
+        )
+    }
+
+    fun clearDisabledOrAllCoreEntities(onlyDisabled: Boolean = false) {
+        val active = _uiState.value.activeProject ?: return
+        val dna = active.dnaAnalysis ?: return
+        val updatedEntities = if (onlyDisabled) {
+            dna.extractedEntities.filter { it.enabled }
+        } else {
+            emptyList()
+        }
+        val updatedWiz = syncWizardWithCoreEntities(active.wizardState, updatedEntities)
+        commitProjectMutation(
+            active.copy(
+                wizardState = updatedWiz,
+                dnaAnalysis = dna.copy(extractedEntities = updatedEntities)
+            ),
+            if (onlyDisabled) "Removed unchecked entities" else "Cleared Core Entities list",
+            immediatePersist = true
+        )
     }
 
     fun toggleDnaRecommendation(recId: String) {
@@ -1803,7 +2371,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         commitProjectMutation(
             active.copy(dnaAnalysis = dna.copy(recommendations = updatedRecs)),
-            recordUndo = false
+            recordUndo = false,
+            immediatePersist = true
         )
     }
 
@@ -1815,31 +2384,45 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             active.wizardState
         }
-        // Ensure story pillars & locked entities exist even if user clicked Apply directly
+
+        // Unify Core Entities strictly from user-curated DNA list (never re-scraping deleted words)
+        val curatedEntities = if (active.dnaAnalysis != null) {
+            active.dnaAnalysis.extractedEntities
+        } else {
+            buildUnifiedCoreEntities(wiz, null)
+        }
+        wiz = syncWizardWithCoreEntities(wiz, curatedEntities)
+
+        // Ensure story pillars exist even if user clicked Apply directly
         if (wiz.storyPillars.isEmpty() && syncedIdea.isNotBlank()) {
-            val locked = (wiz.lockedCanonEntities + GeminiLoreService.extractCanonEntitiesFromText(syncedIdea, active.name)).distinct()
             val (arch, pillars) = GeminiLoreService.inferStoryArchetypeAndPillars(
                 active.name,
                 syncedIdea,
                 wiz.genre,
-                locked
+                wiz.lockedCanonEntities
             )
             wiz = wiz.copy(
                 storyArchetype = wiz.storyArchetype.ifBlank { arch },
-                lockedCanonEntities = locked,
                 storyPillars = pillars
             )
         }
 
-        val recommendations = active.dnaAnalysis?.recommendations ?: GeminiLoreService.buildStoryTailoredRecommendations(
-            archetype = wiz.storyArchetype,
-            rawText = syncedIdea.ifBlank { wiz.conflict },
-            genre = wiz.genre,
-            pillars = wiz.storyPillars
-        )
+        val currentRecs = active.dnaAnalysis?.recommendations.orEmpty()
+        val isLegacySingleFallback = currentRecs.size == 1 && currentRecs.first().title == "Enable Lexicon & Dynamic Triggers"
+        val recommendations = if (currentRecs.isNotEmpty() && !isLegacySingleFallback) {
+            currentRecs
+        } else {
+            GeminiLoreService.buildStoryTailoredRecommendations(
+                archetype = wiz.storyArchetype,
+                rawText = syncedIdea.ifBlank { wiz.conflict },
+                genre = wiz.genre,
+                pillars = wiz.storyPillars
+            )
+        }
 
         var cfg = active.forgeConfig
-        recommendations.filter { it.selected }.forEach { rec ->
+        val selectedRecs = recommendations.filter { it.selected }
+        selectedRecs.forEach { rec ->
             if (rec.recommendedModulesSet != null && rec.recommendedModulesSet.isNotEmpty()) {
                 cfg = cfg.copy(enabledModules = rec.recommendedModulesSet)
             }
@@ -1861,9 +2444,30 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 cfg = cfg.copy(toneAxes = axes)
             }
         }
+        // If no recommendation explicitly replaced the module set, ensure all Story Pillar target modules are enabled
+        if (selectedRecs.none { it.recommendedModulesSet != null } && wiz.storyPillars.isNotEmpty()) {
+            val pillarModules = (wiz.storyPillars.map { it.targetModule }.toSet() +
+                com.example.model.ForgeModule.CHARACTERS +
+                com.example.model.ForgeModule.LOCATIONS)
+            cfg = cfg.copy(enabledModules = cfg.enabledModules + pillarModules)
+        }
+
+        val updatedDna = (active.dnaAnalysis ?: WorldDnaAnalysis(
+            logline = wiz.conflict,
+            settingSummary = wiz.vibes,
+            coreConflict = wiz.conflict
+        )).copy(
+            extractedEntities = curatedEntities,
+            recommendations = recommendations
+        )
+        val recCountLabel = if (selectedRecs.isNotEmpty()) "${selectedRecs.size} AI recommendation(s)" else "Story Pillars"
         commitProjectMutation(
-            active.copy(wizardState = wiz, forgeConfig = cfg),
-            "Applied AI Story Recommendations (${cfg.enabledModules.size} tailored modules active) — Ready for Stage 2!",
+            active.copy(
+                wizardState = wiz,
+                forgeConfig = cfg,
+                dnaAnalysis = updatedDna
+            ),
+            "Applied $recCountLabel (${cfg.enabledModules.size} modules active, ${wiz.lockedCanonEntities.size} active core entities) — Welcome to Stage 2!",
             immediatePersist = true
         )
         _uiState.update { it.copy(forgeStage = 1) }
@@ -2006,12 +2610,26 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    private fun normalizeSubjectKey(raw: String): String {
+        return raw
+            .trim()
+            .removePrefix("[")
+            .substringAfter("]")
+            .substringBefore("—")
+            .substringBefore(":")
+            .replace(Regex("""\s*\([^)]*\)"""), "")
+            .replace(Regex("""^(?:The|A|An)\s+""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .lowercase()
+    }
+
     fun compileForgedBlueprintIntoUniverse() {
         val active = _uiState.value.activeProject ?: return
         val bp = active.activeBlueprint ?: return
         var nextUid = (active.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
 
-        val newEntries = mutableListOf<STEntry>()
+        val workingEntries = active.lorebook.entries.toMutableList()
+        val createdNewEntries = mutableListOf<STEntry>()
         val newCards = mutableListOf<CharacterCardV2>()
 
         bp.plannedPrimaryCard?.let { primaryCard ->
@@ -2024,93 +2642,146 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
         val forgeCfg = active.forgeConfig
         bp.plannedEntries.forEachIndexed { idx, plan ->
-            val uid = nextUid++
-            val rawContent = plan.forgedContent.ifBlank {
-                "Name: ${plan.title}\nDetails: ${plan.briefDirective}\nConnected: ${plan.shouldMentionEntities.joinToString(", ")}."
+            val normPlanSubject = normalizeSubjectKey(plan.title)
+            val moduleTag = ForgeModule.resolveModuleTag(plan.module, plan.customModuleName)
+            val shouldAssignEventDeckGroup = forgeCfg.enableInclusionGroups &&
+                (plan.templateType == EntryTemplateType.SCENE_EVENT || plan.templateType == EntryTemplateType.DYNAMIC_TRIGGER)
+            val resolvedGroup = if (shouldAssignEventDeckGroup) {
+                plan.customModuleName?.takeIf { it.isNotBlank() } ?: plan.module.id
+            } else {
+                moduleTag
             }
-            val content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent"
-            val baseEntry = STEntry(
-                uid = uid,
-                comment = plan.title,
-                key = plan.primaryKeys.ifEmpty { listOf(plan.title.substringBefore("—").trim()) },
-                keysecondary = (plan.secondaryKeys + plan.shouldMentionEntities).distinct(),
-                content = content,
-                group = plan.module.id,
-                displayIndex = active.lorebook.entries.size + idx
-            ).applyTemplateDefaults(plan.templateType)
 
-            // Apply Naming Taxonomy formatting & Auto-Contextualizer header
-            val formattedTitle = baseEntry.formatTitleWithTaxonomy(
-                enableSmartNaming = forgeCfg.enableSmartNaming,
-                style = forgeCfg.namingStyle
-            )
-            val contextualizedBase = baseEntry.copy(comment = formattedTitle).let {
-                if (forgeCfg.enableTokenDiet) {
-                    it.copy(content = it.autoContextualizeContent())
+            val sanitizedPrimaryKeys = GeminiLoreService.sanitizeTriggerKeys(plan.primaryKeys, plan.title)
+            val sanitizedSecondaryKeys = GeminiLoreService.sanitizeTriggerKeys(plan.secondaryKeys + plan.shouldMentionEntities)
+
+            // Check if an entry for this subject already exists in existing lorebook
+            val existingIndex = workingEntries.indexOfFirst {
+                !it.isSectionDivider() && normalizeSubjectKey(it.comment) == normPlanSubject
+            }
+
+            if (existingIndex >= 0) {
+                // Enrich existing entry instead of creating a duplicate copy
+                val existing = workingEntries[existingIndex]
+                val enrichedContent = if (plan.forgedContent.isNotBlank() && (existing.content.length < plan.forgedContent.length || existing.content.contains("Details:"))) {
+                    if (plan.forgedContent.trimStart().startsWith("----")) plan.forgedContent else "----\n${plan.forgedContent}"
                 } else {
-                    it
+                    existing.content
                 }
-            }
+                val mergedKeys = (existing.key + sanitizedPrimaryKeys).distinct()
+                val mergedSecondary = (existing.keysecondary + sanitizedSecondaryKeys).distinct()
+                val updated = existing.copy(
+                    key = mergedKeys,
+                    keysecondary = mergedSecondary,
+                    content = enrichedContent,
+                    group = if (existing.group.isBlank()) resolvedGroup else existing.group
+                )
+                workingEntries[existingIndex] = updated
+            } else {
+                // Also check if we already created one in createdNewEntries during this compilation
+                val alreadyCreatedIndex = createdNewEntries.indexOfFirst {
+                    !it.isSectionDivider() && normalizeSubjectKey(it.comment) == normPlanSubject
+                }
+                if (alreadyCreatedIndex >= 0) {
+                    val prev = createdNewEntries[alreadyCreatedIndex]
+                    val mergedKeys = (prev.key + sanitizedPrimaryKeys).distinct()
+                    val mergedSecondary = (prev.keysecondary + sanitizedSecondaryKeys).distinct()
+                    createdNewEntries[alreadyCreatedIndex] = prev.copy(
+                        key = mergedKeys,
+                        keysecondary = mergedSecondary
+                    )
+                } else {
+                    val uid = nextUid++
+                    val rawContent = plan.forgedContent.ifBlank {
+                        "Name: ${plan.title}\nDetails: ${plan.briefDirective}\nConnected: ${plan.shouldMentionEntities.joinToString(", ")}."
+                    }
+                    val content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent"
+                    val baseEntry = STEntry(
+                        uid = uid,
+                        comment = plan.title,
+                        key = sanitizedPrimaryKeys.ifEmpty { listOf(plan.title.substringBefore("—").trim()) },
+                        keysecondary = sanitizedSecondaryKeys,
+                        content = content,
+                        folder = plan.customModuleName?.takeIf { it.isNotBlank() } ?: plan.module.label,
+                        group = resolvedGroup,
+                        displayIndex = workingEntries.size + createdNewEntries.size
+                    ).applyTemplateDefaults(plan.templateType)
 
-            // Apply Temporal Timers, Inclusion Groups & Lumiverse Routing from ForgeConfig
-            val npcSticky = if (forgeCfg.enableTemporalTimers) forgeCfg.defaultPresenceSticky else 0
-            val eventSticky = if (forgeCfg.enableTemporalTimers) forgeCfg.defaultCombatSticky else 0
-            val suppressGreeting = forgeCfg.enableLumiverseRouting && forgeCfg.targetPlatform != TargetPlatform.SILLYTAVERN_V2_V3
+                    val formattedTitle = baseEntry.formatTitleWithTaxonomy(
+                        enableSmartNaming = forgeCfg.enableSmartNaming,
+                        style = forgeCfg.namingStyle
+                    )
+                    val contextualizedBase = baseEntry.copy(comment = formattedTitle).let {
+                        if (forgeCfg.enableTokenDiet) {
+                            it.copy(content = it.autoContextualizeContent())
+                        } else {
+                            it
+                        }
+                    }
 
-            val entry = when (plan.templateType) {
-                EntryTemplateType.CHARACTER -> contextualizedBase.copy(
-                    sticky = npcSticky,
-                    preventRecursion = true,
-                    excludeGreeting = suppressGreeting
-                )
-                EntryTemplateType.LOCATION -> contextualizedBase.copy(
-                    excludeGreeting = suppressGreeting
-                )
-                EntryTemplateType.SCENE_EVENT, EntryTemplateType.DYNAMIC_TRIGGER -> contextualizedBase.copy(
-                    sticky = eventSticky,
-                    cooldown = if (forgeCfg.enableTemporalTimers) 3 else 0,
-                    groupOverride = forgeCfg.enableInclusionGroups && forgeCfg.enableStateOverrides,
-                    useGroupScoring = forgeCfg.enableInclusionGroups,
-                    excludeGreeting = suppressGreeting
-                )
-                EntryTemplateType.WORLD_RULE -> contextualizedBase.copy(
-                    order = 290,
-                    constant = true,
-                    preventRecursion = true
-                )
-                else -> contextualizedBase.copy(
-                    excludeGreeting = suppressGreeting
-                )
-            }
+                    val npcSticky = if (forgeCfg.enableTemporalTimers) forgeCfg.defaultPresenceSticky else 0
+                    val eventSticky = if (forgeCfg.enableTemporalTimers) forgeCfg.defaultCombatSticky else 0
+                    val suppressGreeting = forgeCfg.enableLumiverseRouting && forgeCfg.targetPlatform != TargetPlatform.SILLYTAVERN_V2_V3
 
-            newEntries.add(entry)
-            if (plan.isCharacterCardCandidate && active.forgeConfig.autoGenerateCharacterCards) {
-                newCards.add(CharacterCardV2.fromLoreEntry(entry, active.name, active.genre))
+                    val entry = when (plan.templateType) {
+                        EntryTemplateType.CHARACTER -> contextualizedBase.copy(
+                            sticky = npcSticky,
+                            preventRecursion = true,
+                            excludeGreeting = suppressGreeting
+                        )
+                        EntryTemplateType.LOCATION -> contextualizedBase.copy(
+                            excludeGreeting = suppressGreeting
+                        )
+                        EntryTemplateType.SCENE_EVENT, EntryTemplateType.DYNAMIC_TRIGGER -> contextualizedBase.copy(
+                            sticky = eventSticky,
+                            cooldown = if (forgeCfg.enableTemporalTimers) 3 else 0,
+                            groupOverride = forgeCfg.enableInclusionGroups && forgeCfg.enableStateOverrides,
+                            useGroupScoring = forgeCfg.enableInclusionGroups,
+                            excludeGreeting = suppressGreeting
+                        )
+                        EntryTemplateType.WORLD_RULE -> contextualizedBase.copy(
+                            order = 290,
+                            constant = true,
+                            preventRecursion = true
+                        )
+                        else -> contextualizedBase.copy(
+                            excludeGreeting = suppressGreeting
+                        )
+                    }
+
+                    createdNewEntries.add(entry)
+                    if (plan.isCharacterCardCandidate && active.forgeConfig.autoGenerateCharacterCards) {
+                        newCards.add(CharacterCardV2.fromLoreEntry(entry, active.name, active.genre))
+                    }
+                }
             }
         }
 
+        val allEntries = workingEntries + createdNewEntries
+        val finalEntries = allEntries.toMutableList()
+
         // Auto-insert 0-token Visual Folder Dividers when insertSectionHeaders is enabled
         if (forgeCfg.insertSectionHeaders) {
-            val existingComments = (active.lorebook.entries + newEntries).map { it.comment }.toSet()
+            val existingComments = finalEntries.map { it.comment }.toSet()
             val dividers = STEntry.buildSectionHeaderEntries(nextUid).filter { it.comment !in existingComments }
             nextUid += dividers.size
-            newEntries.addAll(0, dividers)
+            finalEntries.addAll(0, dividers)
         }
 
         // Auto-insert 3-Book Dream Weaver Dividers when enableThreeBookSplit is enabled
         if (forgeCfg.enableThreeBookSplit) {
-            val existingComments = (active.lorebook.entries + newEntries).map { it.comment }.toSet()
+            val existingComments = finalEntries.map { it.comment }.toSet()
             val bookDividers = STEntry.buildDreamWeaverHeaderEntries(nextUid).filter { it.comment !in existingComments }
-            newEntries.addAll(0, bookDividers)
+            finalEntries.addAll(0, bookDividers)
         }
 
         val mergedProject = active.copy(
-            lorebook = active.lorebook.copy(entries = active.lorebook.entries + newEntries),
+            lorebook = active.lorebook.copy(entries = finalEntries),
             characterCards = active.characterCards + newCards
         )
         commitProjectMutation(
             mergedProject,
-            "Compiled ${newEntries.size} Lore Entries and ${newCards.size} CHARX Cards into '${active.name}'!",
+            "Compiled ${createdNewEntries.size} new entries (deduplicated against existing) and ${newCards.size} CHARX Cards into '${active.name}'!",
             immediatePersist = true
         )
         _uiState.update {
@@ -2118,12 +2789,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 enableColorCards = forgeCfg.enableColorCards,
                 studioEntryViewMode = if (forgeCfg.enableColorCards) "CARDS" else "COMPACT",
                 activeTab = MainWorkspaceTab.STUDIO,
-                studioSubMode = if (newEntries.isEmpty() && newCards.isNotEmpty()) {
+                studioSubMode = if (createdNewEntries.isEmpty() && newCards.isNotEmpty()) {
                     StudioSubMode.CHARACTER_CARDS
                 } else {
                     it.studioSubMode
                 },
-                selectedEntryUid = newEntries.firstOrNull { !it.isSectionDivider() }?.uid ?: it.selectedEntryUid,
+                selectedEntryUid = createdNewEntries.firstOrNull { !it.isSectionDivider() }?.uid ?: it.selectedEntryUid,
                 selectedCardId = newCards.firstOrNull()?.id ?: it.selectedCardId
             )
         }
@@ -2154,6 +2825,48 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val active = _uiState.value.activeProject ?: return
         val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, issue)
         commitProjectMutation(repaired, "Repaired: ${issue.targetTitle}", immediatePersist = true)
+    }
+
+    fun deleteRedundantAuditEntry(issue: CanonIssue) {
+        val active = _uiState.value.activeProject ?: return
+        val deleteIssue = issue.copy(autoFixAction = "DELETE_REDUNDANT_ENTRY")
+        val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, deleteIssue)
+        commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}'", immediatePersist = true)
+    }
+
+    fun runAiDeepAuditScan() {
+        val active = _uiState.value.activeProject ?: return
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "AI Auditor scanning lorebook for contradictions, redundancies, module tags & bad keys..."
+                )
+            }
+            val aiIssues = GeminiLoreService.runAiDeepAudit(active, _uiState.value.useMockAiMode)
+                .getOrElse { err ->
+                    if (err is CancellationException) return@launch
+                    GeminiLoreService.synthesizeSmartDeepAuditIssues(active)
+                }
+            val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active)
+            val merged = (aiIssues + baseIssues)
+                .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}_${it.autoFixAction}" }
+                .sortedBy { it.severity.ordinal }
+
+            val contradictionCount = merged.count { it.category == IssueCategory.CONTRADICTION }
+            val redundantCount = merged.count { it.category == IssueCategory.REDUNDANT_ENTRY }
+            val tagCount = merged.count { it.category == IssueCategory.MISCATEGORIZED_TAG }
+            val keyCount = merged.count { it.category == IssueCategory.BROAD_KEY || it.category == IssueCategory.NO_KEYWORDS }
+
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    canonIssues = merged,
+                    statusBannerMessage = "AI Deep Audit complete: $contradictionCount contradiction(s), $redundantCount redundant pair(s), $tagCount module tag issue(s), $keyCount keyword issue(s)."
+                )
+            }
+        }
     }
 
     fun repairAllCriticalAndMajorIssues() {
@@ -2377,19 +3090,25 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateArchitectPromptSettings(settings: ArchitectPromptSettings) {
+        GeminiLoreService.activePromptSettings = settings
         prefs.edit()
             .putString("architect_persona_preset_v2", settings.personaPreset.name)
             .putString("architect_persona_prompt_v2", settings.personaPrompt)
             .putString("architect_system_instructions_v2", settings.systemPromptInstructions)
             .putString("architect_prefill_text", settings.prefillText)
             .putString("architect_prefill_placement", settings.prefillPlacement.name)
+            .putString("stage_prompt_seed_reader", settings.seedReaderPrompt)
+            .putString("stage_prompt_blueprint_architect", settings.blueprintArchitectPrompt)
+            .putString("stage_prompt_batch_forger", settings.batchForgerPrompt)
+            .putString("stage_prompt_ai_auditor", settings.aiAuditorPrompt)
+            .putString("stage_prompt_canon_expander", settings.canonExpanderPrompt)
             .putString("architect_saved_persona_templates_json", serializeSavedPromptTemplates(settings.savedPersonaTemplates))
             .putString("architect_saved_system_templates_json", serializeSavedPromptTemplates(settings.savedSystemTemplates))
             .apply()
         _uiState.update {
             it.copy(
                 architectPromptSettings = settings,
-                statusBannerMessage = "Saved Architect Persona & System Prompt settings."
+                statusBannerMessage = "Saved Architect & Stage System Prompt settings."
             )
         }
     }
@@ -2524,7 +3243,30 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun updateArchitectProposalDraft(messageId: String, updatedProposal: ArchitectProposal) {
+        val activeProjId = _uiState.value.activeProject?.id
+        _uiState.update { state ->
+            val updatedMsgs = state.architectMessages.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(
+                        proposals = msg.proposals.map { p ->
+                            if (p.id == updatedProposal.id) updatedProposal else p
+                        }
+                    )
+                } else msg
+            }
+            if (activeProjId != null) {
+                saveWorldArchitectHistory(activeProjId, updatedMsgs)
+            }
+            state.copy(
+                architectMessages = updatedMsgs,
+                statusBannerMessage = "Saved draft edits for proposal: ${updatedProposal.title}"
+            )
+        }
+    }
+
     fun rejectArchitectProposal(messageId: String, proposalId: String) {
+        val activeProjId = _uiState.value.activeProject?.id
         _uiState.update { state ->
             val updatedMsgs = state.architectMessages.map { msg ->
                 if (msg.id == messageId) {
@@ -2535,6 +3277,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 } else msg
             }
+            if (activeProjId != null) {
+                saveWorldArchitectHistory(activeProjId, updatedMsgs)
+            }
             state.copy(
                 architectMessages = updatedMsgs,
                 statusBannerMessage = "Proposal rejected — canon unchanged."
@@ -2543,18 +3288,26 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun applyAllArchitectProposals(messageId: String) {
+        val preBatchProject = _uiState.value.activeProject ?: return
+        val preUndoSize = undoStack.size
         val msg = _uiState.value.architectMessages.find { it.id == messageId } ?: return
         val pending = msg.proposals.filter { !it.isApplied && !it.isRejected }
         if (pending.isEmpty()) return
         pending.forEach { proposal ->
             applyArchitectProposal(messageId, proposal)
         }
+        // Collapse intermediate undo states from the batch into a single atomic pre-batch snapshot
+        while (undoStack.size > preUndoSize) {
+            undoStack.removeLast()
+        }
+        undoStack.addLast(preBatchProject)
         _uiState.update {
-            it.copy(statusBannerMessage = "Applied all ${pending.size} Architect proposals!")
+            it.copy(statusBannerMessage = "Applied all ${pending.size} Architect proposals (1-click Undo ready)!")
         }
     }
 
     fun rejectAllArchitectProposals(messageId: String) {
+        val activeProjId = _uiState.value.activeProject?.id
         _uiState.update { state ->
             val updatedMsgs = state.architectMessages.map { msg ->
                 if (msg.id == messageId) {
@@ -2564,6 +3317,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     )
                 } else msg
+            }
+            if (activeProjId != null) {
+                saveWorldArchitectHistory(activeProjId, updatedMsgs)
             }
             state.copy(
                 architectMessages = updatedMsgs,
@@ -2642,12 +3398,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val active = _uiState.value.activeProject ?: return
         when (proposal.actionType) {
             ArchitectActionType.UPDATE_ENTRY -> {
-                val baseEntry = proposal.proposedEntry
-                    ?: active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
-                    ?: _uiState.value.activeEntry
+                val existingEntry = active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
+                val baseEntry = existingEntry ?: proposal.proposedEntry
                 if (baseEntry != null) {
                     val updated = applyEntryFieldUpdatesToEntry(baseEntry, proposal.entryFieldUpdates)
-                    val newList = active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
+                    val newList = if (existingEntry != null) {
+                        active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
+                    } else {
+                        active.lorebook.entries + updated
+                    }
                     commitProjectMutation(
                         active.copy(lorebook = active.lorebook.copy(entries = newList)),
                         "Architect updated entry '${updated.comment}'",
@@ -2676,11 +3435,22 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             }
-            ArchitectActionType.CREATE_CHARACTER_CARD, ArchitectActionType.UPDATE_CHARACTER_CARD -> {
-                val targetCard: CharacterCardV2? = proposal.proposedCard
-                    ?: active.characterCards.find { it.id == proposal.targetCardId }
-                    ?: _uiState.value.activeCard
-                    ?: active.characterCards.firstOrNull()
+            ArchitectActionType.CREATE_CHARACTER_CARD -> {
+                proposal.proposedCard?.let { newCard ->
+                    commitProjectMutation(
+                        active.copy(characterCards = active.characterCards + newCard),
+                        "Architect created card '${newCard.name}'",
+                        immediatePersist = true
+                    )
+                }
+            }
+            ArchitectActionType.UPDATE_CHARACTER_CARD -> {
+                // Fail-closed target resolution (F-05): Resolve explicit target ID if provided
+                val targetCard: CharacterCardV2? = if (!proposal.targetCardId.isNullOrBlank()) {
+                    active.characterCards.find { it.id == proposal.targetCardId }
+                } else {
+                    proposal.proposedCard ?: _uiState.value.activeCard ?: active.characterCards.firstOrNull()
+                }
                 if (targetCard != null) {
                     var mutatedCard: CharacterCardV2 = targetCard
                     fun parseCsv(raw: String): List<String> =
@@ -3116,6 +3886,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 } else msg
             }
+            saveWorldArchitectHistory(active.id, updatedMsgs)
             state.copy(
                 architectMessages = updatedMsgs,
                 statusBannerMessage = "Applied Architect Proposal: ${proposal.title}"
@@ -3138,7 +3909,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     fun importFromBytes(bytes: ByteArray, fileName: String) {
         val active = _uiState.value.activeProject ?: return
         runCatching {
-            val (importedLorebook, importedCard) = LorebookAndCardCodec.importUniversalBytes(bytes, fileName)
+            val (importedLorebook, importedCardRaw) = LorebookAndCardCodec.importUniversalBytes(bytes, fileName)
+            val extractedPortrait = LorebookAndCardCodec.extractImportedPortraitBytes(bytes, fileName)
+            val importedCard = if (importedCardRaw != null && extractedPortrait != null && extractedPortrait.isNotEmpty()) {
+                val hash = assetRepository.storeAssetBytes(extractedPortrait)
+                importedCardRaw.copy(portraitAssetHash = hash)
+            } else {
+                importedCardRaw
+            }
             var mutated = active
             if (importedCard != null) {
                 mutated = mutated.copy(characterCards = mutated.characterCards + importedCard)
@@ -3153,7 +3931,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             val cardMsg = if (importedCard != null) {
-                "CHARX/CCV3 Card '${importedCard.name}' (${importedCard.expressions.size} expressions, ${importedCard.lumiverseModules.customActions.size} Lumiverse actions)"
+                val artLabel = if (importedCard.portraitAssetHash.isNotBlank()) " + original portrait preserved" else ""
+                "CHARX/CCV3 Card '${importedCard.name}' (${importedCard.expressions.size} expressions, ${importedCard.lumiverseModules.customActions.size} Lumiverse actions$artLabel)"
             } else "0 cards"
             commitProjectMutation(
                 mutated,
@@ -3164,6 +3943,16 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }.onFailure { err ->
             _uiState.update {
                 it.copy(errorBannerMessage = "Import failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun notifySafExportOutcome(success: Boolean, fileName: String, errorDetail: String? = null) {
+        _uiState.update {
+            if (success) {
+                it.copy(statusBannerMessage = "Saved '$fileName' to device storage.")
+            } else {
+                it.copy(errorBannerMessage = "Failed to save '$fileName': ${errorDetail ?: "Storage stream error"}")
             }
         }
     }

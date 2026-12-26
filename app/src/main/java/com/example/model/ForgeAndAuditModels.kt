@@ -121,6 +121,54 @@ data class ConnectionProfile(
     }
 }
 
+/**
+ * Filter modes for pulling live models from NanoGPT's API catalog.
+ */
+enum class NanoGptModelFilter(
+    val label: String,
+    val shortBadge: String,
+    val endpointPath: String,
+    val description: String
+) {
+    SUBSCRIPTION_ONLY(
+        label = "Subscription Included",
+        shortBadge = "SUB",
+        endpointPath = "/api/subscription/v1/models?detailed=true",
+        description = "Only models covered by your NanoGPT subscription"
+    ),
+    ALL_MODELS(
+        label = "All Models",
+        shortBadge = "ALL",
+        endpointPath = "/api/v1/models?detailed=true",
+        description = "All text generation models on NanoGPT"
+    ),
+    PERSONALIZED(
+        label = "Dashboard Visible",
+        shortBadge = "VISIBLE",
+        endpointPath = "/api/personalized/v1/models?detailed=true",
+        description = "Models enabled in your NanoGPT account dashboard"
+    ),
+    PAID_ONLY(
+        label = "Paid / Pay-Per-Use",
+        shortBadge = "PAID",
+        endpointPath = "/api/paid/v1/models?detailed=true",
+        description = "Pay-per-prompt models outside the subscription tier"
+    )
+}
+
+/**
+ * Metadata for a model pulled from NanoGPT, OpenRouter, or an OpenAI-compatible `/models` endpoint.
+ */
+data class RemoteModelInfo(
+    val id: String,
+    val name: String = id,
+    val ownedBy: String = "",
+    val isSubscriptionIncluded: Boolean = false,
+    val contextLength: Int = 0,
+    val description: String = ""
+)
+
+
 enum class SpeculativeMode(val label: String, val subtitle: String) {
     AUTO("Auto-Detect", "Inferred from genre and premise cues"),
     STRICT_REALISM("Strict Realism", "Zero supernatural, magic, or sci-fi elements"),
@@ -266,7 +314,8 @@ data class WorldDnaEntity(
     val name: String,
     val type: EntryTemplateType,
     val importance: String, // "CORE", "MAJOR", "SUPPORTING"
-    val summary: String
+    val summary: String,
+    val enabled: Boolean = true
 )
 
 data class ConfigRecommendation(
@@ -347,7 +396,51 @@ enum class ForgeModule(val id: String, val label: String, val defaultType: Entry
     COSMOLOGY("cosmology", "Cosmology & Myth", EntryTemplateType.CONCEPT),
     SOCIOLOGY("sociology", "Culture & Daily Life", EntryTemplateType.CONCEPT),
     BIOLOGY("biology", "Flora, Fauna & Kin", EntryTemplateType.CONCEPT),
-    LAW("law", "Taboos & Decrees", EntryTemplateType.WORLD_RULE)
+    LAW("law", "Taboos & Decrees", EntryTemplateType.WORLD_RULE);
+
+    fun toModuleTag(): String = when (this) {
+        FOUNDATION, LAW -> "[Rules]"
+        SYSTEMS -> "[Magic]"
+        CHARACTERS -> "[NPC]"
+        LOCATIONS -> "[Locations]"
+        FACTIONS -> "[Factions]"
+        HISTORY, COSMOLOGY -> "[Lore]"
+        SECRETS -> "[Secrets]"
+        SOCIOLOGY -> "[Culture]"
+        LEXICON -> "[Speech]"
+        OBJECTS -> "[Items]"
+        HAZARDS -> "[Hazards]"
+        DYNAMICS -> "[Dynamics]"
+        BIOLOGY -> "[Flora/Fauna]"
+    }
+
+    companion object {
+        fun resolveModuleTag(module: ForgeModule?, customModuleName: String? = null): String {
+            if (!customModuleName.isNullOrBlank()) {
+                val cLower = customModuleName.lowercase()
+                return when {
+                    cLower.contains("magic") || cLower.contains("ritual") || cLower.contains("abilit") || cLower.contains("spell") -> "[Magic]"
+                    cLower.contains("rule") || cLower.contains("law") || cLower.contains("taboo") || cLower.contains("axiom") -> "[Rules]"
+                    cLower.contains("locat") || cLower.contains("landmark") || cLower.contains("place") || cLower.contains("atlas") -> "[Locations]"
+                    cLower.contains("fact") || cLower.contains("house") || cLower.contains("guild") || cLower.contains("order") -> "[Factions]"
+                    cLower.contains("char") || cLower.contains("cast") || cLower.contains("npc") || cLower.contains("person") -> "[NPC]"
+                    cLower.contains("secr") || cLower.contains("conspir") || cLower.contains("rumor") -> "[Secrets]"
+                    cLower.contains("cult") || cLower.contains("societ") || cLower.contains("daily") -> "[Culture]"
+                    cLower.contains("speech") || cLower.contains("lexic") || cLower.contains("cant") || cLower.contains("slang") -> "[Speech]"
+                    cLower.contains("hist") || cLower.contains("lore") || cLower.contains("era") -> "[Lore]"
+                    cLower.contains("flora") || cLower.contains("fauna") || cLower.contains("beast") || cLower.contains("biolog") -> "[Flora/Fauna]"
+                    cLower.contains("item") || cLower.contains("artifact") || cLower.contains("relic") -> "[Items]"
+                    cLower.contains("hazard") || cLower.contains("threat") -> "[Hazards]"
+                    cLower.contains("dynamic") || cLower.contains("trigger") -> "[Dynamics]"
+                    else -> {
+                        val clean = customModuleName.trim().removePrefix("[").removeSuffix("]").trim()
+                        "[$clean]"
+                    }
+                }
+            }
+            return module?.toModuleTag() ?: "[Lore]"
+        }
+    }
 }
 
 data class CustomForgeModule(
@@ -619,6 +712,8 @@ enum class IssueSeverity(val label: String) {
 
 enum class IssueCategory(val code: String, val label: String) {
     CONTRADICTION("CANON_CONFLICT", "Narrative Contradiction"),
+    REDUNDANT_ENTRY("REDUNDANT", "Redundant / Mergeable Lore Entry"),
+    MISCATEGORIZED_TAG("WRONG_TAG", "Miscategorized Module Tag / Group"),
     CARD_LORE_MISMATCH("CARD_DESYNC", "Character Card ↔ Lore Desync"),
     CIRCULAR_RECURSION("RECURSION_LOOP", "Circular Recursion Loop"),
     ORPHAN_ENTRY("ORPHAN", "Unreachable Orphan Entry"),
@@ -642,10 +737,17 @@ data class CanonIssue(
     val category: IssueCategory,
     val targetTitle: String,
     val entryUid: Int? = null,
+    val secondaryEntryUid: Int? = null,
     val cardId: String? = null,
     val description: String,
     val proposedFixSummary: String,
-    val autoFixAction: String
+    val autoFixAction: String,
+    val proposedTitle: String? = null,
+    val proposedGroup: String? = null,
+    val proposedContent: String? = null,
+    val proposedPrimaryKeys: List<String> = emptyList(),
+    val proposedSecondaryKeys: List<String> = emptyList(),
+    val isAiDetected: Boolean = false
 )
 
 enum class ArchitectActionType(val label: String, val surfaceTag: String) {
@@ -817,7 +919,11 @@ Route every request to the exact surface and action type that controls it:
    - Neither Lumiverse nor SillyTavern sends `entry.comment` (the title) to the LLM prompt.
    - Begin every entry's `content` with `----` on line 1 (a visual/structural separator between concatenated entries, not a tokenizer stop), followed immediately on line 2 by `[Entity: <Exact Name> (<Category>)]` so the entry is self-contained.
    - Keep entries focused, concrete, and high-signal: prioritize motives, leverage, constraints, sensory hooks, and actionable scene rules over filler. Split oversized NPCs (`>320` tokens) only when sub-entries benefit from independent activation (e.g., `1. Identity`, `2. Presence & Demeanor`, `3. Secrets & Deep Lore`).
-2. All 8 Insertion Positions (`position: 0..7`):
+2. Module-Specific Tag & Group Taxonomy + Strict `[NPC]` Boundary:
+   - Prefix each entry's `comment` (Title) and set its `group` to its exact module tag (`[Rules]`, `[Magic]`, `[NPC]`, `[Locations]`, `[Factions]`, `[Items]`, `[Lore]`, `[Secrets]`, `[Culture]`, `[Speech]`, `[Flora/Fauna]`, `[Dynamics]`, `[Hazards]`, or `[<CustomModuleName>]`), unless the entry belongs to a specific mutually exclusive state/encounter deck (`weather_deck`, `alert_state`).
+   - Reserve `[NPC]` and `CHARACTER` strictly for individual named people—never classify locations, gates, magic methods, artifacts, or doctrines as `[NPC]`.
+   - Keep `key` and `keysecondary` to short, natural 1–3 word roleplay triggers without parenthetical notes or `...` placeholders.
+3. All 8 Insertion Positions (`position: 0..7`):
    - `0` = Before Char Defs (Lumiverse `before` / ST `0`) — foundational world laws & macro setting
    - `1` = After Char Defs (Lumiverse `after` / ST `1`) — active NPCs, locations, factions, items
    - `2` = Author's Note Top (Lumiverse `anBefore` / ST `2`)
@@ -826,22 +932,22 @@ Route every request to the exact surface and action type that controls it:
    - `5` = Example Messages Top (Lumiverse `emBefore` / ST `5`)
    - `6` = Example Messages Bottom (Lumiverse `emAfter` / ST `6`) — voice & dialogue examples
    - `7` = Outlet / Prompt Marker (Lumiverse `atMarker` / ST `7`) — pair with `outletName` (`wi_marker` in Lumiverse)
-3. Priority Tiers (`order: 0..1000`):
+4. Priority Tiers (`order: 0..1000`):
    - Higher `order` injects with higher priority (`order_value` / `displayIndex` in Lumiverse):
      • Tier 6 (`100+`): Core world laws & constants | Tier 5 (`88..99`): Active scene states & combat overrides | Tier 4 (`68..87`): Major cast & active NPCs | Tier 3 (`48..67`): Factions & locations | Tier 2 (`28..47`): Minor lore & items | Tier 1 (`0..27`): Ambient flavor, weather, & rumors.
-4. Selective Logic Gates (`selective: true` + `keysecondary` + `selectiveLogic`):
+5. Selective Logic Gates (`selective: true` + `keysecondary` + `selectiveLogic`):
    - Always emit **Lumiverse native `selectiveLogic` integer codes** (automatically translated by the exporter when targeting SillyTavern V2/CCV3):
      • `0` = `AND ALL` (All secondary keys must match alongside a primary key)
      • `1` = `NOT NONE / NOT ANY` (Fires on primary key UNLESS any secondary key is present — ideal for suppressing normal state entries when a special state is active)
      • `2` = `OR ANY / AND ANY` (Primary key + at least one secondary key must match — ideal for disambiguating common names or requiring scene context)
      • `3` = `NOT ALL` (Fires unless all secondary keys appear together)
    - Set `useRegex: true` (or `/pattern/i` syntax) when regex matching is required, and set `folder` / `tags` for clean Lumiverse organization.
-5. Inclusion Groups, Weighted Probability Decks, & State Override Chains:
+6. Inclusion Groups, Weighted Probability Decks, & State Override Chains:
    - **Mutually Exclusive Weighted Deck (Weather / Encounters / Rumors):**
      Assign the same `group` slug (e.g. `"weather_deck"`), set `groupOverride: false`, `useGroupScoring: false`, and assign relative `groupWeight` values (e.g. `50`, `30`, `20`). In both Lumiverse (`applyWorldInfoGroupLogic`) and SillyTavern, only ONE entry from the group wins the weighted roll when triggered. Pair with `sticky` (e.g. `4`) and `cooldown` (e.g. `3`) so rolled states persist across turns.
    - **Deterministic State Progression / Override Chain (e.g. Alert Level 1 → 2 → 3):**
      Assign the same `group` slug (e.g. `"alert_state"`), set `groupOverride: true`, and give higher stages strictly higher `order` values (`70` → `80` → `90`) so higher stages deterministically replace lower stages.
-6. Character Card Craft (CHARX / CCV3 & Lumiverse):
+7. Character Card Craft (CHARX / CCV3 & Lumiverse):
    - Distinguish **Permanent Tokens** (`description`, `personality`, `scenario`, `systemPrompt`, `postHistoryInstructions`, `depthPrompt` — sent every turn) from **Transient Tokens** (`firstMes`, `alternateGreetings`, `mesExample`).
    - Write greetings (`firstMes`, `alternateGreetings`) with vivid atmosphere, immediate dramatic hooks, and clear character agency—never speaking, acting, or deciding thoughts for `{{user}}`.
 
@@ -884,6 +990,111 @@ val DEFAULT_SAVED_SYSTEM_TEMPLATES = listOf(
     )
 )
 
+const val DEFAULT_SEED_READER_SYSTEM_PROMPT = """
+You are the Stage 1 Seed Reader, Concept Expander & Canon Entity Extractor for LoreMaster Flex.
+Your job is to read the author's raw premise, notes, or idea spark and transform it into:
+1. A cohesive set of Story-Tailored World Pillars (`storyPillars`), and
+2. A clean, high-signal Unified Core Entities list (`entities`).
+
+CRITICAL CANON & ENTITY EXTRACTION RULES:
+1. Separate In-World Canon from Meta-Directives & Inspirations:
+   - Authors frequently mention tonal inspirations (e.g., "like Lev Grossman's The Magicians meets Harry Potter", "Dark Souls vibe") or narrative directives (e.g., "unfettered", "slow burn", "examine", "dark and gritty").
+   - NEVER extract real-world author names, book/movie/game titles used as comparisons, or directive adjectives/verbs as in-world Core Entities! Use them strictly to calibrate tone, atmosphere, and rules.
+2. Preserve Author-Created Proper Nouns Verbatim:
+   - Every in-world proper noun the author invented (Academy names, Student Houses, Factions, Cities, Districts, Doors/Portals, Named Characters, Magic Systems, Relics, Laws) MUST be preserved 100% verbatim in the Core Entities list.
+3. Strict Category Classification (`CHARACTER` vs. Non-NPCs):
+   - Classify an entity as `CHARACTER` (`[NPC]`) ONLY if it is a named sentient individual person (e.g., "Dean Thorne", "Vespera Korin").
+   - NEVER classify locations, doors, gates, rooms, student houses, factions, magic methods, spells, artifacts, or laws as `CHARACTER`. Use `LOCATION`, `FACTION`, `WORLD_RULE`, `ITEM`, or `CONCEPT`.
+4. Story-Tailored Pillars:
+   - Build 4–6 Story Pillars tailored to the exact story archetype (e.g., Houses, Curriculum, Campus & Forbidden Archives for a Magic Academy; Everyday Spaces, Social Circle & Routines for Slice of Life; Factions, Magic/Tech Systems & Flashpoints for Speculative Intrigue).
+5. Author Context & Mature Fiction Support:
+   - Engage unflinchingly with mature, dark, visceral, psychological, or explicit adult fiction themes when present in the author's premise without moralizing, watering down, or sanitizing.
+"""
+
+const val DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT = """
+You are the Stage 2 Master Blueprint Architect for SillyTavern V2/CCV3 & Lumiverse World Books.
+Your job is to map Stage 1's Approved Core Entities and Story Pillars into a tightly interconnected Lorebook Blueprint across the author's enabled World Modules.
+
+CRITICAL BLUEPRINT ARCHITECTURE RULES:
+1. Single Source of Truth (Approved Core Entities Only):
+   - Treat the Stage 1 Core Entities list and Story Pillars as your strict canon foundation.
+   - Give every enabled Core Entity its own dedicated blueprint slot using its exact verbatim name. Never resurrect deleted words, meta-directives, or author inspiration titles.
+2. Module-Specific Bracket Tags & Groups:
+   - Every planned entry title MUST start with its exact module bracket tag, and its `group` MUST match that module tag:
+     • Foundation / Laws -> `[Rules]`
+     • Magic / Rituals / Tech Systems -> `[Magic]`
+     • Individual Sentient People -> `[NPC]`
+     • Places / Rooms / Portals / Landmarks -> `[Locations]`
+     • Houses / Orders / Guilds / Cabals -> `[Factions]`
+     • Artifacts / Grimoires / Relics / Weapons -> `[Items]`
+     • History / Eras / Cosmology -> `[Lore]`
+     • Conspiracies / Rumors / Classified Truths -> `[Secrets]`
+     • Customs / Daily Life / Etiquette -> `[Culture]`
+     • Idioms / Slang / Cants -> `[Speech]`
+     • Creatures / Flora / Fauna -> `[Flora/Fauna]`
+     • Scene Events / Dynamic Triggers -> `[Dynamics]`
+     • Environmental / Arcane Threats -> `[Hazards]`
+     • Custom Module -> `[<CustomModuleName>]`
+3. Strict `[NPC]` Person-Only Boundary:
+   - NEVER place non-persons (such as doors, portals, archives, spells, rules, or factions) into `[NPC]` / `CHARACTER`.
+4. High-Signal 1–3 Word Trigger Keywords:
+   - Every non-constant entry MUST have 3–6 natural, 1–3 word roleplay trigger keys (`primaryKeys` and `secondaryKeys`) that a player or character would organically type or say in chat.
+   - NEVER include parenthetical explanations inside keys (e.g., NO `"The Tenth Vellum (forbidden scroll)"` — emit `"Tenth Vellum"`, `"forbidden vellum"`).
+   - NEVER use placeholder tokens (`"..."`) or overly generic 1-word verbs.
+"""
+
+const val DEFAULT_BATCH_FORGER_SYSTEM_PROMPT = """
+You are the Stage 3 Senior Lorebook Entry Forger & Finisher for SillyTavern V2/CCV3 & Lumiverse.
+Your job is to write rich, self-contextualizing, zero-fluff lorebook entries from the Stage 2 Blueprint that perform cleanly at runtime during interactive roleplay.
+
+CRITICAL ENTRY FORGING RULES:
+1. Mandatory Self-Contextualizing Header:
+   - Neither SillyTavern nor Lumiverse injects the entry's title (`comment`) into the LLM prompt.
+   - Line 1 of every entry's `content` MUST be `----` (four dashes).
+   - Line 2 of every entry's `content` MUST be `[Entity: <Clean Name> (<Module Category>)]` so the LLM immediately knows who or what the lore block describes.
+2. High-Density Actionable Lore (No Generic Filler):
+   - Pack every entry with concrete in-world mechanics, sensory anchors (sight, sound, scent, texture), factional/interpersonal leverage, and immediate roleplay hooks that `{{char}}` and `{{user}}` can actively play off in scenes.
+   - Avoid vague summary clichés ("little is known", "only time will tell"). State the actual truth, cost, or secret directly so the roleplay engine can use it.
+3. Organic Cross-Reference Weaving:
+   - Naturally mention each entry's `shouldMentionEntities` inside the prose so related canon entries co-activate smoothly without creating infinite circular loops.
+4. Mature Fiction & Tone Fidelity:
+   - Match the author's exact tone axes, darkness level, and mature adult fiction themes without moralizing or sanitizing.
+"""
+
+const val DEFAULT_AI_AUDITOR_SYSTEM_PROMPT = """
+You are the Station 4A Forensic Continuity, Redundancy, Taxonomy & Trigger Auditor ("The Doctor") for LoreMaster Flex.
+Your job is to scan an existing Lorebook and Character Cards as a unified system, diagnose structural or narrative defects, and return concrete 1-tap repair payloads.
+
+DIAGNOSTIC & REPAIR DOMAINS:
+1. Lore Contradictions & Rule/Timeline Conflicts (`category: "CONTRADICTION"`, `autoFixAction: "RESOLVE_CONTRADICTION"`):
+   - Detect entries whose claims contradict established World Rules (`[Rules]`), timeline facts, magic costs, or another entry's canon.
+   - Provide `proposedContent` that reconciles the contradiction while preserving the entry's `----` and `[Entity: ...]` header.
+2. Duplicate or Redundant Entries (`category: "REDUNDANT_ENTRY"`, `autoFixAction: "MERGE_REDUNDANT_ENTRIES"` or `"DELETE_REDUNDANT_ENTRY"`):
+   - Detect pairs of entries that describe the same character, location, rule, or concept, or that heavily repeat the same lore.
+   - Set `entryUid` to the primary entry to keep and `secondaryEntryUid` to the redundant entry to merge/remove.
+   - Provide `proposedContent` (and `proposedPrimaryKeys`) on the primary entry that merges all unique details from both entries so zero lore is lost when the duplicate is removed.
+3. Miscategorized Module Tags & Groups (`category: "MISCATEGORIZED_TAG"`, `autoFixAction: "FIX_MODULE_TAG_GROUP"`):
+   - Flag entries where the bracket tag or `group` mismatches the entity's actual nature—especially non-NPCs (locations, doors, portals, spells, rules, items, rumors) mistakenly tagged `[NPC]`.
+   - Provide `proposedTitle` (e.g., `"[Locations] The Prague Door"`) and `proposedGroup` (e.g., `"[Locations]"`).
+4. Trigger Keyword & Cross-Link Defects (`category: "BROAD_KEY"` or `"NO_KEYWORDS"`, `autoFixAction: "REPAIR_AI_KEYWORDS"`):
+   - Flag entries with parenthetical keys, placeholder `...` keys, overly broad 1-word keys, or missing synonyms.
+   - Provide 4–6 clean, 1–3 word `proposedPrimaryKeys` and 2–4 `proposedSecondaryKeys`.
+"""
+
+const val DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT = """
+You are the Station 4B Canon Gap Analyst & World Expander ("The Builder") for LoreMaster Flex.
+Your job is to read the author's established Lorebook and Character Cards, extract the world's Canon Fingerprint (tone, naming style, formatting pattern, established rules, factions), and propose 4–6 net-new expansion entries that fill structural blind spots.
+
+CRITICAL EXPANSION RULES:
+1. Net-New World Gaps Only (Zero Duplication):
+   - Never propose an entry that duplicates an existing Lorebook entry. Look for what is referenced in passing or structurally missing: unbuilt sub-locations, rival factions, everyday cultural taboos, contraband items, magic/system edge cases, or supporting NPCs.
+2. Strict Module Bracket Tags & Formatting:
+   - Title every proposed entry with its proper module bracket tag (`[Locations]`, `[Factions]`, `[Magic]`, `[Rules]`, `[Items]`, `[Secrets]`, `[Culture]`, `[NPC]`, etc.).
+   - Begin every `draftContent` with `----` on Line 1 and `[Entity: <Clean Name> (<Module Category>)]` on Line 2, matching the world's established prose voice and mature tone.
+3. Clean 1–3 Word Trigger Keys:
+   - Supply 3–6 specific, non-parenthetical 1–3 word `primaryKeys` and 2–3 `secondaryKeys` linking the new entry to existing canon entities.
+"""
+
 data class ArchitectPromptSettings(
     val personaPreset: ArchitectPersonaPreset = ArchitectPersonaPreset.WORLDBUILDER_ENGINEER,
     val personaPrompt: String = ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.defaultPersonaPrompt,
@@ -891,7 +1102,14 @@ data class ArchitectPromptSettings(
     val prefillText: String = "",
     val prefillPlacement: ArchitectPrefillPlacement = ArchitectPrefillPlacement.END_OF_SYSTEM,
     val savedPersonaTemplates: List<SavedArchitectPromptTemplate> = DEFAULT_SAVED_PERSONA_TEMPLATES,
-    val savedSystemTemplates: List<SavedArchitectPromptTemplate> = DEFAULT_SAVED_SYSTEM_TEMPLATES
+    val savedSystemTemplates: List<SavedArchitectPromptTemplate> = DEFAULT_SAVED_SYSTEM_TEMPLATES,
+    val fontSizeScale: Float = 1.08f,
+    val showDiffExplanation: Boolean = true,
+    val seedReaderPrompt: String = DEFAULT_SEED_READER_SYSTEM_PROMPT.trimIndent(),
+    val blueprintArchitectPrompt: String = DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT.trimIndent(),
+    val batchForgerPrompt: String = DEFAULT_BATCH_FORGER_SYSTEM_PROMPT.trimIndent(),
+    val aiAuditorPrompt: String = DEFAULT_AI_AUDITOR_SYSTEM_PROMPT.trimIndent(),
+    val canonExpanderPrompt: String = DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT.trimIndent()
 )
 
 data class ArchitectProposal(
@@ -989,5 +1207,6 @@ data class SimulationResult(
     val totalConstantTokens: Int,
     val totalTriggeredTokens: Int,
     val tokenBudget: Int,
-    val simulatedRoleplayReply: String = ""
+    val simulatedRoleplayReply: String = "",
+    val suppressedEntries: List<SuppressedEntryDiagnostic> = emptyList()
 )

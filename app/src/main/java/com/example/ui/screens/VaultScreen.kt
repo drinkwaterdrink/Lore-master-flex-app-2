@@ -196,21 +196,23 @@ fun VaultScreen(
                             onClick = { showCreateSheet = true },
                             testTag = "vault_new_project_button"
                         )
-                        IconButton(
-                            onClick = onCloseVault,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.surface1)
-                                .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
-                                .testTag("vault_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Return to workspace",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        if (activeProject != null) {
+                            IconButton(
+                                onClick = onCloseVault,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.surface1)
+                                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
+                                    .testTag("vault_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Return to workspace",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -239,7 +239,9 @@ fun StudioScreen(
                 slimDownResult = uiState.lastCardSlimDownResult,
                 onRunSlimDown = viewModel::runCharacterCardSlimDown,
                 onApplySlimDown = viewModel::applyCardSlimDownResult,
-                onDismissSlimDown = viewModel::dismissCardSlimDownResult
+                onDismissSlimDown = viewModel::dismissCardSlimDownResult,
+                onReplaceCardPortraitBytes = viewModel::updateActiveCardPortraitBytes,
+                onResetCardPortrait = viewModel::clearActiveCardCustomPortrait
             )
             return@Column
         }
@@ -576,7 +578,9 @@ fun StudioScreen(
                 slimDownResult = uiState.lastCardSlimDownResult,
                 onRunSlimDown = viewModel::runCharacterCardSlimDown,
                 onApplySlimDown = viewModel::applyCardSlimDownResult,
-                onDismissSlimDown = viewModel::dismissCardSlimDownResult
+                onDismissSlimDown = viewModel::dismissCardSlimDownResult,
+                onReplaceCardPortraitBytes = viewModel::updateActiveCardPortraitBytes,
+                onResetCardPortrait = viewModel::clearActiveCardCustomPortrait
             )
             return@Column
         }
@@ -1782,8 +1786,15 @@ private fun CodexIndexShelfList(
             return@Column
         }
 
+        var displayLimit by remember(filteredEntries.size) { androidx.compose.runtime.mutableIntStateOf(35) }
+        val displayedEntries = if (filteredEntries.size > displayLimit) {
+            filteredEntries.take(displayLimit)
+        } else {
+            filteredEntries
+        }
+
         var runningIndex = 0
-        filteredEntries.forEach { entry ->
+        displayedEntries.forEach { entry ->
             if (entry.isSectionDivider()) {
                 Surface(
                     color = palette.surface2,
@@ -1874,6 +1885,49 @@ private fun CodexIndexShelfList(
                     onToggleChecked = { onToggleMultiSelect(entry.uid) },
                     onToggleEnabled = { onToggleEnabled(entry.uid) }
                 )
+            }
+        }
+
+        if (filteredEntries.size > displayedEntries.size) {
+            Surface(
+                color = palette.surface2,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, palette.borderStrong),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Showing ${displayedEntries.size} of ${filteredEntries.size} entries",
+                        style = InstrumentTypeScale.MonoBadge,
+                        color = palette.textSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "LOAD +35",
+                            style = InstrumentTypeScale.MonoBadge,
+                            color = palette.accentCopper,
+                            modifier = Modifier
+                                .clickable { displayLimit += 35 }
+                                .padding(4.dp)
+                        )
+                        Text(
+                            text = "SHOW ALL (${filteredEntries.size})",
+                            style = InstrumentTypeScale.MonoBadge,
+                            color = palette.accentSage,
+                            modifier = Modifier
+                                .clickable { displayLimit = filteredEntries.size }
+                                .padding(4.dp)
+                        )
+                    }
+                }
             }
         }
     }

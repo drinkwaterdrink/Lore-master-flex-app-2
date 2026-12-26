@@ -225,7 +225,7 @@ fun LoreMasterFlexApp(
     val coroutineScope = rememberCoroutineScope()
     val activeProject = uiState.activeProject
 
-    var showVaultScreen by remember { mutableStateOf(false) }
+    var showVaultScreen by remember { mutableStateOf(true) }
     var showImportExportDialog by remember { mutableStateOf(false) }
     var showStationSelectorSheet by remember { mutableStateOf(false) }
     var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -233,8 +233,8 @@ fun LoreMasterFlexApp(
     val isWorldsOpen = showVaultScreen || uiState.showWorldsHome
     val isEditingFullScreen = uiState.isEditingEntryFullScreen || uiState.isEditingCardFullScreen
 
-    // BackHandler for Vault overlay or secondary stations
-    BackHandler(enabled = isWorldsOpen) {
+    // BackHandler for Vault overlay (only when an active project already exists) or secondary stations
+    BackHandler(enabled = isWorldsOpen && activeProject != null) {
         showVaultScreen = false
         viewModel.setWorldsHomeOpen(false)
     }
@@ -247,14 +247,19 @@ fun LoreMasterFlexApp(
         viewModel.setMainTab(MainWorkspaceTab.DESK)
     }
 
-    // SAF Document Creation & Import Launchers
+    // SAF Document Creation & Import Launchers (with explicit write verification & error feedback, F-16)
     val createJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open output stream for selected URI")
+                stream.use { it.write(bytes) }
+                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "export.json")
+            }.onFailure { err ->
+                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "export.json", err.localizedMessage)
             }
         }
     }
@@ -265,7 +270,12 @@ fun LoreMasterFlexApp(
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open output stream for PNG card")
+                stream.use { it.write(bytes) }
+                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "card.png")
+            }.onFailure { err ->
+                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "card.png", err.localizedMessage)
             }
         }
     }
@@ -276,7 +286,12 @@ fun LoreMasterFlexApp(
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open output stream for CHARX archive")
+                stream.use { it.write(bytes) }
+                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "card.charx")
+            }.onFailure { err ->
+                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "card.charx", err.localizedMessage)
             }
         }
     }
@@ -287,9 +302,10 @@ fun LoreMasterFlexApp(
         if (uri != null) {
             runCatching {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) {
-                    viewModel.importFromBytes(bytes, uri.lastPathSegment ?: "import.charx")
-                }
+                    ?: throw IllegalStateException("Could not read selected file stream")
+                viewModel.importFromBytes(bytes, uri.lastPathSegment ?: "import.charx")
+            }.onFailure { err ->
+                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "import", err.localizedMessage)
             }
         }
     }
@@ -541,6 +557,14 @@ fun LoreMasterFlexApp(
                 }
             )
         }
+
+        if (uiState.isConnectionDialogOpen) {
+            ConnectionProfilesModal(
+                uiState = uiState,
+                viewModel = viewModel,
+                onDismiss = { viewModel.setConnectionDialogOpen(false) }
+            )
+        }
     }
 
     // 10 Navigation — Station Selector Sheet (`stationsSheet()` in prototype & Screen 10 in overview)
@@ -786,14 +810,6 @@ fun LoreMasterFlexApp(
         }
     }
 
-    if (uiState.isConnectionDialogOpen) {
-        ConnectionProfilesModal(
-            uiState = uiState,
-            viewModel = viewModel,
-            onDismiss = { viewModel.setConnectionDialogOpen(false) }
-        )
-    }
-
     if (showImportExportDialog && activeProject != null) {
         val activeCard = uiState.activeCard
         UniversalExporterModal(
@@ -810,7 +826,12 @@ fun LoreMasterFlexApp(
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + ".charx"
                     coroutineScope.launch {
                         pendingExportBytes = withContext(Dispatchers.Default) {
-                            LorebookAndCardCodec.exportCharxArchiveBytes(activeCard, activeProject.lorebook)
+                            val preservedPortrait = viewModel.loadCardPortraitBytes(activeCard)
+                            LorebookAndCardCodec.exportCharxArchiveBytes(
+                                card = activeCard,
+                                lorebook = activeProject.lorebook,
+                                sourceImageBytes = preservedPortrait
+                            )
                         }
                         createCharxLauncher.launch(safeName)
                     }
@@ -821,7 +842,12 @@ fun LoreMasterFlexApp(
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + "_card.png"
                     coroutineScope.launch {
                         pendingExportBytes = withContext(Dispatchers.Default) {
-                            LorebookAndCardCodec.exportCharacterCardPngBytes(activeCard, activeProject.lorebook)
+                            val preservedPortrait = viewModel.loadCardPortraitBytes(activeCard)
+                            LorebookAndCardCodec.exportCharacterCardPngBytes(
+                                card = activeCard,
+                                lorebook = activeProject.lorebook,
+                                sourceImageBytes = preservedPortrait
+                            )
                         }
                         createPngLauncher.launch(safeName)
                     }

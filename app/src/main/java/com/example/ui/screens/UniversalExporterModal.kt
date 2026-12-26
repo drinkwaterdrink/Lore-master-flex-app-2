@@ -250,9 +250,41 @@ fun UniversalExporterModal(
                     }
                 }
 
-                // Export Actions
+                // Export Actions & Compatibility Receipt
                 val pending = uiState.pendingUniversalExport
                 if (pending != null && pending.target == selectedTarget) {
+                    val receipt = pending.receipt
+                    Surface(
+                        color = ObsidianElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, IrisLight.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Compatibility Receipt • ${receipt.targetFormatName}", style = MaterialTheme.typography.titleSmall, color = LuminaCyan)
+                            }
+                            Text("Total Entries: ${receipt.totalEntries}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            if (receipt.preservedFields.isNotEmpty()) {
+                                Text("✓ Preserved: ${receipt.preservedFields.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = EmeraldSuccess)
+                            }
+                            if (receipt.convertedEnums.isNotEmpty()) {
+                                Text("⇄ Converted: ${receipt.convertedEnums.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall, color = LuminaGold)
+                            }
+                            if (receipt.retainedRawExtensions.isNotEmpty()) {
+                                Text("🛡 Retained Extensions: ${receipt.retainedRawExtensions.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = IrisLight)
+                            }
+                            if (receipt.unsupportedTargetMechanics.isNotEmpty()) {
+                                Text("⚠ Advisory: ${receipt.unsupportedTargetMechanics.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+                            }
+                            if (receipt.warnings.isNotEmpty()) {
+                                Text("! Warnings: ${receipt.warnings.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+                            }
+                        }
+                    }
+
                     Surface(
                         color = ObsidianAbyss,
                         shape = RoundedCornerShape(8.dp),

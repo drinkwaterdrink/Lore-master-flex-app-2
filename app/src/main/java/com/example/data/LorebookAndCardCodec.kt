@@ -14,6 +14,7 @@ import com.example.model.CharacterCardV2
 import com.example.model.CharxAssetDescriptor
 import com.example.model.CharxExpressionAsset
 import com.example.model.ConfigRecommendation
+import com.example.model.CustomForgeModule
 import com.example.model.EntryTemplateType
 import com.example.model.ForgeBlueprint
 import com.example.model.ForgeConfig
@@ -297,7 +298,10 @@ object LorebookAndCardCodec {
         put("role", entry.role)
 
         // CCV3 & SillyTavern `extensions` block (required for `convertCharacterBook` in ST and vendor round-trip)
-        put("extensions", JSONObject().apply {
+        val mergedEntryExtensions = runCatching {
+            if (entry.rawExtensionsJson.isNotBlank()) JSONObject(entry.rawExtensionsJson) else JSONObject()
+        }.getOrDefault(JSONObject())
+        put("extensions", mergedEntryExtensions.apply {
             put("position", entry.position)
             put("selectiveLogic", stSelectiveCode)
             put("lumiverse_selective_logic", entry.selectiveLogic)
@@ -335,6 +339,7 @@ object LorebookAndCardCodec {
         put("sceneEventType", entry.sceneEventType)
         put("sceneSeverity", entry.sceneSeverity)
         put("activeInstructionEnabled", entry.activeInstructionEnabled)
+        put("rawExtensionsJson", entry.rawExtensionsJson)
     }
 
     fun entryFromJson(obj: JSONObject, fallbackUid: Int): STEntry {
@@ -459,7 +464,8 @@ object LorebookAndCardCodec {
             role = resolvedRole,
             sceneEventType = loreMasterExt?.optString("sceneEventType", obj.optString("sceneEventType", "")) ?: obj.optString("sceneEventType", ""),
             sceneSeverity = loreMasterExt?.optString("sceneSeverity", obj.optString("sceneSeverity", "")) ?: obj.optString("sceneSeverity", ""),
-            activeInstructionEnabled = loreMasterExt?.optBoolean("activeInstructionEnabled", obj.optBoolean("activeInstructionEnabled", false)) ?: obj.optBoolean("activeInstructionEnabled", false)
+            activeInstructionEnabled = loreMasterExt?.optBoolean("activeInstructionEnabled", obj.optBoolean("activeInstructionEnabled", false)) ?: obj.optBoolean("activeInstructionEnabled", false),
+            rawExtensionsJson = ext?.toString() ?: obj.optString("rawExtensionsJson", "{}")
         )
     }
 
@@ -619,7 +625,11 @@ object LorebookAndCardCodec {
      * 4. `assets/icon/images/main.png` (Main avatar portrait PNG)
      * 5. `assets/emotion/images/<emotion>.png` (Expression sprite assets for each emotion)
      */
-    fun exportCharxArchiveBytes(card: CharacterCardV2, lorebook: STLorebookRoot? = null): ByteArray {
+    fun exportCharxArchiveBytes(
+        card: CharacterCardV2,
+        lorebook: STLorebookRoot? = null,
+        sourceImageBytes: ByteArray? = null
+    ): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zip ->
             // 1. card.json (CCV3)
@@ -645,13 +655,14 @@ object LorebookAndCardCodec {
                 zip.closeEntry()
             }
 
-            // 4. Main Avatar PNG in assets/icon/images/main.png
-            val avatarPngBytes = renderCharacterPortraitPng(
-                title = card.name,
-                subtitle = card.roleTitle,
-                badge = "CHARX • CCV3",
-                accentHex = card.lumiverseModules.uiThemeAccent
-            )
+            // 4. Main Avatar PNG in assets/icon/images/main.png (preserve original bytes when available, F-09)
+            val avatarPngBytes = sourceImageBytes?.let { cleanExistingCardMetadataFromPng(it) }
+                ?: renderCharacterPortraitPng(
+                    title = card.name,
+                    subtitle = card.roleTitle,
+                    badge = "CHARX • CCV3",
+                    accentHex = card.lumiverseModules.uiThemeAccent
+                )
             zip.putNextEntry(ZipEntry("assets/icon/images/main.png"))
             zip.write(avatarPngBytes)
             zip.closeEntry()
@@ -737,21 +748,64 @@ object LorebookAndCardCodec {
 
     /**
      * Generates a valid SillyTavern / Lumiverse PNG Character Card with embedded `tEXt` ("chara" AND "ccv3") base64 metadata chunks.
+     * Ensures any pre-existing metadata chunks are purified first so external platforms never read stale data (BUG-01).
      */
-    fun exportCharacterCardPngBytes(card: CharacterCardV2, lorebook: STLorebookRoot? = null): ByteArray {
+    fun exportCharacterCardPngBytes(
+        card: CharacterCardV2,
+        lorebook: STLorebookRoot? = null,
+        sourceImageBytes: ByteArray? = null
+    ): ByteArray {
         val jsonV2Payload = exportCharacterCardV2Json(card, lorebook, useCcv3Spec = false)
         val jsonV3Payload = exportCharacterCardV2Json(card, lorebook, useCcv3Spec = true)
         val base64Chara = Base64.encodeToString(jsonV2Payload.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
         val base64Ccv3 = Base64.encodeToString(jsonV3Payload.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
 
-        val rawPngBytes = renderCharacterPortraitPng(
+        val rawPngBytes = sourceImageBytes ?: renderCharacterPortraitPng(
             title = card.name,
             subtitle = card.roleTitle,
             badge = "CCV2 + CCV3 PNG",
             accentHex = card.avatarColorHex
         )
-        val withChara = injectPngTextChunk(rawPngBytes, "chara", base64Chara)
+        val purified = cleanExistingCardMetadataFromPng(rawPngBytes)
+        val withChara = injectPngTextChunk(purified, "chara", base64Chara)
         return injectPngTextChunk(withChara, "ccv3", base64Ccv3)
+    }
+
+    /**
+     * Strips pre-existing chara, ccv3, or character_book tEXt/zTXt/iTXt chunks from a PNG stream (BUG-01, F-09).
+     */
+    fun cleanExistingCardMetadataFromPng(pngBytes: ByteArray): ByteArray {
+        if (pngBytes.size < 8) return pngBytes
+        val out = ByteArrayOutputStream(pngBytes.size)
+        out.write(pngBytes, 0, 8) // write 8-byte PNG signature
+
+        var offset = 8
+        while (offset + 8 <= pngBytes.size) {
+            val length = ByteBuffer.wrap(pngBytes, offset, 4).int
+            if (length < 0 || offset + 12 + length > pngBytes.size) {
+                out.write(pngBytes, offset, pngBytes.size - offset)
+                break
+            }
+            val type = String(pngBytes, offset + 4, 4, StandardCharsets.US_ASCII)
+            var shouldDrop = false
+            if (type == "tEXt" || type == "zTXt" || type == "iTXt") {
+                val dataStart = offset + 8
+                var nullSep = dataStart
+                while (nullSep < dataStart + length && pngBytes[nullSep].toInt() != 0) {
+                    nullSep++
+                }
+                val keyword = String(pngBytes, dataStart, nullSep - dataStart, StandardCharsets.ISO_8859_1).trim().lowercase()
+                if (keyword == "chara" || keyword == "ccv3" || keyword == "character_book") {
+                    shouldDrop = true
+                }
+            }
+
+            if (!shouldDrop) {
+                out.write(pngBytes, offset, 12 + length)
+            }
+            offset += 12 + length
+        }
+        return out.toByteArray()
     }
 
     private fun injectPngTextChunk(pngBytes: ByteArray, keyword: String, text: String): ByteArray {
@@ -900,6 +954,51 @@ object LorebookAndCardCodec {
         return parseImportedJson(rawJson)
     }
 
+    /**
+     * Extracts raw portrait image bytes from an imported PNG card, CHARX archive, or polyglot bundle (F-09)
+     * so original artwork survives round-trip edits without canvas replacement.
+     */
+    fun extractImportedPortraitBytes(bytes: ByteArray, fileName: String): ByteArray? {
+        val zipOffset = findZipHeaderOffset(bytes)
+        if (zipOffset >= 0 && (fileName.endsWith(".charx", ignoreCase = true) ||
+                fileName.endsWith(".zip", ignoreCase = true) ||
+                zipOffset == 0 ||
+                zipOffset > 16)
+        ) {
+            var iconBytes: ByteArray? = null
+            runCatching {
+                ZipInputStream(ByteArrayInputStream(bytes, zipOffset, bytes.size - zipOffset)).use { zis ->
+                    var entry: ZipEntry? = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val name = entry.name.lowercase()
+                            if (name.endsWith("assets/icon/images/main.png") ||
+                                name.contains("assets/icon/") ||
+                                name == "icon.png" ||
+                                name == "main.png"
+                            ) {
+                                iconBytes = zis.readBytes()
+                                break
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            if (iconBytes != null && iconBytes!!.isNotEmpty()) {
+                return cleanExistingCardMetadataFromPng(iconBytes!!)
+            }
+            if (zipOffset > 16 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
+                return cleanExistingCardMetadataFromPng(bytes.copyOfRange(0, zipOffset))
+            }
+        }
+        if (bytes.size > 16 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
+            return cleanExistingCardMetadataFromPng(bytes)
+        }
+        return null
+    }
+
     private fun parseCharxZipSlice(bytes: ByteArray, offset: Int): Pair<STLorebookRoot?, CharacterCardV2?> {
         var cardJsonStr: String? = null
         var lumiverseModulesStr: String? = null
@@ -965,9 +1064,17 @@ object LorebookAndCardCodec {
             }
         }
 
-        // Merge any standalone lorebooks/*.json from the .charx bundle
+        // Merge any standalone lorebooks/*.json from the .charx bundle while deduplicating against card.json's character_book (F-10)
         if (extraLorebooks.isNotEmpty()) {
-            val combinedEntries = (parsedLorebook?.entries.orEmpty() + extraLorebooks.flatMap { it.entries })
+            val baseEntries = parsedLorebook?.entries.orEmpty()
+            val seenFingerprints = baseEntries.map { e ->
+                "${e.comment.trim().lowercase()}|${e.content.trim().hashCode()}"
+            }.toMutableSet()
+            val uniqueExtras = extraLorebooks.flatMap { it.entries }.filter { extra ->
+                val fp = "${extra.comment.trim().lowercase()}|${extra.content.trim().hashCode()}"
+                seenFingerprints.add(fp)
+            }
+            val combinedEntries = baseEntries + uniqueExtras
             val baseBook = parsedLorebook ?: extraLorebooks.first()
             parsedLorebook = baseBook.copy(entries = combinedEntries)
         }
@@ -1190,6 +1297,7 @@ object LorebookAndCardCodec {
         obj.put("tone", project.tone)
         obj.put("createdAt", project.createdAt)
         obj.put("updatedAt", project.updatedAt)
+        obj.put("revision", project.revision)
         obj.put("lorebook", JSONObject(exportLorebookV2Json(project.lorebook)))
 
         val cardsArr = JSONArray()
@@ -1226,6 +1334,7 @@ object LorebookAndCardCodec {
                 put("worldBookName", card.worldBookName)
                 put("talkativeness", card.talkativeness.toDouble())
                 put("rawExtensionsJson", card.rawExtensionsJson)
+                put("portraitAssetHash", card.portraitAssetHash)
                 val cardAssetsArr = JSONArray()
                 card.assets.forEach { a ->
                     cardAssetsArr.put(JSONObject().apply {
@@ -1284,6 +1393,17 @@ object LorebookAndCardCodec {
             put("sizePreset", cfg.sizePreset.name)
             put("maxTokenCap", cfg.maxTokenCap)
             put("enabledModules", JSONArray(cfg.enabledModules.map { it.name }))
+            val customModsArr = JSONArray()
+            cfg.customModules.forEach { cm ->
+                customModsArr.put(JSONObject().apply {
+                    put("id", cm.id)
+                    put("name", cm.name)
+                    put("description", cm.description)
+                    put("defaultType", cm.defaultType.name)
+                })
+            }
+            put("customModules", customModsArr)
+            put("enabledCustomModuleIds", JSONArray(cfg.enabledCustomModuleIds.toList()))
             put("enabledProcedural", JSONArray(cfg.enabledGenerators.map { it.name }))
             val toneObj = JSONObject()
             cfg.toneAxes.forEach { (k, v) -> toneObj.put(k, v) }
@@ -1347,9 +1467,31 @@ object LorebookAndCardCodec {
                         put("type", e.type.name)
                         put("importance", e.importance)
                         put("summary", e.summary)
+                        put("enabled", e.enabled)
                     })
                 }
                 put("extractedEntities", entArr)
+                val recArr = JSONArray()
+                dna.recommendations.forEach { r ->
+                    recArr.put(JSONObject().apply {
+                        put("id", r.id)
+                        put("title", r.title)
+                        put("rationale", r.rationale)
+                        put("impact", r.impact)
+                        r.moduleToEnable?.let { put("moduleToEnable", it.name) }
+                        if (r.modulesToDisable.isNotEmpty()) {
+                            put("modulesToDisable", JSONArray(r.modulesToDisable.map { it.name }))
+                        }
+                        r.recommendedModulesSet?.let { set ->
+                            put("recommendedModulesSet", JSONArray(set.map { it.name }))
+                        }
+                        r.recommendedSpeculativeMode?.let { put("recommendedSpeculativeMode", it.name) }
+                        r.sliderKey?.let { put("sliderKey", it) }
+                        r.sliderTargetValue?.let { put("sliderTargetValue", it) }
+                        put("selected", r.selected)
+                    })
+                }
+                put("recommendations", recArr)
             })
         }
 
@@ -1391,6 +1533,7 @@ object LorebookAndCardCodec {
                         put("id", p.id)
                         put("title", p.title)
                         put("module", p.module.name)
+                        if (!p.customModuleName.isNullOrBlank()) put("customModuleName", p.customModuleName)
                         put("templateType", p.templateType.name)
                         put("primaryKeys", JSONArray(p.primaryKeys))
                         put("secondaryKeys", JSONArray(p.secondaryKeys))
@@ -1417,6 +1560,7 @@ object LorebookAndCardCodec {
         val tone = obj.optString("tone", "Atmospheric")
         val createdAt = obj.optLong("createdAt", System.currentTimeMillis())
         val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+        val revision = obj.optLong("revision", 1L)
 
         val lorebookObj = obj.optJSONObject("lorebook")
         val lorebook = if (lorebookObj != null) {
@@ -1464,7 +1608,8 @@ object LorebookAndCardCodec {
                     depthPromptRole = c.optString("depthPromptRole", "system"),
                     worldBookName = c.optString("worldBookName", ""),
                     talkativeness = c.optDouble("talkativeness", 0.5).toFloat(),
-                    rawExtensionsJson = c.optString("rawExtensionsJson", "{}")
+                    rawExtensionsJson = c.optString("rawExtensionsJson", "{}"),
+                    portraitAssetHash = c.optString("portraitAssetHash", "")
                 )
                 val savedAssetsArr = c.optJSONArray("assets")
                 if (savedAssetsArr != null && savedAssetsArr.length() > 0) {
@@ -1576,6 +1721,29 @@ object LorebookAndCardCodec {
                 }.toSet()
             } else defaultCfg.enabledModules
 
+            val customModsArr = cObj.optJSONArray("customModules")
+            val customModules = if (customModsArr != null) {
+                (0 until customModsArr.length()).mapNotNull { idx ->
+                    val cmObj = customModsArr.optJSONObject(idx) ?: return@mapNotNull null
+                    val cmName = cmObj.optString("name", "").trim()
+                    if (cmName.isEmpty()) return@mapNotNull null
+                    val cmType = runCatching {
+                        EntryTemplateType.valueOf(cmObj.optString("defaultType", EntryTemplateType.CONCEPT.name))
+                    }.getOrDefault(EntryTemplateType.CONCEPT)
+                    CustomForgeModule(
+                        id = cmObj.optString("id", java.util.UUID.randomUUID().toString()),
+                        name = cmName,
+                        description = cmObj.optString("description", ""),
+                        defaultType = cmType
+                    )
+                }
+            } else defaultCfg.customModules
+
+            val enabledCustomIdsArr = cObj.optJSONArray("enabledCustomModuleIds")
+            val enabledCustomModuleIds = if (enabledCustomIdsArr != null) {
+                jsonArrStrings(enabledCustomIdsArr).toSet()
+            } else defaultCfg.enabledCustomModuleIds
+
             val procArr = cObj.optJSONArray("enabledProcedural")
             val procedurals = if (procArr != null) {
                 (0 until procArr.length()).mapNotNull { idx ->
@@ -1618,10 +1786,12 @@ object LorebookAndCardCodec {
                 sizePreset = preset,
                 maxTokenCap = cObj.optInt("maxTokenCap", 0),
                 enabledModules = modules,
+                customModules = customModules,
+                enabledCustomModuleIds = enabledCustomModuleIds,
                 enabledProcedural = procedurals,
                 enabledGenerators = procedurals,
                 toneAxes = tones,
-                castSize = npcCount.coerceAtLeast(1),
+                castSize = cObj.optInt("castSize", npcCount.coerceAtLeast(1)),
                 relationshipDensity = cObj.optString("relationshipDensity", defaultCfg.relationshipDensity),
                 secretDensity = cObj.optString("secretDensity", defaultCfg.secretDensity),
                 keyStrategy = cObj.optString("keyStrategy", defaultCfg.keyStrategy),
@@ -1668,9 +1838,57 @@ object LorebookAndCardCodec {
                             name = eo.optString("name"),
                             type = eType,
                             importance = eo.optString("importance", "MAJOR"),
-                            summary = eo.optString("summary", "")
+                            summary = eo.optString("summary", ""),
+                            enabled = eo.optBoolean("enabled", true)
                         )
                     )
+                }
+            }
+            val recArr = dObj.optJSONArray("recommendations")
+            val parsedRecs = mutableListOf<ConfigRecommendation>()
+            if (recArr != null && recArr.length() > 0) {
+                for (i in 0 until recArr.length()) {
+                    val ro = recArr.optJSONObject(i) ?: continue
+                    val modToEnable = ro.optString("moduleToEnable").takeIf { it.isNotBlank() }?.let {
+                        runCatching { ForgeModule.valueOf(it) }.getOrNull()
+                    }
+                    val modsToDisable = jsonArrStrings(ro.optJSONArray("modulesToDisable")).mapNotNull {
+                        runCatching { ForgeModule.valueOf(it) }.getOrNull()
+                    }.toSet()
+                    val recModSet = ro.optJSONArray("recommendedModulesSet")?.let { arr ->
+                        jsonArrStrings(arr).mapNotNull { runCatching { ForgeModule.valueOf(it) }.getOrNull() }.toSet()
+                    }
+                    val recSpecMode = ro.optString("recommendedSpeculativeMode").takeIf { it.isNotBlank() }?.let {
+                        runCatching { com.example.model.SpeculativeMode.valueOf(it) }.getOrNull()
+                    }
+                    val sliderK = ro.optString("sliderKey").takeIf { it.isNotBlank() }
+                    val sliderV = if (ro.has("sliderTargetValue")) ro.optInt("sliderTargetValue") else null
+                    val recTitle = ro.optString("title", "Configure Tailored Modules")
+                    parsedRecs.add(
+                        ConfigRecommendation(
+                            id = ro.optString("id").ifBlank { "rec_${i}_${recTitle.hashCode()}" },
+                            title = recTitle,
+                            rationale = ro.optString("rationale", ""),
+                            impact = ro.optString("impact", "HIGH"),
+                            moduleToEnable = modToEnable,
+                            modulesToDisable = modsToDisable,
+                            recommendedModulesSet = recModSet,
+                            recommendedSpeculativeMode = recSpecMode,
+                            sliderKey = sliderK,
+                            sliderTargetValue = sliderV,
+                            selected = ro.optBoolean("selected", true)
+                        )
+                    )
+                }
+            }
+            val finalRecommendations = parsedRecs.ifEmpty {
+                com.example.ai.GeminiLoreService.buildStoryTailoredRecommendations(
+                    archetype = wizardState.storyArchetype,
+                    rawText = wizardState.freeformScenario.ifBlank { wizardState.conflict },
+                    genre = wizardState.genre.ifBlank { genre },
+                    pillars = wizardState.storyPillars
+                ).mapIndexed { idx, r ->
+                    r.copy(id = "rec_${idx}_${r.title.hashCode()}")
                 }
             }
             WorldDnaAnalysis(
@@ -1693,14 +1911,7 @@ object LorebookAndCardCodec {
                 extractedEntities = entities,
                 narrativeHooks = jsonArrStrings(dObj.optJSONArray("narrativeHooks")),
                 missingPillars = jsonArrStrings(dObj.optJSONArray("missingPillars")),
-                recommendations = listOf(
-                    ConfigRecommendation(
-                        title = "Enable Lexicon & Dynamic Triggers",
-                        rationale = "Adds authentic cultural idioms and active '{{char}} will instantly' behavioral hooks.",
-                        impact = "HIGH",
-                        moduleToEnable = ForgeModule.LEXICON
-                    )
-                )
+                recommendations = finalRecommendations
             )
         } else if (id == "universe-vaelis-synod") {
             StarterUniverseSeeds.createDefaultUniverses().firstOrNull()?.dnaAnalysis
@@ -1723,6 +1934,7 @@ object LorebookAndCardCodec {
                             id = po.optString("id", "plan_$i"),
                             title = po.optString("title"),
                             module = mod,
+                            customModuleName = po.optString("customModuleName", "").takeIf { it.isNotBlank() },
                             templateType = tpl,
                             primaryKeys = jsonArrStrings(po.optJSONArray("primaryKeys")),
                             secondaryKeys = jsonArrStrings(po.optJSONArray("secondaryKeys")),
@@ -1786,6 +1998,7 @@ object LorebookAndCardCodec {
             tone = tone,
             createdAt = createdAt,
             updatedAt = updatedAt,
+            revision = revision,
             lorebook = lorebook,
             characterCards = cards,
             wizardState = wizardState,

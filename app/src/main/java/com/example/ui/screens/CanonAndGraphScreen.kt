@@ -206,24 +206,35 @@ fun CanonAndGraphScreen(
     val totalHealthIssues = issues.size + recursionAlerts.size
 
     // Grouped Fix Queues for Step-by-Step Guided Health Dashboard
-    val identityAndFormatIssues = remember(issues) {
-        issues.filter { issue ->
-            issue.category !in setOf(
-                IssueCategory.BROAD_KEY,
-                IssueCategory.NO_KEYWORDS,
-                IssueCategory.DUPLICATE_ENTRY,
-                IssueCategory.ORPHAN_ENTRY
-            )
-        }
-    }
-    val keyHygieneIssues = remember(issues) {
+    val deepAuditIssues = remember(issues) {
         issues.filter { issue ->
             issue.category in setOf(
-                IssueCategory.BROAD_KEY,
-                IssueCategory.NO_KEYWORDS,
-                IssueCategory.DUPLICATE_ENTRY,
-                IssueCategory.ORPHAN_ENTRY
-            )
+                IssueCategory.CONTRADICTION,
+                IssueCategory.REDUNDANT_ENTRY,
+                IssueCategory.MISCATEGORIZED_TAG
+            ) || issue.isAiDetected
+        }
+    }
+    val identityAndFormatIssues = remember(issues, deepAuditIssues) {
+        issues.filter { issue ->
+            issue !in deepAuditIssues &&
+                issue.category !in setOf(
+                    IssueCategory.BROAD_KEY,
+                    IssueCategory.NO_KEYWORDS,
+                    IssueCategory.DUPLICATE_ENTRY,
+                    IssueCategory.ORPHAN_ENTRY
+                )
+        }
+    }
+    val keyHygieneIssues = remember(issues, deepAuditIssues) {
+        issues.filter { issue ->
+            issue !in deepAuditIssues &&
+                issue.category in setOf(
+                    IssueCategory.BROAD_KEY,
+                    IssueCategory.NO_KEYWORDS,
+                    IssueCategory.DUPLICATE_ENTRY,
+                    IssueCategory.ORPHAN_ENTRY
+                )
         }
     }
 
@@ -231,6 +242,7 @@ fun CanonAndGraphScreen(
     var activeWorkspaceSection by remember { mutableStateOf("GRAPH") } // "GRAPH", "AUDIT", "BUDGET", "ALL"
 
     // Step-by-Step Expandable Queue States (auto-expand steps that have actionable items)
+    var step0Expanded by remember(deepAuditIssues.size) { mutableStateOf(deepAuditIssues.isNotEmpty()) }
     var step1Expanded by remember(recursionAlerts.size) { mutableStateOf(recursionAlerts.isNotEmpty()) }
     var step2Expanded by remember(identityAndFormatIssues.size) { mutableStateOf(identityAndFormatIssues.isNotEmpty()) }
     var step3Expanded by remember(keyHygieneIssues.size) { mutableStateOf(keyHygieneIssues.isNotEmpty()) }
@@ -452,13 +464,127 @@ fun CanonAndGraphScreen(
                         Icon(Icons.Default.CheckCircle, contentDescription = "Clean Canon", tint = EmeraldSuccess)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "100% Healthy! Zero circular recursion loops, anonymous entries, keyword blind spots, or unlinked mentions detected.",
+                            text = "100% Healthy! Zero circular recursion loops, contradictions, redundant entries, miscategorized tags, or unlinked mentions detected.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = EmeraldSuccess
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
+
+                // -----------------------------------------------------------------
+                // AI DEEP AUDITOR ("THE DOCTOR") SCANNER BAR + STEP 0 QUEUE
+                // -----------------------------------------------------------------
+                Surface(
+                    color = ObsidianAbyss,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, IrisPrimary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI DEEP AUDITOR (\"THE DOCTOR\")",
+                                style = InstrumentTypeScale.MonoBadge,
+                                color = IrisLight
+                            )
+                            Text(
+                                text = "Scans your lorebook using your AI Auditor system prompt for lore contradictions, redundant/duplicate entries, miscategorized [NPC] module tags, and bad trigger keys.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Button(
+                            onClick = viewModel::runAiDeepAuditScan,
+                            enabled = !uiState.isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentCopper),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("run_ai_deep_audit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Security,
+                                contentDescription = "Run AI Deep Audit",
+                                tint = ObsidianAbyss,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (uiState.isBusy) "Scanning..." else "Run AI Deep Audit",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ObsidianAbyss,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                GuidedAuditStepQueueCard(
+                    stepNumber = 0,
+                    title = "AI Deep Audit: Contradictions, Redundancies & Module Tags",
+                    subtitle = "Resolves conflicting world rules/lore, merges or deletes duplicate entries, and fixes non-persons miscategorized in [NPC]",
+                    issueCount = deepAuditIssues.size,
+                    accentColor = if (deepAuditIssues.isEmpty()) EmeraldSuccess else RoseError,
+                    expanded = step0Expanded,
+                    onToggleExpand = { step0Expanded = !step0Expanded }
+                ) {
+                    if (deepAuditIssues.isEmpty()) {
+                        Text(
+                            text = "✓ Passed — No lore contradictions, duplicate/redundant entries, or miscategorized [NPC] module tags detected. Tap 'Run AI Deep Audit' above to run a full semantic scan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldSuccess
+                        )
+                    } else {
+                        deepAuditIssues.forEach { issue ->
+                            val (beforeSnap, afterSnap) = remember(project, issue) {
+                                CrossRefAndAuditEngine.buildIssueDiffPreview(project, issue)
+                            }
+                            val rationale = remember(issue) {
+                                CrossRefAndAuditEngine.explainCanonIssueRationale(issue)
+                            }
+                            val sevColor = when (issue.severity) {
+                                IssueSeverity.CRITICAL -> RoseError
+                                IssueSeverity.MAJOR -> AmberWarning
+                                IssueSeverity.MINOR -> LuminaCyan
+                            }
+                            CanonIssueItemCard(
+                                issue = issue,
+                                whyItMatters = rationale,
+                                beforeSnapshot = beforeSnap,
+                                afterSnapshot = afterSnap,
+                                onRepair = { viewModel.repairSingleCanonIssue(issue) },
+                                onDeleteRedundant = if (issue.category == IssueCategory.REDUNDANT_ENTRY || issue.autoFixAction == "MERGE_REDUNDANT_ENTRIES") {
+                                    { viewModel.deleteRedundantAuditEntry(issue) }
+                                } else null,
+                                onPreviewDiff = {
+                                    activeDiffPreview = FixDiffPreviewState(
+                                        title = issue.targetTitle,
+                                        badgeLabel = "AI AUDIT • ${issue.severity.label.uppercase()} • ${issue.category.label}",
+                                        badgeColor = sevColor,
+                                        description = issue.description,
+                                        proposedSummary = issue.proposedFixSummary,
+                                        whyItMatters = rationale,
+                                        beforeSnapshot = beforeSnap,
+                                        afterSnapshot = afterSnap,
+                                        entryUidToOpenInCodex = issue.entryUid,
+                                        cardIdToOpenInCodex = issue.cardId,
+                                        onApplyFix = { viewModel.repairSingleCanonIssue(issue) }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // -----------------------------------------------------------------
                 // STEP 1 QUEUE: RECURSION & LOOP SAFETY
@@ -2053,6 +2179,7 @@ private fun CanonIssueItemCard(
     beforeSnapshot: String,
     afterSnapshot: String,
     onRepair: () -> Unit,
+    onDeleteRedundant: (() -> Unit)? = null,
     onPreviewDiff: () -> Unit
 ) {
     var showInlineDiff by remember { mutableStateOf(false) }
@@ -2060,6 +2187,14 @@ private fun CanonIssueItemCard(
         IssueSeverity.CRITICAL -> RoseError
         IssueSeverity.MAJOR -> AmberWarning
         IssueSeverity.MINOR -> LuminaCyan
+    }
+    val primaryActionLabel = when (issue.autoFixAction) {
+        "MERGE_REDUNDANT_ENTRIES" -> "Merge Entries"
+        "DELETE_REDUNDANT_ENTRY" -> "Delete Duplicate"
+        "FIX_MODULE_TAG_GROUP" -> "Fix Tag & Group"
+        "RESOLVE_CONTRADICTION" -> "Resolve Conflict"
+        "REPAIR_AI_KEYWORDS" -> "Repair Keys"
+        else -> "Auto-Fix"
     }
     Surface(
         color = ObsidianElevated,
@@ -2073,17 +2208,36 @@ private fun CanonIssueItemCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Surface(
-                color = sevColor.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(6.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${issue.severity.label.uppercase()} • ${issue.category.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = sevColor,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                )
+                Surface(
+                    color = sevColor.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "${issue.severity.label.uppercase()} • ${issue.category.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = sevColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                if (issue.isAiDetected) {
+                    Surface(
+                        color = IrisPrimary.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "AI AUDITOR",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = IrisLight,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
 
             Text(
@@ -2116,11 +2270,24 @@ private fun CanonIssueItemCard(
                 Button(
                     onClick = onRepair,
                     colors = ButtonDefaults.buttonColors(containerColor = sevColor),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("repair_canon_issue_${issue.id}")
                 ) {
                     Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = ObsidianAbyss, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Auto-Fix", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = ObsidianAbyss)
+                    Text(primaryActionLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = ObsidianAbyss)
+                }
+                if (onDeleteRedundant != null) {
+                    OutlinedButton(
+                        onClick = onDeleteRedundant,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, RoseError.copy(alpha = 0.65f)),
+                        modifier = Modifier.testTag("delete_redundant_issue_${issue.id}")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, tint = RoseError, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Delete Duplicate", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RoseError)
+                    }
                 }
                 OutlinedButton(
                     onClick = onPreviewDiff,
