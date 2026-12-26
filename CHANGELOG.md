@@ -1,0 +1,73 @@
+# Changelog
+
+All notable changes to **LoreMaster Flex** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+---
+
+## [Unreleased]
+
+### Added
+- Created comprehensive GitHub `README.md` covering all 9 Workspace Stations, Live World Architect AI, standalone BYOK provider setup, supported import/export formats, large-lorebook architecture, and Android APK installation/update guidance.
+- Created `CHANGELOG.md` to track all future features, fixes, and releases.
+
+---
+
+## [1.0.2] - 2026-12-26
+
+### Fixed
+- **Android In-Place APK Updates ("App not installed"):**
+  - Updated `app/build.gradle.kts` so `versionCode` and `versionName` accept monotonic CI build numbers via `APP_VERSION_CODE` and `APP_VERSION_NAME` (defaulting to `versionCode = 2`, `versionName = "1.0.2"` instead of remaining stuck at `1`).
+  - Hardened `.github/workflows/release-apk.yml` to assign monotonically increasing versions (`100 + github.run_number`), consistently reuse a persistent signing keystore (preferring `RELEASE_KEYSTORE_BASE64` secret → repository `debug.keystore.base64` → cached CI keystore via `actions/cache@v4`), and publish the signing certificate's **SHA-256 fingerprint** in GitHub Release notes.
+- **Standalone APK BYOK Independence (`Default FirebaseApp is not initialized`):**
+  - Decoupled all BYOK AI providers (**NanoGPT**, **OpenRouter**, **Google Gemini Direct API Key**, and **Custom OpenAI-Compatible**) from Firebase initialization by converting eager `firebaseModel` parameters in `GeminiLoreService.executeModelCall` to lazy providers across all 13 call sites.
+  - Added safe `isFirebaseAvailable()` guards in `AppCheckHelper` so standalone APKs without `google-services.json` never attempt Firebase/App Check initialization.
+  - Auto-selected the first configured BYOK profile on startup in standalone builds and displayed a clear standalone status banner in the AI Connection Profiles modal.
+  - Replaced OpenRouter `HTTP-Referer` header with `https://loremasterflex.app`.
+  - Fixed squished/vertically wrapped context-length badges (`1048k ctx`) on long NanoGPT/OpenRouter model IDs in the model selector list.
+
+### Performance
+- **Large Lorebook Freeze & 15-Second ANR Fix (190–250+ Entries):**
+  - Replaced unbounded `O(N!)` recursive DFS in `RecursionLinterEngine.findChains` with a depth-bounded, budget-capped traversal and single-pass adjacency map (`O(1)` circular lookup).
+  - Replaced repeated per-call `Regex` compilations with zero-allocation whole-phrase keyword matchers across `RecursionLinterEngine`, `CrossRefAndAuditEngine`, and `ActivationSimulatorEngine`.
+  - Precomputed normalized subjects and key sets (`O(N)`) in `GeminiLoreService.synthesizeSmartDeepAuditIssues`.
+  - Moved `ProjectSaveCoordinator` JSON serialization and file I/O off the main thread onto `Dispatchers.IO`, eliminating redundant double-serialization and duplicate writes.
+  - Moved Room flow mapping (`UniverseDatabase`), ViewModel audit/simulation/project-switch pipelines (`LoreMasterViewModel`), emergency snapshot loading, and Trace recursion graph building (`CanonAndGraphScreen`, `RecursionGraphScreen`) onto background `Dispatchers.Default` / `Dispatchers.IO` workers with revision deduplication.
+
+### Added
+- Unit tests in `ExampleUnitTest` verifying:
+  - 250-entry dense cyclic/cascading lorebook stress-testing completes rapidly without hangs.
+  - Standalone BYOK profiles execute without initializing or requiring `FirebaseApp`.
+
+---
+
+## [1.0.1] - 2026-12-26
+
+### Added
+- **GitHub Actions APK Release Pipeline (`.github/workflows/release-apk.yml`):** Automated Android APK builds on push to `main`/`master`, version tags (`v*`), and manual `workflow_dispatch`, publishing installable APKs to GitHub Releases.
+- **Universal Import Improvements:**
+  - Support for importing as a **New World** or **Merging into Active World**.
+  - Support for UTF-8 BOM stripping, top-level JSON arrays, full `UniverseProject` JSON backups, Lumiverse Databank Markdown (`.md`), and PNG Character Cards with raw or zlib-compressed `iTXt` chunks.
+  - Android Storage Access Framework (SAF) display name resolution and async `Dispatchers.IO` file reading.
+
+### Fixed
+- Fixed broken **Import** button on the `01 Worlds` Vault screen.
+- Fixed dead **Architect** button on the Vault screen.
+- Fixed `+ + New` double-plus button label (renamed to `New World`), Vault header button overlap, and singular `1 entry` pluralization.
+- Fixed `InstrumentActionButton` minimum `48.dp` touch target height, Light/Dark theme consistency in the Universal Exporter modal, and `.md` export MIME type.
+
+---
+
+## [1.0.0] - 2026-12-25
+
+### Added
+- **Stage 1 Unified Core Entities:** Replaced legacy Canon Lock chips in AI Forge Stage 1 with a unified **Core Entities** list alongside **Story Pillars** and *"Flesh Out My Idea"* vs. *"Quick Idea Spark"* expansion modes.
+- **Prompt Studio (5 Editable Stage System Prompts):** Built-in tailored system prompts with an in-app editor and reset controls for **Seed Reader**, **Blueprint Architect**, **Batch Forger**, **AI Auditor**, and **Canon Expander**.
+- **AI Deep Auditor & One-Tap Repairs (`07 Trace`):**
+  - Flags lore contradictions and timeline/rule conflicts.
+  - Detects duplicate or redundant entries with merge/delete repair actions.
+  - Identifies and repairs miscategorized module tags and inclusion groups (e.g., non-NPCs placed in NPC groups).
+  - Audits weak trigger keywords and missing cross-links with one-tap repair previews.
+- **Clean Separation of Trace vs. Canon Expander:** Consolidated contradictions, redundancies, tag repairs, and trigger hygiene into **07 Trace (AI Audit)** while dedicating **06 Canon Expander** exclusively to discovering and filling new worldbuilding lore gaps.
+- **Core 9-Station Workspace:** `01 Worlds`, `02 Workbench`, `03 Codex`, `04 Create`, `05 AI Forge`, `06 Canon Expander`, `07 Trace`, `08 Test lab`, `09 Settings`, and floating `Live World Architect` AI assistant.
