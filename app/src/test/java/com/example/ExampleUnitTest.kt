@@ -804,6 +804,83 @@ class ExampleUnitTest {
         assertEquals("Duplicate entry should be removed after merge", 1, remainingDoorEntries.size)
         assertTrue("Merged entry should combine unique lore details", remainingDoorEntries.first().content.contains("three bronze keys"))
     }
+
+    @Test
+    fun `Universal importer parses BOM JSON arrays, UniverseProject backups, Markdown databanks, and PNG iTXt cards`() {
+        // 1. UTF-8 BOM + top-level JSONArray + comma-separated keys string
+        val bomArrayJson = "\uFEFF" + """
+            [
+              {
+                "id": "401",
+                "comment": "[Locations] The Clockwork Cistern",
+                "keys": "Clockwork Cistern, lower cistern",
+                "content": "----\nA submerged brass reservoir beneath the abbey."
+              }
+            ]
+        """.trimIndent()
+        val (arrBook, arrCard) = LorebookAndCardCodec.importUniversalBytes(
+            bomArrayJson.toByteArray(Charsets.UTF_8),
+            "clockwork_cistern_array.json"
+        )
+        assertNotNull(arrBook)
+        assertEquals(null, arrCard)
+        assertEquals(1, arrBook!!.entries.size)
+        assertEquals(401, arrBook.entries.first().uid)
+        assertEquals(listOf("Clockwork Cistern", "lower cistern"), arrBook.entries.first().key)
+
+        // 2. Full UniverseProject JSON backup round-trip through universal importer
+        val sampleProject = StarterUniverseSeeds.createDefaultUniverses().first()
+        val serializedProject = LorebookAndCardCodec.serializeProject(sampleProject)
+        val (backupBook, backupCard) = LorebookAndCardCodec.importUniversalBytes(
+            serializedProject.toByteArray(Charsets.UTF_8),
+            "full_world_backup.json"
+        )
+        assertNotNull(backupBook)
+        assertEquals(sampleProject.lorebook.entries.size, backupBook!!.entries.size)
+        if (sampleProject.characterCards.isNotEmpty()) {
+            assertNotNull(backupCard)
+        }
+
+        // 3. Lumiverse Databank Markdown import
+        val mdExport = UniversalExporter.export(sampleProject.lorebook, UniversalExportTarget.LUMIVERSE_DATABANK_MD)
+        val (mdBook, _) = LorebookAndCardCodec.importUniversalBytes(
+            mdExport.payloadString.toByteArray(Charsets.UTF_8),
+            mdExport.fileName
+        )
+        assertNotNull(mdBook)
+        assertTrue("Expected Markdown Databank entries to import", mdBook!!.entries.isNotEmpty())
+
+        // 4. PNG iTXt chunk extraction (CCV3 Base64 payload)
+        val cardJson = """{"spec":"chara_card_v3","data":{"name":"Lady Evelina","first_mes":"Welcome to the conservatory.","description":"Botanist of forbidden glasshouses."}}"""
+        val b64 = java.util.Base64.getEncoder().encodeToString(cardJson.toByteArray(Charsets.UTF_8))
+        val itxtData = java.io.ByteArrayOutputStream().apply {
+            write("ccv3".toByteArray(Charsets.ISO_8859_1))
+            write(0) // null after keyword
+            write(0) // compressionFlag = 0 (uncompressed)
+            write(0) // compressionMethod = 0
+            write(0) // empty language tag
+            write(0) // empty translated keyword
+            write(b64.toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+        val fakePng = java.io.ByteArrayOutputStream().apply {
+            // PNG signature
+            write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            // iTXt chunk
+            write(java.nio.ByteBuffer.allocate(4).putInt(itxtData.size).array())
+            write("iTXt".toByteArray(Charsets.US_ASCII))
+            write(itxtData)
+            write(byteArrayOf(0, 0, 0, 0)) // dummy CRC
+            // IEND chunk
+            write(byteArrayOf(0, 0, 0, 0))
+            write("IEND".toByteArray(Charsets.US_ASCII))
+            write(byteArrayOf(0, 0, 0, 0))
+        }.toByteArray()
+
+        val (_, pngCard) = LorebookAndCardCodec.importUniversalBytes(fakePng, "evelina.png")
+        assertNotNull("Expected PNG iTXt card to be extracted", pngCard)
+        assertEquals("Lady Evelina", pngCard!!.name)
+    }
 }
+
 
 

@@ -50,6 +50,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.zip.CRC32
+import java.util.zip.InflaterInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -347,6 +348,15 @@ object LorebookAndCardCodec {
             if (arr == null) return emptyList()
             return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
         }
+        fun extractKeyList(primaryField: String, altField: String): List<String> {
+            val arr = obj.optJSONArray(primaryField) ?: obj.optJSONArray(altField)
+            if (arr != null) return jsonArrayToStrings(arr)
+            val rawStr = obj.optString(primaryField, "").ifBlank { obj.optString(altField, "") }
+            if (rawStr.isNotBlank() && !rawStr.trimStart().startsWith("[")) {
+                return rawStr.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            return emptyList()
+        }
         val ext = obj.optJSONObject("extensions")
         val loreMasterExt = ext?.optJSONObject("loreMaster")
         val filterObj = obj.optJSONObject("characterFilter") ?: ext?.optJSONObject("character_filter")
@@ -416,10 +426,17 @@ object LorebookAndCardCodec {
             else -> 100
         }
 
+        val resolvedUid = when {
+            obj.has("uid") && obj.opt("uid") is Number -> obj.optInt("uid", fallbackUid)
+            obj.has("uid") -> obj.optString("uid").toIntOrNull() ?: fallbackUid
+            obj.has("id") && obj.opt("id") is Number -> obj.optInt("id", fallbackUid)
+            obj.has("id") -> obj.optString("id").toIntOrNull() ?: fallbackUid
+            else -> fallbackUid
+        }
         return STEntry(
-            uid = obj.optInt("uid", obj.optInt("id", fallbackUid)),
-            key = jsonArrayToStrings(obj.optJSONArray("key") ?: obj.optJSONArray("keys")),
-            keysecondary = jsonArrayToStrings(obj.optJSONArray("keysecondary") ?: obj.optJSONArray("secondary_keys")),
+            uid = resolvedUid,
+            key = extractKeyList("key", "keys"),
+            keysecondary = extractKeyList("keysecondary", "secondary_keys"),
             content = obj.optString("content", ""),
             comment = obj.optString("comment", obj.optString("name", "Imported Entry")),
             probability = obj.optInt("probability", ext?.optInt("probability", 100) ?: 100),
@@ -846,8 +863,16 @@ object LorebookAndCardCodec {
         return -1
     }
 
+    private fun decodeBase64Safe(raw: String): ByteArray {
+        val cleaned = raw.replace(Regex("""\s+"""), "")
+        return runCatching { Base64.decode(cleaned, Base64.DEFAULT) }
+            .recoverCatching { java.util.Base64.getDecoder().decode(cleaned) }
+            .getOrElse { throw IllegalArgumentException("Invalid Base64 metadata payload in PNG card.") }
+    }
+
     /**
-     * Extracts embedded `ccv3` or `chara` JSON from a PNG Character Card's `tEXt` chunk.
+     * Extracts embedded `ccv3` or `chara` JSON from a PNG Character Card's `tEXt` or `iTXt` chunk
+     * (supporting both uncompressed and zlib-compressed iTXt chunks).
      */
     fun extractCharaJsonFromPng(pngBytes: ByteArray): String? {
         if (pngBytes.size < 16) return null
@@ -857,23 +882,51 @@ object LorebookAndCardCodec {
             val length = ByteBuffer.wrap(pngBytes, offset, 4).int
             if (length < 0 || offset + 12 + length > pngBytes.size) break
             val type = String(pngBytes, offset + 4, 4, StandardCharsets.US_ASCII)
+            val dataStart = offset + 8
+            val dataEnd = dataStart + length
             if (type == "tEXt") {
-                val dataStart = offset + 8
                 var nullSep = dataStart
-                while (nullSep < dataStart + length && pngBytes[nullSep].toInt() != 0) {
+                while (nullSep < dataEnd && pngBytes[nullSep].toInt() != 0) {
                     nullSep++
                 }
                 val keyword = String(pngBytes, dataStart, nullSep - dataStart, StandardCharsets.ISO_8859_1)
-                if (keyword.equals("ccv3", ignoreCase = true) || keyword.equals("chara", ignoreCase = true)) {
-                    val base64Str = String(
-                        pngBytes,
-                        nullSep + 1,
-                        (dataStart + length) - (nullSep + 1),
-                        StandardCharsets.ISO_8859_1
-                    )
-                    val decoded = String(Base64.decode(base64Str.trim(), Base64.DEFAULT), StandardCharsets.UTF_8)
+                if ((keyword.equals("ccv3", ignoreCase = true) || keyword.equals("chara", ignoreCase = true)) && nullSep + 1 < dataEnd) {
+                    val rawPayload = String(pngBytes, nullSep + 1, dataEnd - (nullSep + 1), StandardCharsets.ISO_8859_1).trim()
+                    val decoded = if (rawPayload.startsWith("{")) rawPayload else {
+                        String(decodeBase64Safe(rawPayload), StandardCharsets.UTF_8)
+                    }
                     if (keyword.equals("ccv3", ignoreCase = true)) return decoded
                     fallbackChara = decoded
+                }
+            } else if (type == "iTXt") {
+                var idx = dataStart
+                while (idx < dataEnd && pngBytes[idx].toInt() != 0) idx++
+                val keyword = String(pngBytes, dataStart, idx - dataStart, StandardCharsets.ISO_8859_1)
+                if ((keyword.equals("ccv3", ignoreCase = true) || keyword.equals("chara", ignoreCase = true)) && idx + 3 < dataEnd) {
+                    val compressionFlag = pngBytes[idx + 1].toInt() and 0xFF
+                    // Skip null + compressionFlag + compressionMethod
+                    idx += 3
+                    // Skip language tag (null-terminated)
+                    while (idx < dataEnd && pngBytes[idx].toInt() != 0) idx++
+                    idx++
+                    // Skip translated keyword (null-terminated)
+                    while (idx < dataEnd && pngBytes[idx].toInt() != 0) idx++
+                    idx++
+                    if (idx < dataEnd) {
+                        val payloadBytes = if (compressionFlag == 1) {
+                            runCatching {
+                                InflaterInputStream(ByteArrayInputStream(pngBytes, idx, dataEnd - idx)).use { it.readBytes() }
+                            }.getOrElse { pngBytes.copyOfRange(idx, dataEnd) }
+                        } else {
+                            pngBytes.copyOfRange(idx, dataEnd)
+                        }
+                        val rawPayload = String(payloadBytes, StandardCharsets.UTF_8).trim()
+                        val decoded = if (rawPayload.startsWith("{")) rawPayload else {
+                            String(decodeBase64Safe(rawPayload), StandardCharsets.UTF_8)
+                        }
+                        if (keyword.equals("ccv3", ignoreCase = true)) return decoded
+                        fallbackChara = decoded
+                    }
                 }
             }
             offset += 12 + length
@@ -941,17 +994,28 @@ object LorebookAndCardCodec {
             }
         }
 
-        // Check PNG tEXt chunk
+        // Check PNG tEXt / iTXt chunk
         if (fileName.endsWith(".png", ignoreCase = true) ||
             (bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte())
         ) {
             val extractedJson = extractCharaJsonFromPng(bytes)
                 ?: throw IllegalArgumentException("PNG file does not contain an embedded 'ccv3' or 'chara' chunk or CHARX polyglot archive.")
-            return parseImportedJson(extractedJson)
+            return parseImportedJson(extractedJson, fileName)
         }
 
-        val rawJson = String(bytes, StandardCharsets.UTF_8)
-        return parseImportedJson(rawJson)
+        val rawText = String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
+        if (rawText.isBlank()) {
+            throw IllegalArgumentException("Selected file '$fileName' is empty.")
+        }
+
+        // Check Markdown Databank (.md / .txt)
+        if ((fileName.endsWith(".md", ignoreCase = true) || fileName.endsWith(".txt", ignoreCase = true)) &&
+            !rawText.startsWith("{") && !rawText.startsWith("[")
+        ) {
+            return parseMarkdownLorebook(rawText, fileName) to null
+        }
+
+        return parseImportedJson(rawText, fileName)
     }
 
     /**
@@ -1018,10 +1082,14 @@ object LorebookAndCardCodec {
                         entryName.equals("lumiverse_modules.json", ignoreCase = true) || entryName.endsWith("/lumiverse_modules.json", ignoreCase = true) -> {
                             lumiverseModulesStr = String(entryBytes, StandardCharsets.UTF_8)
                         }
-                        entryName.startsWith("lorebooks/", ignoreCase = true) && entryName.endsWith(".json", ignoreCase = true) -> {
+                        entryName.endsWith(".json", ignoreCase = true) &&
+                            !entryName.equals("manifest.json", ignoreCase = true) -> {
                             runCatching {
-                                val bookObj = JSONObject(String(entryBytes, StandardCharsets.UTF_8))
-                                extraLorebooks.add(parseLorebookObject(bookObj, entryName.substringAfterLast("/").removeSuffix(".json")))
+                                val text = String(entryBytes, StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
+                                val (book, _) = parseImportedJson(text, entryName)
+                                if (book != null && book.entries.isNotEmpty()) {
+                                    extraLorebooks.add(book)
+                                }
                             }
                         }
                         entryName.contains("assets/emotion/", ignoreCase = true) || entryName.contains("expressions/", ignoreCase = true) -> {
@@ -1152,10 +1220,45 @@ object LorebookAndCardCodec {
     }
 
     /**
-     * Universal JSON parser that handles SillyTavern V2 Lorebook JSON OR Character Card V2/V3 JSON.
+     * Universal JSON parser that handles:
+     * - Character Card V2/V3 JSON (`chara_card_v3`, `chara_card_v2`)
+     * - Full LoreMaster `UniverseProject` backup JSON (`lorebook` + `characterCards`)
+     * - SillyTavern V2 Lorebook Dictionary OR Sequential Entry Array (`[...]`)
+     * - Lumiverse WorldBookEntryDTO JSON (`type: "lumiverse_world_book"`)
+     * - Nested `data.entries`, `world_info.entries`, `character_book.entries`, or `lorebook.entries`
      */
-    fun parseImportedJson(rawJson: String): Pair<STLorebookRoot?, CharacterCardV2?> {
-        val obj = JSONObject(rawJson.trim())
+    fun parseImportedJson(rawJson: String, sourceFileName: String = "Imported Lorebook"): Pair<STLorebookRoot?, CharacterCardV2?> {
+        val cleaned = rawJson.removePrefix("\uFEFF").trim()
+        val fallbackTitle = sourceFileName
+            .substringAfterLast("/")
+            .substringAfterLast("\\")
+            .substringBeforeLast(".")
+            .replace("_", " ")
+            .trim()
+            .ifBlank { "Imported Lorebook" }
+
+        // Support top-level JSONArray of lorebook entries (e.g., SillyTavern V2 Array export)
+        if (cleaned.startsWith("[")) {
+            val arr = JSONArray(cleaned)
+            val wrapped = JSONObject().apply {
+                put("name", fallbackTitle)
+                put("entries", arr)
+            }
+            return parseLorebookObject(wrapped, fallbackTitle) to null
+        }
+
+        val obj = JSONObject(cleaned)
+
+        // Support full LoreMaster UniverseProject JSON backup
+        if (obj.has("lorebook") && obj.optJSONObject("lorebook") != null) {
+            val restoredProject = runCatching { deserializeProject(cleaned) }.getOrNull()
+            if (restoredProject != null) {
+                return restoredProject.lorebook to restoredProject.characterCards.firstOrNull()
+            }
+            val bookObj = obj.getJSONObject("lorebook")
+            return parseLorebookObject(bookObj, obj.optString("name", fallbackTitle)) to null
+        }
+
         val spec = obj.optString("spec")
         if (spec == "chara_card_v3" || spec == "chara_card_v2" || obj.has("first_mes") || obj.optJSONObject("data")?.has("first_mes") == true) {
             val data = obj.optJSONObject("data") ?: obj
@@ -1223,7 +1326,91 @@ object LorebookAndCardCodec {
             return embeddedLorebook to card
         }
 
-        return parseLorebookObject(obj, "Imported Lorebook") to null
+        // Unwrap common container wrappers if top-level `entries` is missing
+        val candidateBookObj = when {
+            obj.has("entries") -> obj
+            obj.optJSONObject("character_book")?.has("entries") == true -> obj.getJSONObject("character_book")
+            obj.optJSONObject("world_info")?.has("entries") == true -> obj.getJSONObject("world_info")
+            obj.optJSONObject("data")?.has("entries") == true -> obj.getJSONObject("data")
+            else -> obj
+        }
+        return parseLorebookObject(candidateBookObj, obj.optString("name", fallbackTitle).ifBlank { fallbackTitle }) to null
+    }
+
+    /**
+     * Parses a Lumiverse Databank Markdown file (`## Entry Title` sections) into an [STLorebookRoot].
+     */
+    fun parseMarkdownLorebook(markdown: String, sourceFileName: String): STLorebookRoot {
+        val fallbackTitle = sourceFileName
+            .substringAfterLast("/")
+            .substringAfterLast("\\")
+            .substringBeforeLast(".")
+            .replace("_", " ")
+            .trim()
+            .ifBlank { "Imported Databank" }
+
+        val lines = markdown.lines()
+        val bookTitle = lines.firstOrNull { it.trim().startsWith("# ") }
+            ?.trim()?.removePrefix("# ")?.substringBefore("—")?.trim()
+            ?.ifBlank { fallbackTitle } ?: fallbackTitle
+
+        val entries = mutableListOf<STEntry>()
+        var currentTitle: String? = null
+        var currentKeys = mutableListOf<String>()
+        var currentFolder = ""
+        val currentBody = StringBuilder()
+
+        fun flush() {
+            val title = currentTitle?.trim() ?: return
+            val bodyText = currentBody.toString().trim()
+            if (title.isBlank() && bodyText.isBlank()) return
+            val keys = currentKeys.ifEmpty {
+                listOf(title.replace(Regex("""^\[[^\]]+]\s*"""), "").trim().ifBlank { title })
+            }
+            entries.add(
+                STEntry(
+                    uid = 100 + entries.size,
+                    comment = title,
+                    key = keys,
+                    content = if (bodyText.startsWith("----")) bodyText else "----\n$bodyText",
+                    folder = currentFolder,
+                    displayIndex = entries.size
+                )
+            )
+            currentTitle = null
+            currentKeys = mutableListOf()
+            currentFolder = ""
+            currentBody.clear()
+        }
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("## ")) {
+                flush()
+                currentTitle = trimmed.removePrefix("## ").trim()
+            } else if (currentTitle != null) {
+                when {
+                    trimmed == "---" -> Unit
+                    trimmed.startsWith("- **Keys:**", ignoreCase = true) -> {
+                        val raw = trimmed.substringAfter(":").replace("**", "").trim()
+                        currentKeys.addAll(raw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+                    }
+                    trimmed.startsWith("- **Slug:**", ignoreCase = true) && trimmed.contains("Folder:", ignoreCase = true) -> {
+                        currentFolder = trimmed.substringAfter("Folder:").replace("`", "").replace("*", "").trim()
+                    }
+                    trimmed.startsWith("- **Tags:**", ignoreCase = true) ||
+                        trimmed.startsWith("- **Type:**", ignoreCase = true) -> Unit
+                    else -> currentBody.appendLine(line)
+                }
+            }
+        }
+        flush()
+
+        return STLorebookRoot(
+            name = bookTitle,
+            description = "Imported from Markdown Databank ($sourceFileName)",
+            entries = entries
+        )
     }
 
     private fun parseLorebookObject(obj: JSONObject, fallbackName: String): STLorebookRoot {

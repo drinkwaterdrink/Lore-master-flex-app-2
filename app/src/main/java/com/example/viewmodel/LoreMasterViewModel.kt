@@ -85,6 +85,7 @@ import com.example.model.SimulatorTurn
 import com.example.model.TargetPlatform
 import com.example.model.UniversalExportTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,6 +93,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -898,7 +900,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setArchitectOpen(open: Boolean) {
         if (open) {
-            _uiState.update { it.copy(activeTab = MainWorkspaceTab.ARCHITECT, isArchitectOpen = false) }
+            _uiState.update { state ->
+                val resolvedId = state.activeProjectId ?: state.projects.firstOrNull()?.id
+                if (resolvedId == null) {
+                    state.copy(errorBannerMessage = "Create or import a world first to open the Live Architect.")
+                } else {
+                    state.copy(
+                        activeProjectId = resolvedId,
+                        showWorldsHome = false,
+                        activeTab = MainWorkspaceTab.ARCHITECT,
+                        isArchitectOpen = true
+                    )
+                }
+            }
         } else {
             _uiState.update { it.copy(isArchitectOpen = false) }
         }
@@ -3906,43 +3920,152 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         commitProjectMutation(active.copy(lorebook = repairedBook), "Auto-repaired Lorebook for SillyTavern V2 & Lumiverse export", immediatePersist = true)
     }
 
-    fun importFromBytes(bytes: ByteArray, fileName: String) {
-        val active = _uiState.value.activeProject ?: return
-        runCatching {
-            val (importedLorebook, importedCardRaw) = LorebookAndCardCodec.importUniversalBytes(bytes, fileName)
-            val extractedPortrait = LorebookAndCardCodec.extractImportedPortraitBytes(bytes, fileName)
-            val importedCard = if (importedCardRaw != null && extractedPortrait != null && extractedPortrait.isNotEmpty()) {
-                val hash = assetRepository.storeAssetBytes(extractedPortrait)
-                importedCardRaw.copy(portraitAssetHash = hash)
-            } else {
-                importedCardRaw
-            }
-            var mutated = active
-            if (importedCard != null) {
-                mutated = mutated.copy(characterCards = mutated.characterCards + importedCard)
-            }
-            if (importedLorebook != null && importedLorebook.entries.isNotEmpty()) {
-                val baseUid = (mutated.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
-                val remapped = importedLorebook.entries.mapIndexed { idx, entry ->
-                    entry.copy(uid = baseUid + idx, displayIndex = mutated.lorebook.entries.size + idx)
-                }
-                mutated = mutated.copy(
-                    lorebook = mutated.lorebook.copy(entries = mutated.lorebook.entries + remapped)
+    fun importFromBytes(
+        bytes: ByteArray,
+        fileName: String,
+        createNewWorld: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "Importing '$fileName'...",
+                    errorBannerMessage = null
                 )
             }
-            val cardMsg = if (importedCard != null) {
-                val artLabel = if (importedCard.portraitAssetHash.isNotBlank()) " + original portrait preserved" else ""
-                "CHARX/CCV3 Card '${importedCard.name}' (${importedCard.expressions.size} expressions, ${importedCard.lumiverseModules.customActions.size} Lumiverse actions$artLabel)"
-            } else "0 cards"
-            commitProjectMutation(
-                mutated,
-                "Imported ${importedLorebook?.entries?.size ?: 0} entries & $cardMsg",
-                immediatePersist = true
-            )
-            _uiState.update { it.copy(showWorldsHome = false) }
-        }.onFailure { err ->
-            _uiState.update {
-                it.copy(errorBannerMessage = "Import failed: ${err.localizedMessage}")
+            val parsedResult = withContext(Dispatchers.Default) {
+                runCatching {
+                    val (importedLorebook, importedCardRaw) = LorebookAndCardCodec.importUniversalBytes(bytes, fileName)
+                    val extractedPortrait = LorebookAndCardCodec.extractImportedPortraitBytes(bytes, fileName)
+                    val importedCard = if (importedCardRaw != null && extractedPortrait != null && extractedPortrait.isNotEmpty()) {
+                        val hash = assetRepository.storeAssetBytes(extractedPortrait)
+                        importedCardRaw.copy(portraitAssetHash = hash)
+                    } else {
+                        importedCardRaw
+                    }
+                    Triple(importedLorebook, importedCard, bytes.size)
+                }
+            }
+
+            parsedResult.onSuccess { (importedLorebook, importedCard, _) ->
+                val entryCount = importedLorebook?.entries?.size ?: 0
+                if (entryCount == 0 && importedCard == null) {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyStepLabel = "",
+                            errorBannerMessage = "Import failed: '$fileName' did not contain recognizable SillyTavern/Lumiverse Lorebook entries or a Character Card."
+                        )
+                    }
+                    return@onSuccess
+                }
+
+                val active = _uiState.value.activeProject
+                val shouldCreateNew = createNewWorld || active == null
+
+                val cardMsg = if (importedCard != null) {
+                    val artLabel = if (importedCard.portraitAssetHash.isNotBlank()) " + original portrait preserved" else ""
+                    "CHARX/CCV3 Card '${importedCard.name}' (${importedCard.expressions.size} expressions, ${importedCard.lumiverseModules.customActions.size} Lumiverse actions$artLabel)"
+                } else "0 cards"
+                val entryLabel = if (entryCount == 1) "1 entry" else "$entryCount entries"
+
+                if (shouldCreateNew) {
+                    val derivedName = importedCard?.name?.takeIf { it.isNotBlank() }
+                        ?: importedLorebook?.name?.takeIf { it.isNotBlank() && !it.equals("Imported Lorebook", ignoreCase = true) }
+                        ?: fileName
+                            .substringAfterLast("/")
+                            .substringAfterLast("\\")
+                            .substringBeforeLast(".")
+                            .replace("_", " ")
+                            .replace("-", " ")
+                            .trim()
+                            .ifBlank { "Imported World" }
+
+                    val derivedDesc = importedLorebook?.description?.takeIf { it.isNotBlank() }
+                        ?: importedCard?.scenario?.takeIf { it.isNotBlank() }
+                        ?: importedCard?.description?.take(220)?.takeIf { it.isNotBlank() }
+                        ?: "Imported from $fileName"
+
+                    val newLorebook = (importedLorebook ?: STLorebookRoot(name = derivedName, description = derivedDesc))
+                        .copy(name = derivedName)
+
+                    val newProject = UniverseProject(
+                        name = derivedName,
+                        description = derivedDesc,
+                        genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
+                        tone = "Imported Archive",
+                        lorebook = newLorebook,
+                        characterCards = listOfNotNull(importedCard),
+                        wizardState = PremiseWizardState(
+                            genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
+                            freeformScenario = derivedDesc,
+                            conflict = derivedDesc
+                        )
+                    )
+                    undoStack.clear()
+                    redoStack.clear()
+                    val freshArchitectHistory = loadWorldArchitectHistory(newProject.id)
+                    commitProjectMutation(
+                        newProject,
+                        "Imported new world '$derivedName' ($entryLabel & $cardMsg)",
+                        recordUndo = false,
+                        immediatePersist = true
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyStepLabel = "",
+                            activeProjectId = newProject.id,
+                            showWorldsHome = false,
+                            isArchitectOpen = false,
+                            isEditingEntryFullScreen = false,
+                            isEditingCardFullScreen = false,
+                            selectedEntryUid = newProject.lorebook.entries.firstOrNull()?.uid,
+                            selectedCardId = newProject.characterCards.firstOrNull()?.id,
+                            activeTab = MainWorkspaceTab.STUDIO,
+                            architectMessages = freshArchitectHistory
+                        )
+                    }
+                } else {
+                    var mutated = active!!
+                    if (importedCard != null) {
+                        mutated = mutated.copy(characterCards = mutated.characterCards + importedCard)
+                    }
+                    var firstNewUid: Int? = null
+                    if (importedLorebook != null && importedLorebook.entries.isNotEmpty()) {
+                        val baseUid = (mutated.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
+                        val remapped = importedLorebook.entries.mapIndexed { idx, entry ->
+                            entry.copy(uid = baseUid + idx, displayIndex = mutated.lorebook.entries.size + idx)
+                        }
+                        firstNewUid = remapped.firstOrNull()?.uid
+                        mutated = mutated.copy(
+                            lorebook = mutated.lorebook.copy(entries = mutated.lorebook.entries + remapped)
+                        )
+                    }
+                    commitProjectMutation(
+                        mutated,
+                        "Imported $entryLabel & $cardMsg into '${mutated.name}'",
+                        immediatePersist = true
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyStepLabel = "",
+                            showWorldsHome = false,
+                            selectedEntryUid = firstNewUid ?: it.selectedEntryUid,
+                            selectedCardId = importedCard?.id ?: it.selectedCardId,
+                            activeTab = MainWorkspaceTab.STUDIO
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyStepLabel = "",
+                        errorBannerMessage = "Import failed: ${err.localizedMessage ?: "Unsupported or malformed file"}"
+                    )
+                }
             }
         }
     }
@@ -3954,6 +4077,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             } else {
                 it.copy(errorBannerMessage = "Failed to save '$fileName': ${errorDetail ?: "Storage stream error"}")
             }
+        }
+    }
+
+    fun notifySafImportFailure(fileName: String, errorDetail: String? = null) {
+        _uiState.update {
+            it.copy(errorBannerMessage = "Failed to read '$fileName': ${errorDetail ?: "Could not open file stream"}")
         }
     }
 

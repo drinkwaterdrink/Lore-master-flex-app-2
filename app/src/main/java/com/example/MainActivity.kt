@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.Context
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -225,17 +228,17 @@ fun LoreMasterFlexApp(
     val coroutineScope = rememberCoroutineScope()
     val activeProject = uiState.activeProject
 
-    var showVaultScreen by remember { mutableStateOf(true) }
     var showImportExportDialog by remember { mutableStateOf(false) }
+    var importDialogFocusImport by remember { mutableStateOf(false) }
+    var pendingImportCreatesNewWorld by remember { mutableStateOf(false) }
     var showStationSelectorSheet by remember { mutableStateOf(false) }
     var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
 
-    val isWorldsOpen = showVaultScreen || uiState.showWorldsHome
+    val isWorldsOpen = uiState.showWorldsHome
     val isEditingFullScreen = uiState.isEditingEntryFullScreen || uiState.isEditingCardFullScreen
 
     // BackHandler for Vault overlay (only when an active project already exists) or secondary stations
     BackHandler(enabled = isWorldsOpen && activeProject != null) {
-        showVaultScreen = false
         viewModel.setWorldsHomeOpen(false)
     }
 
@@ -253,13 +256,39 @@ fun LoreMasterFlexApp(
     ) { uri ->
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
-            runCatching {
-                val stream = context.contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Could not open output stream for selected URI")
-                stream.use { it.write(bytes) }
-                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "export.json")
-            }.onFailure { err ->
-                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "export.json", err.localizedMessage)
+            coroutineScope.launch {
+                val displayName = resolveSafDisplayName(context, uri, "export.json")
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("Could not open output stream for selected URI")
+                        stream.use { it.write(bytes) }
+                    }
+                    viewModel.notifySafExportOutcome(true, displayName)
+                }.onFailure { err ->
+                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
+                }
+            }
+        }
+    }
+
+    val createMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val bytes = pendingExportBytes
+        if (uri != null && bytes != null) {
+            coroutineScope.launch {
+                val displayName = resolveSafDisplayName(context, uri, "databank.md")
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("Could not open output stream for Markdown file")
+                        stream.use { it.write(bytes) }
+                    }
+                    viewModel.notifySafExportOutcome(true, displayName)
+                }.onFailure { err ->
+                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
+                }
             }
         }
     }
@@ -269,13 +298,18 @@ fun LoreMasterFlexApp(
     ) { uri ->
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
-            runCatching {
-                val stream = context.contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Could not open output stream for PNG card")
-                stream.use { it.write(bytes) }
-                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "card.png")
-            }.onFailure { err ->
-                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "card.png", err.localizedMessage)
+            coroutineScope.launch {
+                val displayName = resolveSafDisplayName(context, uri, "card.png")
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("Could not open output stream for PNG card")
+                        stream.use { it.write(bytes) }
+                    }
+                    viewModel.notifySafExportOutcome(true, displayName)
+                }.onFailure { err ->
+                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
+                }
             }
         }
     }
@@ -285,13 +319,18 @@ fun LoreMasterFlexApp(
     ) { uri ->
         val bytes = pendingExportBytes
         if (uri != null && bytes != null) {
-            runCatching {
-                val stream = context.contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Could not open output stream for CHARX archive")
-                stream.use { it.write(bytes) }
-                viewModel.notifySafExportOutcome(true, uri.lastPathSegment ?: "card.charx")
-            }.onFailure { err ->
-                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "card.charx", err.localizedMessage)
+            coroutineScope.launch {
+                val displayName = resolveSafDisplayName(context, uri, "card.charx")
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("Could not open output stream for CHARX archive")
+                        stream.use { it.write(bytes) }
+                    }
+                    viewModel.notifySafExportOutcome(true, displayName)
+                }.onFailure { err ->
+                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
+                }
             }
         }
     }
@@ -300,12 +339,18 @@ fun LoreMasterFlexApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Could not read selected file stream")
-                viewModel.importFromBytes(bytes, uri.lastPathSegment ?: "import.charx")
-            }.onFailure { err ->
-                viewModel.notifySafExportOutcome(false, uri.lastPathSegment ?: "import", err.localizedMessage)
+            val createNewWorld = pendingImportCreatesNewWorld
+            coroutineScope.launch {
+                val displayName = resolveSafDisplayName(context, uri, "imported_file.json")
+                runCatching {
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("Could not read selected file stream")
+                    }
+                    viewModel.importFromBytes(bytes, displayName, createNewWorld = createNewWorld)
+                }.onFailure { err ->
+                    viewModel.notifySafImportFailure(displayName, err.localizedMessage)
+                }
             }
         }
     }
@@ -340,14 +385,11 @@ fun LoreMasterFlexApp(
                     isBusy = uiState.isBusy,
                     busyLabel = uiState.busyStepLabel,
                     onToggleVault = {
-                        val next = !isWorldsOpen
-                        showVaultScreen = next
-                        viewModel.setWorldsHomeOpen(next)
+                        viewModel.setWorldsHomeOpen(!isWorldsOpen)
                     },
                     onUndo = viewModel::undo,
                     onRedo = viewModel::redo,
                     onSearchEntries = {
-                        showVaultScreen = false
                         viewModel.setWorldsHomeOpen(false)
                         viewModel.closeEntryFullScreenEditor()
                         viewModel.closeCardFullScreenEditor()
@@ -355,9 +397,11 @@ fun LoreMasterFlexApp(
                     },
                     onOpenConnectionProfiles = { viewModel.setConnectionDialogOpen(true) },
                     onToggleTheme = viewModel::toggleThemeMode,
-                    onOpenExportImport = { showImportExportDialog = true },
+                    onOpenExportImport = {
+                        importDialogFocusImport = isWorldsOpen
+                        showImportExportDialog = true
+                    },
                     onOpenSettings = {
-                        showVaultScreen = false
                         viewModel.setWorldsHomeOpen(false)
                         viewModel.closeEntryFullScreenEditor()
                         viewModel.closeCardFullScreenEditor()
@@ -382,7 +426,6 @@ fun LoreMasterFlexApp(
                             viewModel.setArchitectOpen(true)
                         },
                         onSelectTab = { tab ->
-                            showVaultScreen = false
                             viewModel.setWorldsHomeOpen(false)
                             viewModel.setMainTab(tab)
                         }
@@ -477,10 +520,10 @@ fun LoreMasterFlexApp(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 onOpenImportSheet = {
+                                    importDialogFocusImport = true
                                     showImportExportDialog = true
                                 },
                                 onCloseVault = {
-                                    showVaultScreen = false
                                     viewModel.setWorldsHomeOpen(false)
                                 }
                             )
@@ -490,10 +533,10 @@ fun LoreMasterFlexApp(
                                     uiState = uiState,
                                     viewModel = viewModel,
                                     onOpenVault = {
-                                        showVaultScreen = true
                                         viewModel.setWorldsHomeOpen(true)
                                     },
                                     onOpenExportImport = {
+                                        importDialogFocusImport = false
                                         showImportExportDialog = true
                                     }
                                 )
@@ -517,10 +560,10 @@ fun LoreMasterFlexApp(
                                     uiState = uiState,
                                     viewModel = viewModel,
                                     onOpenVault = {
-                                        showVaultScreen = true
                                         viewModel.setWorldsHomeOpen(true)
                                     },
                                     onOpenExportImport = {
+                                        importDialogFocusImport = false
                                         showImportExportDialog = true
                                     }
                                 )
@@ -536,7 +579,10 @@ fun LoreMasterFlexApp(
                                     uiState = uiState,
                                     viewModel = viewModel,
                                     onOpenConnectionProfiles = { viewModel.setConnectionDialogOpen(true) },
-                                    onOpenExportImport = { showImportExportDialog = true }
+                                    onOpenExportImport = {
+                                        importDialogFocusImport = false
+                                        showImportExportDialog = true
+                                    }
                                 )
                             }
                         }
@@ -707,10 +753,8 @@ fun LoreMasterFlexApp(
                                             viewModel.closeEntryFullScreenEditor()
                                             viewModel.closeCardFullScreenEditor()
                                             if (spec.isVaultStation) {
-                                                showVaultScreen = true
                                                 viewModel.setWorldsHomeOpen(true)
                                             } else if (spec.tab != null) {
-                                                showVaultScreen = false
                                                 viewModel.setWorldsHomeOpen(false)
                                                 if (spec.tab == MainWorkspaceTab.ARCHITECT) {
                                                     if (uiState.activeTab != MainWorkspaceTab.ARCHITECT) {
@@ -810,19 +854,24 @@ fun LoreMasterFlexApp(
         }
     }
 
-    if (showImportExportDialog && activeProject != null) {
+    if (showImportExportDialog) {
         val activeCard = uiState.activeCard
         UniversalExporterModal(
             uiState = uiState,
             viewModel = viewModel,
-            validationReport = viewModel.getExportValidationReport(),
+            validationReport = if (activeProject != null) viewModel.getExportValidationReport() else null,
+            initialFocusImport = importDialogFocusImport,
             onAutoFixForExport = viewModel::autoFixForExport,
-            onSaveBytesToFile = { bytes, fileName, _ ->
+            onSaveBytesToFile = { bytes, fileName, mimeType ->
                 pendingExportBytes = bytes
-                createJsonLauncher.launch(fileName)
+                if (mimeType.contains("markdown", ignoreCase = true) || fileName.endsWith(".md", ignoreCase = true)) {
+                    createMarkdownLauncher.launch(fileName)
+                } else {
+                    createJsonLauncher.launch(fileName)
+                }
             },
             onExportCharacterCardCharx = {
-                if (activeCard != null) {
+                if (activeProject != null && activeCard != null) {
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + ".charx"
                     coroutineScope.launch {
                         pendingExportBytes = withContext(Dispatchers.Default) {
@@ -838,7 +887,7 @@ fun LoreMasterFlexApp(
                 }
             },
             onExportCharacterCardPng = {
-                if (activeCard != null) {
+                if (activeProject != null && activeCard != null) {
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + "_card.png"
                     coroutineScope.launch {
                         pendingExportBytes = withContext(Dispatchers.Default) {
@@ -853,13 +902,28 @@ fun LoreMasterFlexApp(
                     }
                 }
             },
-            onImportFile = {
+            onImportFile = { createNewWorld ->
+                pendingImportCreatesNewWorld = createNewWorld
                 showImportExportDialog = false
                 openDocumentLauncher.launch(arrayOf("*/*"))
             },
             onDismiss = { showImportExportDialog = false }
         )
     }
+}
+
+private fun resolveSafDisplayName(context: Context, uri: Uri, fallback: String): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIdx >= 0 && cursor.moveToFirst()) {
+                val displayName = cursor.getString(nameIdx)
+                if (!displayName.isNullOrBlank()) return displayName
+            }
+        }
+    }
+    val segment = uri.lastPathSegment?.substringAfterLast("/")?.substringAfterLast(":")
+    return segment?.takeIf { it.isNotBlank() && it.contains(".") } ?: fallback
 }
 
 /**

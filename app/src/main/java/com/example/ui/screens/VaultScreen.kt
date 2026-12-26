@@ -137,70 +137,56 @@ fun VaultScreen(
         ) {
             // 1. Prototype Editorial Header (`PROJECT / LIBRARY` — "Worlds, not files.")
             item {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(21.dp)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(palette.accentCopper)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(21.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(palette.accentCopper)
+                                )
+                                Text(
+                                    text = "PROJECT / LIBRARY",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentCopper
+                                )
+                            }
+                            Text(
+                                text = "Worlds, not files.",
+                                style = InstrumentTypeScale.DisplayProjectTitle.copy(
+                                    fontSize = 32.sp,
+                                    lineHeight = 35.sp
+                                ),
+                                color = palette.textPrimary
                             )
                             Text(
-                                text = "PROJECT / LIBRARY",
-                                style = InstrumentTypeScale.MonoBadge,
-                                color = palette.accentCopper
+                                text = "Pick up a universe where you left it. Each world is a self-contained workspace.",
+                                style = InstrumentTypeScale.BodyUi,
+                                color = palette.textSecondary
                             )
                         }
-                        Text(
-                            text = "Worlds, not files.",
-                            style = InstrumentTypeScale.DisplayProjectTitle.copy(
-                                fontSize = 32.sp,
-                                lineHeight = 35.sp
-                            ),
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Pick up a universe where you left it. Each world is a self-contained workspace.",
-                            style = InstrumentTypeScale.BodyUi,
-                            color = palette.textSecondary
-                        )
-                    }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        InstrumentActionButton(
-                            text = "Import",
-                            icon = Icons.Default.FileUpload,
-                            isPrimaryCopper = false,
-                            onClick = onOpenImportSheet,
-                            testTag = "vault_import_button"
-                        )
-                        InstrumentActionButton(
-                            text = "+ New",
-                            icon = Icons.Default.Add,
-                            isPrimaryCopper = true,
-                            onClick = { showCreateSheet = true },
-                            testTag = "vault_new_project_button"
-                        )
                         if (activeProject != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             IconButton(
                                 onClick = onCloseVault,
                                 modifier = Modifier
-                                    .size(40.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.surface1)
                                     .border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
@@ -214,6 +200,29 @@ fun VaultScreen(
                                 )
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InstrumentActionButton(
+                            text = "Import",
+                            icon = Icons.Default.FileUpload,
+                            isPrimaryCopper = false,
+                            onClick = onOpenImportSheet,
+                            modifier = Modifier.weight(1f),
+                            testTag = "vault_import_button"
+                        )
+                        InstrumentActionButton(
+                            text = "New World",
+                            icon = Icons.Default.Add,
+                            isPrimaryCopper = true,
+                            onClick = { showCreateSheet = true },
+                            modifier = Modifier.weight(1f),
+                            testTag = "vault_new_project_button"
+                        )
                     }
                 }
             }
@@ -609,8 +618,10 @@ fun VaultScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
+                                val entryCountLabel = if (entryCount == 1) "1 entry" else "$entryCount entries"
+                                val cardCountLabel = if (cardCount == 1) "1 card" else "$cardCount cards"
                                 Text(
-                                    text = "$entryCount entries  ·  $cardCount cards",
+                                    text = "$entryCountLabel  ·  $cardCountLabel",
                                     style = InstrumentTypeScale.MonoBadge,
                                     color = Color(0xFFF8F5EE).copy(alpha = 0.84f)
                                 )

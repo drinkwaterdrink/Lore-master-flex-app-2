@@ -1,0 +1,118 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v1.0.1). Leave blank to auto-generate.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Installable APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses & prepare Gradle wrapper
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+          fi
+
+      - name: Prepare signing keystore and build APK
+        id: build_apk
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          GRADLE_CMD="./gradlew"
+          if [ ! -f "./gradlew" ]; then
+            GRADLE_CMD="gradle"
+          fi
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building Release APK with configured upload keystore..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+            $GRADLE_CMD :app:assembleRelease
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_variant=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building installable APK signed with project debug keystore..."
+            if [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            $GRADLE_CMD :app:assembleDebug
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_variant=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Determine release tag and APK filename
+        id: release_meta
+        run: |
+          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+            IS_PRERELEASE="false"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            IS_PRERELEASE="false"
+          else
+            TAG="latest"
+            IS_PRERELEASE="false"
+          fi
+          OUT_APK="LoreMaster-Flex-${TAG}.apk"
+          cp "${{ steps.build_apk.outputs.apk_path }}" "$OUT_APK"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_file=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoreMaster-Flex-APK
+          path: ${{ steps.release_meta.outputs.apk_file }}
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: "LoreMaster Flex (${{ steps.release_meta.outputs.tag }})"
+          body: |
+            ## LoreMaster Flex Android APK (${{ steps.release_meta.outputs.tag }})
+
+            - **Build variant:** `${{ steps.build_apk.outputs.build_variant }}`
+            - **Commit:** `${{ github.sha }}`
+
+            ### Install on Android
+            1. Download **`${{ steps.release_meta.outputs.apk_file }}`** from the **Assets** section below.
+            2. Open the downloaded `.apk` file on your Android device (allow "Install unknown apps" for your browser/files app if prompted).
+          files: ${{ steps.release_meta.outputs.apk_file }}
+          make_latest: true
+          prerelease: ${{ steps.release_meta.outputs.prerelease }}
