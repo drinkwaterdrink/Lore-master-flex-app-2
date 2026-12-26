@@ -704,6 +704,103 @@ data class CrossRefMention(
     val isKeywordAlreadyLinked: Boolean
 )
 
+enum class AuditRuntimeProfile(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    SILLYTAVERN(
+        id = "sillytavern",
+        label = "SillyTavern V2/V3",
+        shortLabel = "SillyTavern",
+        description = "Universal SillyTavern World Info standard — avoids Lumiverse-only tags like <wi-exclude> and excludeGreeting"
+    ),
+    LUMIVERSE(
+        id = "lumiverse",
+        label = "Lumiverse Native",
+        shortLabel = "Lumiverse",
+        description = "Lumiverse World Book spec — enables <wi-exclude>, excludeGreeting, and folder alignment checks"
+    )
+}
+
+enum class AuditImpactTier(
+    val rank: Int,
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    HIGH(
+        rank = 0,
+        label = "High Impact",
+        shortLabel = "High",
+        subtitle = "Broken triggers, silenced inclusion groups, recursion bombs & canon conflicts"
+    ),
+    MEDIUM(
+        rank = 1,
+        label = "Medium Impact",
+        shortLabel = "Medium",
+        subtitle = "Token budget efficiency, timing/order tuning & keyword hygiene"
+    ),
+    LOW(
+        rank = 2,
+        label = "Low Impact · Style",
+        shortLabel = "Style",
+        subtitle = "Optional formatting conventions (off by default on imported lorebooks)"
+    )
+}
+
+enum class AuditSubgroup(
+    val label: String,
+    val shortLabel: String
+) {
+    BROKEN_TRIGGERS("Broken Triggers & Matching", "Triggers"),
+    INCLUSION_GROUPS("Inclusion Group Conflicts", "Groups"),
+    RECURSION_SAFETY("Recursion Loops & Cascades", "Recursion"),
+    CANON_DUPLICATES("Canon Contradictions & Duplicates", "Canon"),
+    TOKEN_BUDGET("Token Budget & Entry Sizing", "Budget"),
+    TIMING_PLACEMENT("Timing, Order & Placement", "Placement"),
+    KEYWORDS_LINKS("Keywords & Cross-Links", "Keywords"),
+    STYLE_POLISH("Optional Formatting & Style", "Style")
+}
+
+enum class AuditFixSafety(
+    val label: String,
+    val shortBadge: String,
+    val canAutoApplyInBulk: Boolean,
+    val requiresDiffReview: Boolean
+) {
+    SAFE_SETTING(
+        label = "Safe Setting",
+        shortBadge = "SAFE SETTING",
+        canAutoApplyInBulk = true,
+        requiresDiffReview = false
+    ),
+    TEXT_EDIT(
+        label = "Edits Entry Text",
+        shortBadge = "TEXT EDIT · REVIEW",
+        canAutoApplyInBulk = false,
+        requiresDiffReview = true
+    ),
+    DESTRUCTIVE(
+        label = "Merges / Deletes Entry",
+        shortBadge = "MERGE / DELETE · REVIEW",
+        canAutoApplyInBulk = false,
+        requiresDiffReview = true
+    ),
+    ADVISORY(
+        label = "Advisory Only",
+        shortBadge = "ADVISORY",
+        canAutoApplyInBulk = false,
+        requiresDiffReview = true
+    )
+}
+
+data class AuditOptions(
+    val profile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN,
+    val includeStyleChecks: Boolean = false
+)
+
 enum class IssueSeverity(val label: String) {
     CRITICAL("Critical"),
     MAJOR("Major"),
@@ -712,23 +809,37 @@ enum class IssueSeverity(val label: String) {
 
 enum class IssueCategory(val code: String, val label: String) {
     CONTRADICTION("CANON_CONFLICT", "Narrative Contradiction"),
-    REDUNDANT_ENTRY("REDUNDANT", "Redundant / Mergeable Lore Entry"),
-    MISCATEGORIZED_TAG("WRONG_TAG", "Miscategorized Module Tag / Group"),
+    REDUNDANT_ENTRY("REDUNDANT", "Redundant / Duplicate Entry"),
+    MISCATEGORIZED_TAG("WRONG_TAG", "Miscategorized Module Tag"),
     CARD_LORE_MISMATCH("CARD_DESYNC", "Character Card ↔ Lore Desync"),
     CIRCULAR_RECURSION("RECURSION_LOOP", "Circular Recursion Loop"),
     ORPHAN_ENTRY("ORPHAN", "Unreachable Orphan Entry"),
     DUPLICATE_ENTRY("DUPLICATE", "Duplicate / Overlapping Keys"),
     BROAD_KEY("BROAD_KEY", "Overly Broad Trigger Key"),
     NO_KEYWORDS("NO_KEYS", "Missing Activation Keywords"),
+    INVALID_REGEX("BAD_REGEX", "Invalid Regex Pattern"),
+    BROKEN_SELECTIVE_LOGIC("BROKEN_SELECTIVE", "Broken Selective Logic Gate"),
+    DEAD_PROBABILITY("DEAD_PROB", "Zero-Probability Dead Entry"),
+    SUBSTRING_EXPLOSION("SUBSTRING_RISK", "Short Key Substring False Triggers"),
+    CASE_SENSITIVE_TRAP("CASE_TRAP", "Accidental Case Sensitivity"),
+    INCLUSION_GROUP_MISUSE("GROUP_MISUSE", "Inclusion Group Silencing Entries"),
+    GROUP_OVERRIDE_TIE("GROUP_TIE", "Inclusion Group Order Tie"),
+    GROUP_ZERO_WEIGHT("GROUP_WEIGHT_0", "Zero Weight in Inclusion Group"),
+    NOOP_CONSTANT_TIMER("NOOP_TIMER", "Unused Timer on Constant Entry"),
+    ORDER_INVERSION("ORDER_INVERSION", "Priority Order Inversion"),
+    BAD_DEPTH("BAD_DEPTH", "Out-of-Range @Depth Placement"),
+    HIGH_SCAN_DEPTH("HIGH_SCAN_DEPTH", "Excessive Entry Scan Depth"),
+    HEAVY_ENTRY("HEAVY_ENTRY", "Heavy Single-Trigger Entry"),
+    BOOK_SETTING_OPTIMIZATION("BOOK_SETTING", "Lorebook Global Setting"),
     MISSING_BRACKET("FORMAT_BRACKET", "Unstructured / Missing Brackets"),
     TRUNCATED("TRUNCATED", "Truncated or Dangling Prose"),
-    TOO_SHORT("SPARSE_LORE", "Under-Developed Content"),
+    TOO_SHORT("SPARSE_LORE", "Thin Stub Entry"),
     BAD_POSITION("BAD_POSITION", "Suboptimal Injection Position"),
     BUDGET_OVERFLOW("BUDGET_RISK", "High Constant Token Drain"),
-    TOKEN_HYGIENE("TOKEN_HYGIENE", "Token Boundary / Delimiter Missing"),
-    OVERSIZED_NPC("OVERSIZED_NPC", "Oversized NPC (Needs 3-Part Split)"),
-    GREETING_OVERFLOW("GREETING_OVERFLOW", "Unsuppressed Greeting Turn Lore"),
-    ANONYMOUS_ENTRY("ANONYMOUS_ENTRY", "Anonymous Entry (Entity Name Missing After '----')")
+    TOKEN_HYGIENE("TOKEN_HYGIENE", "Optional Entry Separator ('----')"),
+    OVERSIZED_NPC("OVERSIZED_NPC", "Oversized NPC Entry"),
+    GREETING_OVERFLOW("GREETING_OVERFLOW", "Greeting Turn Token Bloat"),
+    ANONYMOUS_ENTRY("ANONYMOUS_ENTRY", "Anonymous Entry Body")
 }
 
 data class CanonIssue(
@@ -744,11 +855,159 @@ data class CanonIssue(
     val autoFixAction: String,
     val proposedTitle: String? = null,
     val proposedGroup: String? = null,
+    val proposedFolder: String? = null,
     val proposedContent: String? = null,
     val proposedPrimaryKeys: List<String> = emptyList(),
     val proposedSecondaryKeys: List<String> = emptyList(),
-    val isAiDetected: Boolean = false
+    val proposedNumber: Int? = null,
+    val proposedBool: Boolean? = null,
+    val isAiDetected: Boolean = false,
+    val impactTier: AuditImpactTier = inferDefaultImpactTier(severity, category),
+    val subgroup: AuditSubgroup = inferDefaultSubgroup(category),
+    val fixSafety: AuditFixSafety = inferDefaultFixSafety(autoFixAction, category),
+    val runtimeScope: AuditRuntimeProfile? = null,
+    val isStyleCheck: Boolean = category in setOf(
+        IssueCategory.TOKEN_HYGIENE,
+        IssueCategory.ANONYMOUS_ENTRY,
+        IssueCategory.TOO_SHORT,
+        IssueCategory.MISSING_BRACKET
+    )
+) {
+    /** Stable key used for deduplication and user dismissal across rescans. */
+    val stableDismissKey: String
+        get() = "${category.name}_${entryUid ?: -1}_${secondaryEntryUid ?: -1}_${cardId.orEmpty()}_${autoFixAction}"
+
+    companion object {
+        fun inferDefaultImpactTier(severity: IssueSeverity, category: IssueCategory): AuditImpactTier = when (category) {
+            IssueCategory.NO_KEYWORDS,
+            IssueCategory.INVALID_REGEX,
+            IssueCategory.BROKEN_SELECTIVE_LOGIC,
+            IssueCategory.DEAD_PROBABILITY,
+            IssueCategory.INCLUSION_GROUP_MISUSE,
+            IssueCategory.GROUP_OVERRIDE_TIE,
+            IssueCategory.GROUP_ZERO_WEIGHT,
+            IssueCategory.CIRCULAR_RECURSION,
+            IssueCategory.CONTRADICTION,
+            IssueCategory.REDUNDANT_ENTRY,
+            IssueCategory.DUPLICATE_ENTRY,
+            IssueCategory.SUBSTRING_EXPLOSION,
+            IssueCategory.TRUNCATED -> AuditImpactTier.HIGH
+
+            IssueCategory.TOKEN_HYGIENE,
+            IssueCategory.ANONYMOUS_ENTRY,
+            IssueCategory.TOO_SHORT,
+            IssueCategory.MISSING_BRACKET -> AuditImpactTier.LOW
+
+            else -> when (severity) {
+                IssueSeverity.CRITICAL -> AuditImpactTier.HIGH
+                IssueSeverity.MAJOR -> AuditImpactTier.MEDIUM
+                IssueSeverity.MINOR -> AuditImpactTier.MEDIUM
+            }
+        }
+
+        fun inferDefaultSubgroup(category: IssueCategory): AuditSubgroup = when (category) {
+            IssueCategory.NO_KEYWORDS,
+            IssueCategory.INVALID_REGEX,
+            IssueCategory.BROKEN_SELECTIVE_LOGIC,
+            IssueCategory.DEAD_PROBABILITY,
+            IssueCategory.SUBSTRING_EXPLOSION,
+            IssueCategory.CASE_SENSITIVE_TRAP -> AuditSubgroup.BROKEN_TRIGGERS
+
+            IssueCategory.INCLUSION_GROUP_MISUSE,
+            IssueCategory.GROUP_OVERRIDE_TIE,
+            IssueCategory.GROUP_ZERO_WEIGHT -> AuditSubgroup.INCLUSION_GROUPS
+
+            IssueCategory.CIRCULAR_RECURSION -> AuditSubgroup.RECURSION_SAFETY
+
+            IssueCategory.CONTRADICTION,
+            IssueCategory.REDUNDANT_ENTRY,
+            IssueCategory.DUPLICATE_ENTRY,
+            IssueCategory.TRUNCATED -> AuditSubgroup.CANON_DUPLICATES
+
+            IssueCategory.BUDGET_OVERFLOW,
+            IssueCategory.HEAVY_ENTRY,
+            IssueCategory.OVERSIZED_NPC,
+            IssueCategory.BOOK_SETTING_OPTIMIZATION -> AuditSubgroup.TOKEN_BUDGET
+
+            IssueCategory.NOOP_CONSTANT_TIMER,
+            IssueCategory.ORDER_INVERSION,
+            IssueCategory.BAD_DEPTH,
+            IssueCategory.BAD_POSITION,
+            IssueCategory.HIGH_SCAN_DEPTH,
+            IssueCategory.GREETING_OVERFLOW -> AuditSubgroup.TIMING_PLACEMENT
+
+            IssueCategory.BROAD_KEY,
+            IssueCategory.MISCATEGORIZED_TAG,
+            IssueCategory.CARD_LORE_MISMATCH,
+            IssueCategory.ORPHAN_ENTRY -> AuditSubgroup.KEYWORDS_LINKS
+
+            IssueCategory.TOKEN_HYGIENE,
+            IssueCategory.ANONYMOUS_ENTRY,
+            IssueCategory.TOO_SHORT,
+            IssueCategory.MISSING_BRACKET -> AuditSubgroup.STYLE_POLISH
+        }
+
+        fun inferDefaultFixSafety(autoFixAction: String, category: IssueCategory): AuditFixSafety = when (autoFixAction) {
+            "ADVISORY_ONLY", "OPEN_IN_CODEX", "" -> AuditFixSafety.ADVISORY
+            "MERGE_REDUNDANT_ENTRIES", "DELETE_REDUNDANT_ENTRY" -> AuditFixSafety.DESTRUCTIVE
+            "RESOLVE_CONTRADICTION",
+            "EXPAND_CONTENT",
+            "REPAIR_TRUNCATION",
+            "INSERT_FOUR_DASH_DELIMITER",
+            "AUTO_CONTEXTUALIZE_ENTITY",
+            "FIX_MODULE_TAG_GROUP",
+            "SPLIT_NPC_3_PART",
+            "SYNC_CARD_TO_LORE" -> AuditFixSafety.TEXT_EDIT
+            "FIX_KEYWORDS",
+            "REMOVE_BROAD_KEYS",
+            "REPAIR_AI_KEYWORDS",
+            "BREAK_RECURSION_LOOP",
+            "ENABLE_PREVENT_RECURSION",
+            "ENABLE_EXCLUDE_RECURSION",
+            "CLEAR_CATEGORY_INCLUSION_GROUP",
+            "FIX_GROUP_OVERRIDE_TIE",
+            "FIX_GROUP_ZERO_WEIGHT",
+            "ENABLE_MATCH_WHOLE_WORDS",
+            "DISABLE_CASE_SENSITIVE",
+            "DISABLE_BROKEN_SELECTIVE",
+            "FIX_DEAD_PROBABILITY",
+            "DISABLE_INVALID_REGEX",
+            "CLEAR_NOOP_CONSTANT_TIMERS",
+            "FIX_ORDER_PRIORITY",
+            "CLAMP_DEPTH",
+            "CLAMP_ENTRY_SCAN_DEPTH",
+            "ENABLE_EXCLUDE_GREETING",
+            "INCREASE_BUDGET",
+            "APPLY_OPTIMAL_BOOK_SETTINGS",
+            "FIX_POSITION" -> AuditFixSafety.SAFE_SETTING
+            else -> if (category in setOf(IssueCategory.CONTRADICTION, IssueCategory.REDUNDANT_ENTRY)) {
+                AuditFixSafety.DESTRUCTIVE
+            } else {
+                AuditFixSafety.TEXT_EDIT
+            }
+        }
+    }
+}
+
+data class BookSettingRecommendation(
+    val id: String,
+    val label: String,
+    val currentValue: String,
+    val recommendedValue: String,
+    val rationale: String,
+    val isOptimal: Boolean
 )
+
+data class AuditBookHealthSummary(
+    val profile: AuditRuntimeProfile,
+    val constantTokens: Int,
+    val totalArchiveTokens: Int,
+    val effectiveBudget: Int,
+    val constantPercentOfBudget: Int,
+    val recommendations: List<BookSettingRecommendation>
+) {
+    val nonOptimalCount: Int get() = recommendations.count { !it.isOptimal }
+}
 
 enum class ArchitectActionType(val label: String, val surfaceTag: String) {
     UPDATE_ENTRY("Update Lore Entry", "wb/entry"),

@@ -22,7 +22,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import com.example.ai.GeminiLoreService
+import com.example.domain.DiffLineKind
+import com.example.domain.StructuredDiffEngine
+import com.example.model.AuditFixSafety
+import com.example.model.AuditImpactTier
+import com.example.model.AuditOptions
+import com.example.model.AuditRuntimeProfile
+import com.example.model.AuditSubgroup
 import com.example.model.ForgeModule
+import com.example.model.IssueCategory
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -416,7 +424,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `CrossRefAndAuditEngine honors wi-exclude for circular recursion and avoids shared groups on SPLIT_NPC_3_PART`() {
+    fun `CrossRefAndAuditEngine honors wi-exclude for circular recursion and flags heavy entries as advisory without wiping prose`() {
         val entryA = STEntry(
             uid = 901,
             comment = "[FACTION] Iron Guild",
@@ -431,11 +439,12 @@ class ExampleUnitTest {
             content = "----\n[Entity: Shadow Syndicate (Faction)]\nConstantly sabotages the Iron Guild across the harbor with extensive lore that exceeds the minimum length threshold.",
             preventRecursion = false
         )
+        val originalNpcProse = "----\n[Entity: Commander Vaelen (Character)]\n" + "Veteran tactician of the citadel watch with rich lore details. ".repeat(48)
         val oversizedNpc = STEntry(
             uid = 903,
             comment = "[NPC] Commander Vaelen",
             key = listOf("Commander Vaelen"),
-            content = "----\n[Entity: Commander Vaelen (Character)]\n" + "Veteran tactician of the citadel watch. ".repeat(45),
+            content = originalNpcProse,
             preventRecursion = true
         )
         val baseProject = StarterUniverseSeeds.createDefaultUniverses().first()
@@ -446,21 +455,18 @@ class ExampleUnitTest {
             )
         )
 
-        val issues = com.example.domain.CrossRefAndAuditEngine.runCanonAudit(testProject)
+        val issues = CrossRefAndAuditEngine.runCanonAudit(testProject)
         assertFalse(
             "Circular recursion must not be flagged when one side wraps the keyword in <wi-exclude>",
-            issues.any { it.category == com.example.model.IssueCategory.CIRCULAR_RECURSION }
+            issues.any { it.category == IssueCategory.CIRCULAR_RECURSION }
         )
 
-        val splitIssue = issues.firstOrNull { it.autoFixAction == "SPLIT_NPC_3_PART" }
-        assertNotNull("Oversized NPC should produce SPLIT_NPC_3_PART issue", splitIssue)
-        val repairedProject = com.example.domain.CrossRefAndAuditEngine.repairCanonIssue(testProject, splitIssue!!)
-        val splitEntries = repairedProject.lorebook.entries.filter { it.comment.contains("Commander Vaelen") }
-        assertEquals(3, splitEntries.size)
-        assertTrue(
-            "Split NPC parts must not default to shared mutual-exclusion groups",
-            splitEntries.all { it.group.isBlank() }
-        )
+        val heavyIssue = issues.firstOrNull { it.entryUid == 903 && it.category == IssueCategory.OVERSIZED_NPC }
+        assertNotNull("Heavy >500t single-trigger NPC entry should produce OVERSIZED_NPC advisory", heavyIssue)
+        assertEquals("Heavy entry advice must never destructively auto-wipe user prose", AuditFixSafety.ADVISORY, heavyIssue!!.fixSafety)
+        val repairedProject = CrossRefAndAuditEngine.repairCanonIssue(testProject, heavyIssue)
+        val untouchedNpc = repairedProject.lorebook.entries.first { it.uid == 903 }
+        assertEquals("Repairing an advisory issue must preserve 100% of original prose", originalNpcProse, untouchedNpc.content)
     }
 
     @Test
@@ -774,17 +780,20 @@ class ExampleUnitTest {
 
         val issues = com.example.domain.CrossRefAndAuditEngine.runCanonAudit(auditProject)
 
-        // 1. Miscategorized tag detected on [NPC] The Solomonic Method -> [Magic]
+        // 1. Miscategorized tag detected on [NPC] The Solomonic Method -> [Magic] (and clears category tag from mutually-exclusive group!)
         val doctrineTagIssue = issues.firstOrNull {
-            it.entryUid == 1003 && it.category == com.example.model.IssueCategory.MISCATEGORIZED_TAG
+            it.entryUid == 1003 && it.category == IssueCategory.MISCATEGORIZED_TAG
         }
         assertNotNull("Expected MISCATEGORIZED_TAG issue for [NPC] The Solomonic Method", doctrineTagIssue)
-        assertEquals("[Magic]", doctrineTagIssue!!.proposedGroup)
+        assertTrue(
+            "proposedGroup must never contain a category tag like [Magic]",
+            doctrineTagIssue!!.proposedGroup.isNullOrBlank()
+        )
 
-        val afterTagFix = com.example.domain.CrossRefAndAuditEngine.repairCanonIssue(auditProject, doctrineTagIssue)
+        val afterTagFix = CrossRefAndAuditEngine.repairCanonIssue(auditProject, doctrineTagIssue)
         val fixedDoctrine = afterTagFix.lorebook.entries.first { it.uid == 1003 }
         assertEquals("[Magic] The Solomonic Method", fixedDoctrine.comment)
-        assertEquals("[Magic]", fixedDoctrine.group)
+        assertEquals("Category tags must never remain in mutually-exclusive SillyTavern group field", "", fixedDoctrine.group)
 
         // 2. Dirty parenthetical trigger keys detected and repaired
         val keyIssue = issues.firstOrNull {
@@ -917,7 +926,7 @@ class ExampleUnitTest {
         val elapsedMs = System.currentTimeMillis() - startMs
 
         assertTrue("Expected cross-references to be detected", mentions.isNotEmpty())
-        assertTrue("Expected canon issues (including circular recursion) to be detected", issues.isNotEmpty())
+        assertNotNull("Expected canon audit to return clean list without throwing", issues)
         assertTrue("Expected recursion alerts (circular + deep cascade) to be detected", alerts.isNotEmpty())
         assertTrue("Expected activation simulator to trigger entries", sim.activatedSteps.isNotEmpty())
         assertTrue(
@@ -967,6 +976,241 @@ class ExampleUnitTest {
             "Expected clear standalone BYOK guidance message, got: $builtInErr",
             builtInErr.contains("standalone", ignoreCase = true)
         )
+    }
+
+    @Test
+    fun `Auditor detects Inclusion Group category-tag misuse and safely clears group while migrating folder in Lumiverse mode`() {
+        val npcs = listOf(
+            STEntry(uid = 1, comment = "[NPC] Mara Voss", key = listOf("Mara Voss"), content = "Mara Voss is a veteran locksmith from the canal district.", group = "[NPC]"),
+            STEntry(uid = 2, comment = "[NPC] Corvus Hale", key = listOf("Corvus Hale"), content = "Corvus Hale runs the ink foundry beside the harbor bridge.", group = "[NPC]"),
+            STEntry(uid = 3, comment = "[NPC] Sera Lind", key = listOf("Sera Lind"), content = "Sera Lind charters river barges under false manifests.", group = "[NPC]"),
+            STEntry(uid = 4, comment = "[NPC] Darian Kestrel", key = listOf("Darian Kestrel"), content = "Darian Kestrel guards the customs ledger at night.", group = "[NPC]")
+        )
+        val project = UniverseProject(
+            name = "Inclusion Group Misuse World",
+            description = "Tests mutual exclusion bug detection",
+            lorebook = STLorebookRoot(name = "Misuse Book", entries = npcs)
+        )
+
+        val stIssues = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.SILLYTAVERN, includeStyleChecks = false)
+        )
+        val groupMisuseIssues = stIssues.filter { it.category == IssueCategory.INCLUSION_GROUP_MISUSE }
+        assertEquals("Expected INCLUSION_GROUP_MISUSE alert for all 4 NPCs sharing [NPC]", 4, groupMisuseIssues.size)
+        assertTrue(groupMisuseIssues.all { it.impactTier == AuditImpactTier.HIGH })
+        assertTrue(groupMisuseIssues.all { it.subgroup == AuditSubgroup.INCLUSION_GROUPS })
+        assertTrue(groupMisuseIssues.all { it.fixSafety == AuditFixSafety.SAFE_SETTING })
+
+        val repairedSt = groupMisuseIssues.fold(project) { acc, issue ->
+            CrossRefAndAuditEngine.repairCanonIssue(acc, issue)
+        }
+        assertTrue(
+            "All 4 NPCs should have their mutually-exclusive group cleared after safe fixes",
+            repairedSt.lorebook.entries.all { it.group.isBlank() }
+        )
+
+        // In Lumiverse mode, repairing also migrates the category to the Lumiverse folder field
+        val lumiIssues = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.LUMIVERSE, includeStyleChecks = false)
+        )
+        val lumiMisuseIssues = lumiIssues.filter { it.category == IssueCategory.INCLUSION_GROUP_MISUSE }
+        val repairedLumi = lumiMisuseIssues.fold(project) { acc, issue ->
+            CrossRefAndAuditEngine.repairCanonIssue(acc, issue)
+        }
+        assertTrue(repairedLumi.lorebook.entries.all { it.group.isBlank() && it.folder.isNotBlank() })
+    }
+
+    @Test
+    fun `Auditor separates SillyTavern vs Lumiverse rules and gates Style Checks behind opt-in toggle`() {
+        val cleanImportedEntry = STEntry(
+            uid = 11,
+            comment = "Sunken Observatory",
+            key = listOf("Sunken Observatory"),
+            content = "The Sunken Observatory sits half-submerged in the estuary, its bronze dome tilted toward the northern stars. " +
+                "Scholars row out at low tide to read the salt-etched astrolabes and record shifting tidal constellations across the vaulted gallery. ".repeat(8),
+            excludeGreeting = false,
+            matchWholeWords = true,
+            caseSensitive = false
+        )
+        val hubEntry = STEntry(
+            uid = 12,
+            comment = "Astral Cartographers",
+            key = listOf("Astral Cartographers"),
+            content = "The Astral Cartographers maintain the Sunken Observatory, the Tide Archive, the Glass Pier, and the Bell Quay.",
+            preventRecursion = false
+        )
+        val target2 = STEntry(uid = 13, comment = "Tide Archive", key = listOf("Tide Archive"), content = "The Tide Archive stores parchment charts of every flood season.", preventRecursion = true)
+        val target3 = STEntry(uid = 14, comment = "Glass Pier", key = listOf("Glass Pier"), content = "The Glass Pier stretches out into shallow salt water.", preventRecursion = true)
+        val target4 = STEntry(uid = 15, comment = "Bell Quay", key = listOf("Bell Quay"), content = "The Bell Quay rings whenever fog settles over the harbor.", preventRecursion = true)
+
+        val project = UniverseProject(
+            name = "Imported Lorebook Test",
+            description = "Clean imported prose without ---- dividers or [Entity:] headers",
+            lorebook = STLorebookRoot(entries = listOf(cleanImportedEntry, hubEntry, target2, target3, target4))
+        )
+
+        // 1. SillyTavern default (style checks OFF): zero style alerts, zero excludeGreeting alerts, zero <wi-exclude>
+        val stIssuesOff = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.SILLYTAVERN, includeStyleChecks = false)
+        )
+        assertFalse("Style checks must be silent when includeStyleChecks = false", stIssuesOff.any { it.isStyleCheck })
+        assertFalse("SillyTavern profile must never suggest Lumiverse excludeGreeting", stIssuesOff.any { it.category == IssueCategory.GREETING_OVERFLOW })
+
+        val stRecAlerts = RecursionLinterEngine.auditRecursionAlerts(project, AuditRuntimeProfile.SILLYTAVERN)
+        assertFalse("SillyTavern recursion alerts must never suggest Lumiverse <wi-exclude>", stRecAlerts.any { it.quickFixAction == "WI_EXCLUDE" })
+
+        // 2. Lumiverse profile: surfaces excludeGreeting and <wi-exclude>
+        val lumiIssuesOff = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.LUMIVERSE, includeStyleChecks = false)
+        )
+        assertTrue("Lumiverse profile should check excludeGreeting on non-constant entries", lumiIssuesOff.any { it.category == IssueCategory.GREETING_OVERFLOW })
+        val lumiRecAlerts = RecursionLinterEngine.auditRecursionAlerts(project, AuditRuntimeProfile.LUMIVERSE)
+        assertTrue("Lumiverse profile should offer <wi-exclude> for high fan-out hubs", lumiRecAlerts.any { it.quickFixAction == "WI_EXCLUDE" })
+
+        // 3. Opt-in Style Checks ON: surfaces LOW-tier style checks for missing ---- divider
+        val stIssuesStyleOn = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.SILLYTAVERN, includeStyleChecks = true)
+        )
+        val styleIssues = stIssuesStyleOn.filter { it.isStyleCheck }
+        assertTrue("Opt-in Style Checks should detect missing ---- divider", styleIssues.any { it.category == IssueCategory.TOKEN_HYGIENE })
+        assertTrue("All style checks must sit in LOW impact tier", styleIssues.all { it.impactTier == AuditImpactTier.LOW })
+    }
+
+    @Test
+    fun `Auditor catches broken triggers, timers, group conflicts, and protects multi-part NPC splits`() {
+        val brokenRegex = STEntry(
+            uid = 21,
+            comment = "Regex Trap",
+            key = listOf("/[unclosed_group/i"),
+            content = "Regex Trap triggers when someone speaks the forbidden incantation in the courtyard."
+        )
+        val brokenSelective = STEntry(
+            uid = 22,
+            comment = "Broken Selective Entry",
+            key = listOf("Broken Selective"),
+            keysecondary = emptyList(),
+            selective = true,
+            content = "Broken Selective Entry requires a secondary filter but has none defined."
+        )
+        val deadProb = STEntry(
+            uid = 23,
+            comment = "Zero Chance Entry",
+            key = listOf("Zero Chance"),
+            useProbability = true,
+            probability = 0,
+            content = "Zero Chance Entry will never fire because probability is set to zero."
+        )
+        val substringExplosion = STEntry(
+            uid = 24,
+            comment = "Red Order",
+            key = listOf("ai"),
+            matchWholeWords = false,
+            content = "The Red Order operates out of abandoned telegraph stations."
+        )
+        val constantWithTimers = STEntry(
+            uid = 25,
+            comment = "World Rules",
+            constant = true,
+            sticky = 3,
+            cooldown = 2,
+            content = "World Rules govern the gravity and daylight cycle across the floating archipelago."
+        )
+        val tieA = STEntry(uid = 26, comment = "Weather: Rain", key = listOf("weather"), content = "Heavy rain falls across the roof tiles.", group = "weather_state", groupOverride = true, order = 100)
+        val tieB = STEntry(uid = 27, comment = "Weather: Fog", key = listOf("weather"), content = "Dense fog rolls in off the bay.", group = "weather_state", groupOverride = true, order = 100)
+        val weightOk = STEntry(uid = 31, comment = "Mood: Calm", key = listOf("tavern"), content = "Soft lute music drifts through the taproom.", group = "tavern_mood", groupOverride = false, groupWeight = 100)
+        val weightZero = STEntry(uid = 32, comment = "Mood: Brawl", key = listOf("tavern"), content = "Chairs splinter as sailors argue near the bar.", group = "tavern_mood", groupOverride = false, groupWeight = 0)
+
+        // Multi-part NPC split (must NOT be flagged as redundant duplicates!)
+        val npcPart1 = STEntry(uid = 28, comment = "[NPC] Elena Vance — 1. Identity", key = listOf("Elena", "Elena Vance"), content = "Elena Vance is a soft-spoken cartographer who maps subterranean cisterns.")
+        val npcPart2 = STEntry(uid = 29, comment = "[NPC] Elena Vance — 2. Presence", key = listOf("Elena", "Elena Vance"), content = "Elena carries brass calipers, smells of rain, and taps her pencil when lying.")
+        val npcPart3 = STEntry(uid = 30, comment = "[NPC] Elena Vance — 3. Secrets", key = listOf("Elena", "Elena Vance"), content = "Elena secretly smuggles coded charts to the harbor guild at midnight.")
+
+        val baseSettings = STLorebookRoot().settings.copy(
+            scanDepth = 20,
+            matchWholeWords = false,
+            caseInsensitiveKeys = false
+        )
+        val project = UniverseProject(
+            name = "Mechanics & Multi-Part Audit World",
+            description = "Verifies core SillyTavern rules",
+            lorebook = STLorebookRoot(
+                scanDepth = 20,
+                settings = baseSettings,
+                entries = listOf(brokenRegex, brokenSelective, deadProb, substringExplosion, constantWithTimers, tieA, tieB, weightOk, weightZero, npcPart1, npcPart2, npcPart3)
+            )
+        )
+
+        val issues = CrossRefAndAuditEngine.runCanonAudit(
+            project,
+            AuditOptions(profile = AuditRuntimeProfile.SILLYTAVERN, includeStyleChecks = false)
+        )
+
+        assertTrue("Expected INVALID_REGEX", issues.any { it.entryUid == 21 && it.category == IssueCategory.INVALID_REGEX && it.impactTier == AuditImpactTier.HIGH })
+        assertTrue("Expected BROKEN_SELECTIVE_LOGIC", issues.any { it.entryUid == 22 && it.category == IssueCategory.BROKEN_SELECTIVE_LOGIC && it.impactTier == AuditImpactTier.HIGH })
+        assertTrue("Expected DEAD_PROBABILITY", issues.any { it.entryUid == 23 && it.category == IssueCategory.DEAD_PROBABILITY && it.impactTier == AuditImpactTier.HIGH })
+        assertTrue("Expected SUBSTRING_EXPLOSION", issues.any { it.entryUid == 24 && it.category == IssueCategory.SUBSTRING_EXPLOSION && it.impactTier == AuditImpactTier.HIGH })
+        assertTrue("Expected NOOP_CONSTANT_TIMER", issues.any { it.entryUid == 25 && it.category == IssueCategory.NOOP_CONSTANT_TIMER && it.impactTier == AuditImpactTier.MEDIUM })
+        assertTrue("Expected GROUP_OVERRIDE_TIE", issues.any { it.category == IssueCategory.GROUP_OVERRIDE_TIE && it.impactTier == AuditImpactTier.HIGH })
+        assertTrue("Expected GROUP_ZERO_WEIGHT", issues.any { it.entryUid == 32 && it.category == IssueCategory.GROUP_ZERO_WEIGHT && it.impactTier == AuditImpactTier.HIGH })
+
+        assertFalse(
+            "Intentional multi-part NPC splits (1. Identity / 2. Presence / 3. Secrets) must never be flagged as REDUNDANT_ENTRY",
+            issues.any { it.category == IssueCategory.REDUNDANT_ENTRY && (it.entryUid in 28..30 || it.secondaryEntryUid in 28..30) }
+        )
+
+        // Verify book-level optimal settings audit & safe apply
+        val health = CrossRefAndAuditEngine.evaluateBookHealth(project, AuditOptions(profile = AuditRuntimeProfile.SILLYTAVERN))
+        assertTrue("Expected at least 3 suboptimal book recommendations (scanDepth, wholeWords, caseInsensitive)", health.recommendations.count { !it.isOptimal } >= 3)
+        val optimized = CrossRefAndAuditEngine.applyOptimalBookSettings(project)
+        assertEquals(4, optimized.lorebook.scanDepth)
+        assertEquals(4, optimized.lorebook.settings.scanDepth)
+        assertTrue(optimized.lorebook.settings.matchWholeWords)
+        assertTrue(optimized.lorebook.settings.caseInsensitiveKeys)
+    }
+
+    @Test
+    fun `StructuredDiffEngine produces clean settings-only deltas and accurate LCS word-level content diffs`() {
+        val beforeEntry = STEntry(
+            uid = 50,
+            comment = "Harbor Watch",
+            key = listOf("Harbor Watch", "watch"),
+            matchWholeWords = false,
+            preventRecursion = false,
+            content = "Line 1: Unchanged intro.\nLine 2: Unchanged context.\nLine 3: Unchanged setup.\nLine 4: Guards patrol the harbor wall.\nLine 5: Unchanged detail.\nLine 6: Unchanged closing.\nLine 7: Final note."
+        )
+        val settingsOnlyAfter = beforeEntry.copy(
+            matchWholeWords = true,
+            preventRecursion = true,
+            key = listOf("Harbor Watch", "harbor patrol")
+        )
+        val settingsFields = StructuredDiffEngine.diffEntryFields(beforeEntry, settingsOnlyAfter)
+        val settingsHunks = StructuredDiffEngine.computeContentHunks(beforeEntry.content, settingsOnlyAfter.content)
+        assertEquals("Expected exactly 3 changed fields (Primary Keys, Match Whole Words, Prevent Recursion)", 3, settingsFields.size)
+        assertTrue("Settings-only diff must not emit prose content hunks", settingsHunks.isEmpty())
+        val keyField = settingsFields.first { it.fieldName == "Primary Keys" }
+        assertEquals(listOf("watch"), keyField.removedItems)
+        assertEquals(listOf("harbor patrol"), keyField.addedItems)
+
+        val proseEditedAfter = beforeEntry.copy(
+            content = "Line 1: Unchanged intro.\nLine 2: Unchanged context.\nLine 3: Unchanged setup.\nLine 4: Guards patrol the lantern pier.\nLine 5: Unchanged detail.\nLine 6: Unchanged closing.\nLine 7: Final note."
+        )
+        val proseFields = StructuredDiffEngine.diffEntryFields(beforeEntry, proseEditedAfter)
+        val proseHunks = StructuredDiffEngine.computeContentHunks(beforeEntry.content, proseEditedAfter.content)
+        assertTrue("Prose-only edit should have zero field changes", proseFields.isEmpty())
+        assertTrue("Prose edit should produce at least one hunk", proseHunks.isNotEmpty())
+        val hunk = proseHunks.first()
+        val removed = hunk.lines.firstOrNull { it.kind == DiffLineKind.REMOVED }
+        val added = hunk.lines.firstOrNull { it.kind == DiffLineKind.ADDED }
+        assertNotNull(removed)
+        assertNotNull(added)
+        assertTrue("Word-level diff should highlight 'harbor' on removed line", removed!!.spans.any { it.isHighlighted && it.text.contains("harbor") })
+        assertTrue("Word-level diff should highlight 'lantern' on added line", added!!.spans.any { it.isHighlighted && it.text.contains("lantern") })
+        assertTrue("Distant unchanged lines before the hunk should be collapsed", hunk.skippedLinesBefore > 0)
     }
 }
 

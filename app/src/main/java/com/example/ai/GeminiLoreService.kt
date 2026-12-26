@@ -37,6 +37,11 @@ import com.example.model.DeltaUpdateType
 import com.example.model.LoreCategoryTag
 import com.example.model.NanoGptModelFilter
 import com.example.model.RemoteModelInfo
+import com.example.model.AuditFixSafety
+import com.example.model.AuditImpactTier
+import com.example.model.AuditOptions
+import com.example.model.AuditRuntimeProfile
+import com.example.model.AuditSubgroup
 import com.example.model.CanonIssue
 import com.example.model.IssueCategory
 import com.example.model.IssueSeverity
@@ -4429,19 +4434,25 @@ ${wizard.conflict}
      */
     suspend fun runAiDeepAudit(
         project: UniverseProject,
-        useMockMode: Boolean
+        useMockMode: Boolean,
+        options: AuditOptions = AuditOptions()
     ): Result<List<CanonIssue>> {
-        val localIssues = synthesizeSmartDeepAuditIssues(project)
+        val localIssues = synthesizeSmartDeepAuditIssues(project, options)
         if (useMockMode || project.lorebook.entries.isEmpty()) {
             return Result.success(localIssues)
         }
         return runCatching {
-            val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
+            val entries = project.lorebook.entries.filterNot { it.isSectionDivider() || it.disable }
             val digest = entries.take(65).joinToString("\n") { e ->
                 "- UID #${e.uid} | Title: \"${e.comment}\" | Group: \"${e.group}\" | Constant: ${e.constant} | Keys: [${e.key.joinToString(", ")}] | SecKeys: [${e.keysecondary.joinToString(", ")}]\n  Content: ${e.content.replace("\n", " ").take(260)}"
             }
             val systemPrompt = buildString {
                 appendLine(activePromptSettings.aiAuditorPrompt)
+                appendLine("TARGET RUNTIME: ${options.profile.label} (${options.profile.description})")
+                appendLine("CRITICAL SILLYTAVERN/LUMIVERSE ENGINE RULES:")
+                appendLine("- NEVER put category labels like '[NPC]', '[Locations]', '[Factions]', or '[Lore]' into the `group` (Inclusion Group) field! Inclusion Groups are mutually exclusive; leave `proposedGroup` blank unless creating a true mutually-exclusive state machine.")
+                appendLine("- NEVER flag intentional multi-part character or location splits (e.g., 'Elena — 1. Identity', 'Elena — 2. Presence', 'Elena — 3. Secrets') as duplicate or redundant entries.")
+                appendLine("- Only flag genuinely impactful contradictions, true duplicates, clear miscategorized title tags, or broken/generic keywords. Do NOT invent nitpicks.")
                 appendLine(NENS_NAMING_DIRECTIVE)
             }
             val userPrompt = """
@@ -4451,17 +4462,17 @@ ${wizard.conflict}
                 LOREBOOK ENTRIES (${entries.size}):
                 $digest
 
-                Identify all actionable issues across these 4 categories:
-                1. "CONTRADICTION" (autoFixAction="RESOLVE_CONTRADICTION"): Entries that contradict World Rules or another entry's lore/timeline. Provide `proposedContent` that reconciles the conflict.
-                2. "REDUNDANT_ENTRY" (autoFixAction="MERGE_REDUNDANT_ENTRIES"): Pairs of entries covering the same subject or overlapping lore. Set `entryUid` to the primary entry to keep, `secondaryEntryUid` to the redundant entry to merge/remove, and provide merged `proposedContent` and `proposedPrimaryKeys`.
-                3. "MISCATEGORIZED_TAG" (autoFixAction="FIX_MODULE_TAG_GROUP"): Entries whose bracket tag or `group` mismatches their actual subject (especially non-NPCs like locations, doors, portals, spells, rules, or items tagged `[NPC]`). Provide `proposedTitle` (e.g. "[Locations] The Prague Door") and `proposedGroup` (e.g. "[Locations]").
-                4. "BROAD_KEY" or "NO_KEYWORDS" (autoFixAction="REPAIR_AI_KEYWORDS"): Entries with parenthetical keys, "..." placeholders, generic 1-word triggers, or weak keywords. Provide 4-6 clean 1-3 word `proposedPrimaryKeys` and 2-3 `proposedSecondaryKeys`.
+                Identify genuinely impactful issues across these 4 categories:
+                1. "CONTRADICTION" (autoFixAction="RESOLVE_CONTRADICTION"): Entries that clearly contradict World Rules or another entry's lore/timeline. Provide `proposedContent` that minimally reconciles the conflict while preserving the author's voice.
+                2. "REDUNDANT_ENTRY" (autoFixAction="MERGE_REDUNDANT_ENTRIES"): True duplicate pairs covering the exact same subject (skip intentional multi-part Identity/Presence/Secrets splits). Set `entryUid` to the primary entry to keep, `secondaryEntryUid` to the redundant entry to merge/remove, and provide merged `proposedContent` and `proposedPrimaryKeys`.
+                3. "MISCATEGORIZED_TAG" (autoFixAction="FIX_MODULE_TAG_GROUP"): Entries whose bracket title tag mismatches their actual subject (especially non-persons like locations, doors, portals, spells, rules, or items tagged `[NPC]`). Provide `proposedTitle` only (leave `proposedGroup` empty!).
+                4. "BROAD_KEY" or "NO_KEYWORDS" (autoFixAction="REPAIR_AI_KEYWORDS"): Entries with parenthetical keys, "..." placeholders, generic 1-word triggers, or weak keywords. Provide 3-6 clean 1-3 word `proposedPrimaryKeys` and optional `proposedSecondaryKeys`.
             """.trimIndent()
 
-            val jsonSchemaHint = """{"issues":[{"severity":"CRITICAL|MAJOR|MINOR","category":"CONTRADICTION|REDUNDANT_ENTRY|MISCATEGORIZED_TAG|BROAD_KEY","entryUid":101,"secondaryEntryUid":102,"targetTitle":"...","description":"...","proposedFixSummary":"...","autoFixAction":"RESOLVE_CONTRADICTION|MERGE_REDUNDANT_ENTRIES|FIX_MODULE_TAG_GROUP|REPAIR_AI_KEYWORDS","proposedTitle":"[Locations] ...","proposedGroup":"[Locations]","proposedContent":"----\n[Entity: ...]\n...","proposedPrimaryKeys":["..."],"proposedSecondaryKeys":["..."]}]}"""
+            val jsonSchemaHint = """{"issues":[{"severity":"CRITICAL|MAJOR|MINOR","category":"CONTRADICTION|REDUNDANT_ENTRY|MISCATEGORIZED_TAG|BROAD_KEY","entryUid":101,"secondaryEntryUid":102,"targetTitle":"...","description":"...","proposedFixSummary":"...","autoFixAction":"RESOLVE_CONTRADICTION|MERGE_REDUNDANT_ENTRIES|FIX_MODULE_TAG_GROUP|REPAIR_AI_KEYWORDS","proposedTitle":"[Locations] ...","proposedContent":"...","proposedPrimaryKeys":["..."],"proposedSecondaryKeys":["..."]}]}"""
 
             val rawJson = executeModelCall(
-                taskTitle = "Running AI Deep Audit (Contradictions, Redundancies, Tags & Keys)",
+                taskTitle = "Running AI Deep Audit (${options.profile.shortLabel})",
                 systemInstruction = systemPrompt,
                 userPrompt = userPrompt,
                 firebaseModelProvider = { dnaModel },
@@ -4490,7 +4501,25 @@ ${wizard.conflict}
                         if (ja == null) emptyList() else (0 until ja.length()).mapNotNull { ja.optString(it).takeIf { s -> s.isNotBlank() } }
 
                     val targetEntry = entries.find { it.uid == uid }
+                    val secondaryEntry = secUid?.let { s -> entries.find { it.uid == s } }
+                    // Guard against AI flagging intentional multi-part splits as duplicates
+                    if ((cat == IssueCategory.REDUNDANT_ENTRY || cat == IssueCategory.DUPLICATE_ENTRY) &&
+                        targetEntry != null && secondaryEntry != null &&
+                        areIntentionalMultiPartSplit(targetEntry, secondaryEntry)
+                    ) {
+                        continue
+                    }
+
                     val title = o.optString("targetTitle", targetEntry?.comment ?: "Entry #${uid ?: 0}")
+                    val impact = when (cat) {
+                        IssueCategory.CONTRADICTION, IssueCategory.REDUNDANT_ENTRY, IssueCategory.DUPLICATE_ENTRY -> AuditImpactTier.HIGH
+                        else -> AuditImpactTier.MEDIUM
+                    }
+                    val safety = when (action) {
+                        "MERGE_REDUNDANT_ENTRIES", "DELETE_REDUNDANT_ENTRY" -> AuditFixSafety.DESTRUCTIVE
+                        "REPAIR_AI_KEYWORDS" -> AuditFixSafety.TEXT_EDIT // AI-generated key rewrites require review
+                        else -> AuditFixSafety.TEXT_EDIT
+                    }
                     aiIssues.add(
                         CanonIssue(
                             severity = sev,
@@ -4499,38 +4528,65 @@ ${wizard.conflict}
                             entryUid = uid,
                             secondaryEntryUid = secUid,
                             description = o.optString("description", "AI Audit detected a canon or structural issue."),
-                            proposedFixSummary = o.optString("proposedFixSummary", "Apply AI-recommended repair."),
+                            proposedFixSummary = o.optString("proposedFixSummary", "Review AI-recommended repair."),
                             autoFixAction = action,
                             proposedTitle = o.optString("proposedTitle", "").takeIf { it.isNotBlank() },
-                            proposedGroup = o.optString("proposedGroup", "").takeIf { it.isNotBlank() },
+                            proposedGroup = null, // Never let AI write category tags into SillyTavern Inclusion Group
                             proposedContent = o.optString("proposedContent", "").takeIf { it.isNotBlank() },
                             proposedPrimaryKeys = sanitizeTriggerKeys(toStrList(o.optJSONArray("proposedPrimaryKeys")), title),
                             proposedSecondaryKeys = sanitizeTriggerKeys(toStrList(o.optJSONArray("proposedSecondaryKeys"))),
-                            isAiDetected = true
+                            isAiDetected = true,
+                            impactTier = impact,
+                            subgroup = CanonIssue.inferDefaultSubgroup(cat),
+                            fixSafety = safety
                         )
                     )
                 }
             }
-            // Combine AI issues with deterministic deep checks (deduplicated by entryUid + category)
             (aiIssues + localIssues)
                 .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}" }
-                .sortedBy { it.severity.ordinal }
+                .sortedWith(compareBy({ it.impactTier.rank }, { it.subgroup.ordinal }, { it.severity.ordinal }))
         }.onFailure { e ->
             if (e is CancellationException) throw e
             Log.e(TAG, "runAiDeepAudit failed, returning local deep audit issues", e)
         }.recover { localIssues }
     }
 
-    /**
-     * Deterministic + semantic deep audit engine that catches miscategorized [NPC] tags/groups,
-     * duplicate/redundant entries to merge or delete, parenthetical/placeholder trigger keys,
-     * and rule contradictions even when offline.
-     */
-    fun synthesizeSmartDeepAuditIssues(project: UniverseProject): List<CanonIssue> {
-        val results = mutableListOf<CanonIssue>()
-        val entries = project.lorebook.entries.filterNot { it.isSectionDivider() }
+    private val MULTIPART_MARKER_REGEX = Regex(
+        """(?:\b(?:part|pt|phase|stage|tier|act|layer)\s*\d+|\b[1-9]\.\s*(?:identity|presence|secrets?|voice|lore|combat|background|personality)|\b(?:identity|presence|secrets?|voice|appearance|backstory|relationships|combat|mechanics)\b)""",
+        RegexOption.IGNORE_CASE
+    )
 
-        // 1. Detect miscategorized module tags & groups (especially non-NPCs tagged [NPC])
+    private fun areIntentionalMultiPartSplit(a: STEntry, b: STEntry): Boolean {
+        // Different intentional inclusion groups or distinct selective-logic gating = intentional split
+        if (a.group.isNotBlank() && b.group.isNotBlank() && a.group.equals(b.group, ignoreCase = true)) {
+            return true
+        }
+        if (a.selective != b.selective) return true
+        val suffixA = a.comment.substringAfter("—", "").ifBlank { a.comment.substringAfter(":", "") }.trim()
+        val suffixB = b.comment.substringAfter("—", "").ifBlank { b.comment.substringAfter(":", "") }.trim()
+        if (suffixA.isNotBlank() && suffixB.isNotBlank() && !suffixA.equals(suffixB, ignoreCase = true)) {
+            if (MULTIPART_MARKER_REGEX.containsMatchIn(suffixA) || MULTIPART_MARKER_REGEX.containsMatchIn(suffixB)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Deterministic deep audit checks:
+     * 1. Non-persons clearly miscategorized with `[NPC]` title prefix (updates title/header only — NEVER writes to `entry.group`!).
+     * 2. Parenthetical / placeholder trigger keys (`"Elena (the mage)"`, `"..."`, >5-word clauses).
+     * 3. True duplicate entries (explicitly skipping intentional multi-part splits like Identity / Presence / Secrets).
+     */
+    fun synthesizeSmartDeepAuditIssues(
+        project: UniverseProject,
+        options: AuditOptions = AuditOptions()
+    ): List<CanonIssue> {
+        val results = mutableListOf<CanonIssue>()
+        val entries = project.lorebook.entries.filterNot { it.isSectionDivider() || it.disable }
+
+        // 1. Miscategorized [NPC] title tags & broken parenthetical/placeholder keys
         entries.forEach { entry ->
             val rawTitle = entry.comment.trim()
             val cleanSubject = entry.extractCoreEntityName().ifBlank { rawTitle.substringAfter("]").trim() }
@@ -4546,12 +4602,6 @@ ${wizard.conflict}
                 expectedTag != "[NPC]" &&
                 expectedTag != "[Lore]"
 
-            val isGroupDesynced = currentPrefix.isNotEmpty() &&
-                currentPrefix.startsWith("[") &&
-                entry.group != currentPrefix &&
-                !entry.group.endsWith("_deck") &&
-                !entry.group.endsWith("_state")
-
             if (isMistakenNpc) {
                 val fixedTitle = "$expectedTag $cleanSubject"
                 val fixedContent = entry.content.replace(
@@ -4560,61 +4610,56 @@ ${wizard.conflict}
                 )
                 results.add(
                     CanonIssue(
-                        severity = IssueSeverity.CRITICAL,
+                        severity = IssueSeverity.MAJOR,
                         category = IssueCategory.MISCATEGORIZED_TAG,
                         targetTitle = entry.comment,
                         entryUid = entry.uid,
-                        description = "'$cleanSubject' is tagged as [NPC], but its name and lore describe a ${inferredMod.label} ($expectedTag).",
-                        proposedFixSummary = "Re-tag title to '$fixedTitle', update group to '$expectedTag', and fix [Entity: ...] header.",
+                        description = "'$cleanSubject' is labeled [NPC], but its name and lore describe a ${inferredMod.label} ($expectedTag).",
+                        proposedFixSummary = "Update title tag to '$fixedTitle' (leaves Inclusion Group untouched).",
                         autoFixAction = "FIX_MODULE_TAG_GROUP",
                         proposedTitle = fixedTitle,
-                        proposedGroup = expectedTag,
-                        proposedContent = fixedContent,
-                        isAiDetected = true
-                    )
-                )
-            } else if (isGroupDesynced) {
-                results.add(
-                    CanonIssue(
-                        severity = IssueSeverity.MINOR,
-                        category = IssueCategory.MISCATEGORIZED_TAG,
-                        targetTitle = entry.comment,
-                        entryUid = entry.uid,
-                        description = "Entry title uses module tag '$currentPrefix', but its inclusion/module group is '${entry.group.ifBlank { "(empty)" }}'.",
-                        proposedFixSummary = "Sync entry group to '$currentPrefix' so module grouping stays consistent.",
-                        autoFixAction = "FIX_MODULE_TAG_GROUP",
-                        proposedTitle = entry.comment,
-                        proposedGroup = currentPrefix,
-                        isAiDetected = true
+                        proposedGroup = null,
+                        proposedFolder = if (options.profile == AuditRuntimeProfile.LUMIVERSE) {
+                            entry.copy(comment = fixedTitle).resolvedLumiverseFolder()
+                        } else null,
+                        proposedContent = fixedContent.takeIf { it != entry.content },
+                        isAiDetected = false,
+                        impactTier = AuditImpactTier.MEDIUM,
+                        subgroup = AuditSubgroup.KEYWORDS_LINKS,
+                        fixSafety = AuditFixSafety.TEXT_EDIT
                     )
                 )
             }
 
-            // 2. Detect parenthetical or placeholder trigger keys
-            val hasParentheticalOrDots = entry.key.any { it.contains("(") || it.contains("...") || it.split(" ").size > 5 } ||
-                entry.keysecondary.any { it.contains("(") || it.contains("...") }
-            if (hasParentheticalOrDots) {
-                val cleanPrimary = sanitizeTriggerKeys(entry.key, cleanSubject)
-                val cleanSecondary = sanitizeTriggerKeys(entry.keysecondary)
-                results.add(
-                    CanonIssue(
-                        severity = IssueSeverity.MAJOR,
-                        category = IssueCategory.BROAD_KEY,
-                        targetTitle = entry.comment,
-                        entryUid = entry.uid,
-                        description = "Contains parenthetical explanations, '...' placeholders, or multi-clause strings in trigger keys (${entry.key.joinToString(", ")}).",
-                        proposedFixSummary = "Sanitize to clean 1–3 word roleplay triggers: ${cleanPrimary.joinToString(", ")}.",
-                        autoFixAction = "REPAIR_AI_KEYWORDS",
-                        proposedPrimaryKeys = cleanPrimary,
-                        proposedSecondaryKeys = cleanSecondary,
-                        isAiDetected = true
+            // 2. Parenthetical, placeholder, or sentence-long trigger keys
+            if (!entry.useRegex) {
+                val hasParentheticalOrDots = entry.key.any { it.contains("(") || it.contains("...") || it.trim().split(Regex("\\s+")).size > 5 } ||
+                    entry.keysecondary.any { it.contains("(") || it.contains("...") }
+                if (hasParentheticalOrDots) {
+                    val cleanPrimary = sanitizeTriggerKeys(entry.key, cleanSubject)
+                    val cleanSecondary = sanitizeTriggerKeys(entry.keysecondary)
+                    results.add(
+                        CanonIssue(
+                            severity = IssueSeverity.MAJOR,
+                            category = IssueCategory.BROAD_KEY,
+                            targetTitle = entry.comment,
+                            entryUid = entry.uid,
+                            description = "Trigger keys contain parenthetical notes, '...' placeholders, or full sentences (${entry.key.joinToString(", ")}) that won't match natural chat.",
+                            proposedFixSummary = "Clean to 1–3 word roleplay triggers: ${cleanPrimary.joinToString(", ")}.",
+                            autoFixAction = "REPAIR_AI_KEYWORDS",
+                            proposedPrimaryKeys = cleanPrimary,
+                            proposedSecondaryKeys = cleanSecondary,
+                            isAiDetected = false,
+                            impactTier = AuditImpactTier.MEDIUM,
+                            subgroup = AuditSubgroup.KEYWORDS_LINKS,
+                            fixSafety = AuditFixSafety.SAFE_SETTING
+                        )
                     )
-                )
+                }
             }
         }
 
-        // 3. Detect duplicate or redundant entries (same normalized subject or >65% overlapping primary keys)
-        // Precompute subjects and key sets in O(N) instead of inside the O(N^2) nested loop.
+        // 3. True duplicate / redundant entries (skipping intentional multi-part splits)
         val normalizedSubjects = entries.map { it.extractCoreEntityName().lowercase().removePrefix("the ").trim() }
         val normalizedKeySets = entries.map { e ->
             e.key.map { it.lowercase().trim() }.filter { it.length >= 4 }.toSet()
@@ -4622,13 +4667,15 @@ ${wizard.conflict}
         val handledPairs = HashSet<Long>()
         var redundantCount = 0
         for (i in entries.indices) {
-            if (redundantCount >= 40) break
+            if (redundantCount >= 35) break
             val a = entries[i]
             val subjA = normalizedSubjects[i]
             val keysA = normalizedKeySets[i]
             for (j in i + 1 until entries.size) {
-                if (redundantCount >= 40) break
+                if (redundantCount >= 35) break
                 val b = entries[j]
+                if (areIntentionalMultiPartSplit(a, b)) continue
+
                 val minUid = minOf(a.uid, b.uid).toLong()
                 val maxUid = maxOf(a.uid, b.uid).toLong()
                 val pairKey = (minUid shl 32) or (maxUid and 0xFFFFFFFFL)
@@ -4643,7 +4690,7 @@ ${wizard.conflict}
                         if (k in keysB) sharedCount++
                     }
                     sharedCount >= 2 &&
-                        sharedCount.toFloat() / minOf(keysA.size, keysB.size).toFloat() >= 0.65f
+                        sharedCount.toFloat() / minOf(keysA.size, keysB.size).toFloat() >= 0.70f
                 } else false
 
                 if (sameSubject || highKeyOverlap) {
@@ -4656,10 +4703,12 @@ ${wizard.conflict}
                         .filterNot { it.trim() == "----" || it.trim().startsWith("[Entity:", ignoreCase = true) }
                         .joinToString("\n")
                         .trim()
-                    val mergedContent = if (a.content.contains(bBodyWithoutHeader.take(60), ignoreCase = true)) {
+                    val mergedContent = if (bBodyWithoutHeader.isBlank() ||
+                        a.content.contains(bBodyWithoutHeader.take(60), ignoreCase = true)
+                    ) {
                         a.content
                     } else {
-                        "${a.content.trim()}\n\n[Merged Canon Details from ${b.comment}]:\n$bBodyWithoutHeader"
+                        "${a.content.trim()}\n\n$bBodyWithoutHeader"
                     }
                     results.add(
                         CanonIssue(
@@ -4669,16 +4718,19 @@ ${wizard.conflict}
                             entryUid = a.uid,
                             secondaryEntryUid = b.uid,
                             description = if (sameSubject) {
-                                "Both entries cover the same entity ('$subjA'), splitting context tokens and risking contradictory triggers."
+                                "Two separate entries cover the same subject ('$subjA'), firing together and doubling token cost."
                             } else {
-                                "Entries share overlapping trigger keys (${sharedKeys.joinToString(", ")}) and redundant lore."
+                                "Entries share ≥70% identical trigger keys (${sharedKeys.joinToString(", ")}) and likely overlap."
                             },
-                            proposedFixSummary = "Merge unique lore & trigger keys from '#${b.uid} ${b.comment}' into '#${a.uid} ${a.comment}' and remove the duplicate.",
+                            proposedFixSummary = "Review diff to merge unique lore into '#${a.uid} ${a.comment}' and remove '#${b.uid} ${b.comment}', or delete duplicate.",
                             autoFixAction = "MERGE_REDUNDANT_ENTRIES",
                             proposedContent = mergedContent,
                             proposedPrimaryKeys = mergedKeys,
                             proposedSecondaryKeys = mergedSecKeys,
-                            isAiDetected = true
+                            isAiDetected = false,
+                            impactTier = AuditImpactTier.HIGH,
+                            subgroup = AuditSubgroup.CANON_DUPLICATES,
+                            fixSafety = AuditFixSafety.DESTRUCTIVE
                         )
                     )
                     redundantCount++

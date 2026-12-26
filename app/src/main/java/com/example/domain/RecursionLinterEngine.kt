@@ -1,12 +1,11 @@
 package com.example.domain
 
-import com.example.model.IssueSeverity
+import com.example.model.AuditRuntimeProfile
 import com.example.model.LoreKeywordValidator
 import com.example.model.RecursionEdge
 import com.example.model.RecursionIssueType
 import com.example.model.RecursionLinterAlert
 import com.example.model.RecursionNode
-import com.example.model.STEntry
 import com.example.model.UniverseProject
 
 object RecursionLinterEngine {
@@ -17,7 +16,7 @@ object RecursionLinterEngine {
     )
 
     /**
-     * Builds a full directed graph of recursive keyword triggers between all Lorebook entries.
+     * Builds a full directed graph of recursive keyword triggers between all active Lorebook entries.
      * Precomputes lowercased text and normalized trigger keys in O(N) and uses zero-allocation
      * word-boundary scanning so 200+ entry lorebooks complete in milliseconds.
      */
@@ -27,7 +26,7 @@ object RecursionLinterEngine {
 
         // 1. Precompute normalized scannable text and valid trigger keys once per entry (O(N))
         val cleanLowerByUid = HashMap<Int, String>(entries.size * 2)
-        val validKeysByUid = HashMap<Int, List<Pair<String, String>>>(entries.size * 2) // original to lower
+        val validKeysByUid = HashMap<Int, List<Pair<String, String>>>(entries.size * 2)
         val titleByUid = HashMap<Int, String>(entries.size * 2)
 
         entries.forEach { entry ->
@@ -100,12 +99,22 @@ object RecursionLinterEngine {
     }
 
     /**
-     * Inspects the graph and generates actionable linter alerts:
-     * - Circular Recursion Bombs (A ↔ B)
-     * - Deep Cascade Chains (3+ hops, bounded BFS/DFS to prevent O(N!) blowup on dense graphs)
-     * - Unprotected child recursion opportunities
+     * Inspects the graph and generates profile-accurate, actionable recursion alerts:
+     * - Circular Recursion Loops (A ↔ B) -> Safe SillyTavern/Lumiverse `preventRecursion = true`
+     * - Deep Cascade Chains (3+ hops, bounded DFS to stay O(1)-bounded on 200+ entry graphs)
+     * - High Fan-Out Hubs:
+     *   - In SillyTavern mode: recommends safe `preventRecursion = true` (NEVER leaks `<wi-exclude>` tags)
+     *   - In Lumiverse mode: offers `<wi-exclude>` (marked review-required) for tangential child keywords
      */
-    fun auditRecursionAlerts(project: UniverseProject): List<RecursionLinterAlert> {
+    fun auditRecursionAlerts(
+        project: UniverseProject,
+        profile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN
+    ): List<RecursionLinterAlert> {
+        // If recursive scanning is globally disabled for the lorebook, recursive cascades won't occur.
+        if (!project.lorebook.recursiveScanning && !project.lorebook.settings.recursiveScanning) {
+            return emptyList()
+        }
+
         val nodes = buildRecursionGraph(project)
         val nodeMap = nodes.associateBy { it.uid }
         val alerts = mutableListOf<RecursionLinterAlert>()
@@ -127,7 +136,7 @@ object RecursionLinterEngine {
                                 targetUid = edge.targetUid,
                                 targetTitle = edge.targetTitle,
                                 triggeringKeyword = edge.matchedKeyword,
-                                description = "Circular Recursion Bomb: '${source.title}' and '${edge.targetTitle}' mutually trigger each other's keywords without preventRecursion or <wi-exclude>.",
+                                description = "Mutual loop: '${source.title}' and '${edge.targetTitle}' trigger each other via '${edge.matchedKeyword}'. Enabling preventRecursion breaks the cycle cleanly without editing prose.",
                                 quickFixAction = "PREVENT_RECURSION"
                             )
                         )
@@ -137,9 +146,7 @@ object RecursionLinterEngine {
         }
 
         // 2. Detect Deep Cascading Chains (3 hops = 4 nodes) with strict depth & step bounds
-        // Stops immediately upon finding a 4-node simple path per root so dense 200+ entry graphs
-        // never experience exponential O(N!) path enumeration.
-        val maxTotalDeepAlerts = 40
+        val maxTotalDeepAlerts = 30
         var totalDeepAlerts = 0
         var totalSteps = 0
         val maxStepsBudget = 6000
@@ -150,13 +157,13 @@ object RecursionLinterEngine {
             path.add(rootUid)
 
             fun dfs(currentUid: Int) {
-                if (found.size >= 2 || totalSteps >= maxStepsBudget) return
+                if (found.size >= 1 || totalSteps >= maxStepsBudget) return
                 totalSteps++
                 val node = nodeMap[currentUid] ?: return
                 if (node.preventRecursion || node.outgoingLinks.isEmpty()) return
 
                 for (edge in node.outgoingLinks) {
-                    if (found.size >= 2 || totalSteps >= maxStepsBudget) return
+                    if (found.size >= 1 || totalSteps >= maxStepsBudget) return
                     val nextUid = edge.targetUid
                     if (nextUid in path) continue
                     path.add(nextUid)
@@ -192,7 +199,7 @@ object RecursionLinterEngine {
                         targetUid = secondUid,
                         targetTitle = secondTitle,
                         triggeringKeyword = firstHopKey,
-                        description = "Deep Recursion Chain (${path.size - 1}+ hops): ${chainTitles.joinToString(" → ")}. May cause sudden context explosion during roleplay turns.",
+                        description = "3+ hop cascade: ${chainTitles.joinToString(" → ")}. Stopping further recursion on '$secondTitle' caps context spikes during roleplay.",
                         quickFixAction = "PREVENT_RECURSION"
                     )
                 )
@@ -200,27 +207,41 @@ object RecursionLinterEngine {
             }
         }
 
-        // 3. Unprotected child keywords in long entries (capped to keep alert list snappy)
-        var unprotectedCount = 0
+        // 3. High fan-out hubs (4+ child triggers from one entry)
+        var hubAlertsCount = 0
         for (node in nodes) {
-            if (unprotectedCount >= 60) break
-            if (!node.preventRecursion && node.outgoingLinks.size >= 3) {
-                node.outgoingLinks.take(2).forEach { link ->
-                    if (unprotectedCount < 60) {
-                        alerts.add(
-                            RecursionLinterAlert(
-                                issueType = RecursionIssueType.UNPROTECTED_CHILD,
-                                sourceUid = node.uid,
-                                sourceTitle = node.title,
-                                targetUid = link.targetUid,
-                                targetTitle = link.targetTitle,
-                                triggeringKeyword = link.matchedKeyword,
-                                description = "'${node.title}' triggers '${link.targetTitle}' on '${link.matchedKeyword}'. Wrapping it in <wi-exclude> blocks child recursion while preserving narrative text.",
-                                quickFixAction = "WI_EXCLUDE"
-                            )
+            if (hubAlertsCount >= 25) break
+            if (!node.preventRecursion && node.outgoingLinks.size >= 4) {
+                if (profile == AuditRuntimeProfile.LUMIVERSE) {
+                    val link = node.outgoingLinks.first()
+                    alerts.add(
+                        RecursionLinterAlert(
+                            issueType = RecursionIssueType.UNPROTECTED_CHILD,
+                            sourceUid = node.uid,
+                            sourceTitle = node.title,
+                            targetUid = link.targetUid,
+                            targetTitle = link.targetTitle,
+                            triggeringKeyword = link.matchedKeyword,
+                            description = "'${node.title}' pulls ${node.outgoingLinks.size} other entries recursively (including '${link.targetTitle}' via '${link.matchedKeyword}'). In Lumiverse, wrapping tangential mentions in <wi-exclude> blocks accidental pulls.",
+                            quickFixAction = "WI_EXCLUDE"
                         )
-                        unprotectedCount++
-                    }
+                    )
+                    hubAlertsCount++
+                } else {
+                    val sampleTargets = node.outgoingLinks.take(3).joinToString(", ") { it.targetTitle }
+                    alerts.add(
+                        RecursionLinterAlert(
+                            issueType = RecursionIssueType.UNPROTECTED_CHILD,
+                            sourceUid = node.uid,
+                            sourceTitle = node.title,
+                            targetUid = node.uid,
+                            targetTitle = node.title,
+                            triggeringKeyword = "${node.outgoingLinks.size} child triggers",
+                            description = "High fan-out hub: '${node.title}' recursively triggers ${node.outgoingLinks.size} other entries ($sampleTargets). Enabling preventRecursion stops a single mention from flooding your token budget.",
+                            quickFixAction = "PREVENT_RECURSION"
+                        )
+                    )
+                    hubAlertsCount++
                 }
             }
         }
@@ -229,7 +250,8 @@ object RecursionLinterEngine {
     }
 
     /**
-     * Builds a human-readable Before vs After diff preview for any RecursionLinterAlert.
+     * Builds a human-readable Before vs After text pair for legacy callers.
+     * Prefer [StructuredDiffEngine.diffForRecursionAlert] for UI rendering.
      */
     fun buildRecursionAlertDiffPreview(
         project: UniverseProject,
@@ -237,8 +259,8 @@ object RecursionLinterEngine {
     ): Pair<String, String> {
         val afterProject = when (alert.quickFixAction) {
             "PREVENT_RECURSION" -> applyPreventRecursion(project, alert.targetUid)
+            "EXCLUDE_RECURSION" -> applyExcludeRecursion(project, alert.targetUid)
             "WI_EXCLUDE" -> applyWiExcludeWrap(project, alert.sourceUid, alert.triggeringKeyword)
-            "SELECTIVE_LOGIC" -> applySwitchToSelectiveLogic(project, alert.targetUid, "conspiracy")
             else -> applyPreventRecursion(project, alert.targetUid)
         }
         val affectedUid = if (alert.quickFixAction == "WI_EXCLUDE") alert.sourceUid else alert.targetUid
@@ -252,7 +274,7 @@ object RecursionLinterEngine {
     }
 
     /**
-     * One-click Fix 1: Enable preventRecursion = true on the entry.
+     * Safe Setting Fix: Enable preventRecursion = true on the entry (stops it from triggering downstream entries).
      */
     fun applyPreventRecursion(project: UniverseProject, uid: Int): UniverseProject {
         val entries = project.lorebook.entries.map { entry ->
@@ -262,7 +284,17 @@ object RecursionLinterEngine {
     }
 
     /**
-     * One-click Fix 2: Wrap child keywords inside <wi-exclude>keyword</wi-exclude> in the source entry's content.
+     * Safe Setting Fix: Enable excludeRecursion = true on the entry (only direct chat messages can trigger it).
+     */
+    fun applyExcludeRecursion(project: UniverseProject, uid: Int): UniverseProject {
+        val entries = project.lorebook.entries.map { entry ->
+            if (entry.uid == uid) entry.copy(excludeRecursion = true) else entry
+        }
+        return project.copy(lorebook = project.lorebook.copy(entries = entries))
+    }
+
+    /**
+     * Lumiverse-only Text Fix: Wrap child keywords inside <wi-exclude>keyword</wi-exclude>.
      */
     fun applyWiExcludeWrap(project: UniverseProject, sourceUid: Int, keyword: String): UniverseProject {
         val entries = project.lorebook.entries.map { entry ->
@@ -275,16 +307,17 @@ object RecursionLinterEngine {
     }
 
     /**
-     * One-click Fix 3: Switch entry to Selective Logic (AND ANY / selectiveLogic: 2) with a qualifying secondary key.
+     * Switch entry to Selective Logic with an explicit caller-provided secondary key (never hardcoded).
      */
     fun applySwitchToSelectiveLogic(
         project: UniverseProject,
         targetUid: Int,
         secondaryKey: String
     ): UniverseProject {
+        if (secondaryKey.isBlank()) return project
         val entries = project.lorebook.entries.map { entry ->
             if (entry.uid == targetUid) {
-                val updatedSecondary = (entry.keysecondary + secondaryKey).distinct()
+                val updatedSecondary = (entry.keysecondary + secondaryKey.trim()).distinct()
                 entry.copy(
                     selective = true,
                     selectiveLogic = 2, // AND ANY
@@ -323,22 +356,23 @@ object RecursionLinterEngine {
 
     private fun isWordChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
 
-    /**
-     * Plain-English educational explanation of WHY a RecursionLinterAlert is flagged and how <wi-exclude> or preventRecursion works.
-     */
-    fun explainRecursionAlertRationale(alert: RecursionLinterAlert): String {
+    fun explainRecursionAlertRationale(
+        alert: RecursionLinterAlert,
+        profile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN
+    ): String {
         return when (alert.quickFixAction) {
             "WI_EXCLUDE" ->
-                "Why this is suggested: '${alert.sourceTitle}' mentions the word '${alert.triggeringKeyword}' in passing inside its lore text. Because '${alert.triggeringKeyword}' is a trigger keyword for '${alert.targetTitle}', every time '${alert.sourceTitle}' activates, the recursive scanner sees '${alert.triggeringKeyword}' and automatically pulls in '${alert.targetTitle}' too—wasting your token budget on tangential lore!\n\n" +
-                    "What the '<wi-exclude>' Fix does: Wraps the word as '<wi-exclude>${alert.triggeringKeyword}</wi-exclude>'. In SillyTavern & Lumiverse, text inside <wi-exclude>...</wi-exclude> is IGNORED by the keyword recursion scanner (so it won't trigger '${alert.targetTitle}'), while the tags themselves are stripped out before sending the prompt so the AI still reads the normal word '${alert.triggeringKeyword}' in the sentence!"
+                "'${alert.sourceTitle}' mentions '${alert.triggeringKeyword}' in its prose, which recursively pulls in '${alert.targetTitle}'. " +
+                    "In Lumiverse, wrapping it in <wi-exclude>${alert.triggeringKeyword}</wi-exclude> hides that word from the keyword scanner while stripping the tags before the LLM sees it. " +
+                    "(Note: Switch to SillyTavern profile if exporting to standard SillyTavern, which does not strip <wi-exclude> tags.)"
 
-            "PREVENT_RECURSION" ->
-                "Why this is suggested: '${alert.sourceTitle}' and '${alert.targetTitle}' form a recursion chain or mutual loop via '${alert.triggeringKeyword}'. Left unchecked, one triggered entry sets off a domino cascade that floods your per-turn token budget.\n\n" +
-                    "What Enable preventRecursion does: Turns on the '🛑 No Recursion' shield ('preventRecursion = true') on '${alert.targetTitle}'. The entry can still be triggered normally, but its own text won't be scanned to trigger further child entries."
+            "EXCLUDE_RECURSION" ->
+                "Turns on 'Non-Recursable (excludeRecursion = true)' on '${alert.targetTitle}'. It will still activate whenever mentioned directly in chat, but other lorebook entries can no longer pull it in accidentally."
 
             else ->
-                "Why this is suggested: '${alert.targetTitle}' is being triggered too easily during recursive cascades.\n\n" +
-                    "What Selective Logic does: Requires both the primary keyword AND a qualifying secondary context keyword before '${alert.targetTitle}' is allowed to fire."
+                "Turns on 'Prevent Further Recursion (preventRecursion = true)' on '${alert.targetTitle}' — a 100% safe SillyTavern & Lumiverse setting. " +
+                    "The entry still activates normally when triggered, but its text won't set off downstream chain reactions or mutual loops." +
+                    if (profile == AuditRuntimeProfile.SILLYTAVERN) " (Zero prose edits; universally supported in SillyTavern V2/V3.)" else ""
         }
     }
 }

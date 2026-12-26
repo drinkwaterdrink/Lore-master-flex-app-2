@@ -9,8 +9,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Research-Backed Lorebook Auditor Overhaul (`07 Trace` → `Audit`):**
+  - Added toggleable **SillyTavern** vs. **Lumiverse** runtime profiles (persisted across launches) so rules only recommend features supported by the selected runtime (`<wi-exclude>` and `excludeGreeting` are scoped strictly to Lumiverse; SillyTavern uses `preventRecursion` and standard World Info settings).
+  - Organized all audit findings into **3 clear Impact Tiers** (`High Impact`, `Medium Impact`, `Low Impact · Style`) with clean **category subgroups** (`Broken Triggers & Matching`, `Inclusion Group Conflicts`, `Recursion Loops & Cascades`, `Canon Contradictions & Duplicates`, `Token Budget & Entry Sizing`, `Timing, Order & Placement`, `Keywords & Cross-Links`, `Optional Formatting & Style`) and quick impact filter cards.
+  - Added **Opt-In Style Checks** toggle (**OFF by default**) so opinionated formatting suggestions (`----` dividers, `[Entity: ...]` headers, thin stubs) never spam imported lorebooks unless explicitly enabled.
+  - Added **Book-Level Optimal Settings Advisor** evaluating `scanDepth`, `matchWholeWords`, `caseSensitive`, and constant-entry budget share with one-tap safe optimization.
+  - Added high-value lorebook engine diagnostics: invalid `/regex/` patterns, broken `selective = true` with empty secondary keys, `0%` dead probability, short-key substring explosions (`matchWholeWords = false`), `groupOverride` order ties, `groupWeight <= 0`, no-op `sticky`/`cooldown`/`delay` timers on constant entries, insertion `order` inversions, and out-of-range `@Depth` / excessive `scanDepth`.
+  - Added **Safe-by-Default Fix Policy & Undo Stack**: bulk **Fix Safe Settings** only modifies non-destructive settings/metadata; any prose edit, merge, or deletion requires opening the Diff Review modal first, and up to 10 recent audit fixes can be reverted with one-tap **Undo** (plus **Dismiss** for false positives).
+  - Rebuilt the **Diff Viewer** (`StructuredDiffEngine` + `StructuredAuditDiffComponents`) with Light/Dark theme support, changed-only settings deltas (`Before → After` + `+`/`−` keyword chips), and true LCS line + inline word-level prose diff hunks with collapsed context and a *"Show Full Entry"* toggle.
 - Created comprehensive GitHub `README.md` covering all 9 Workspace Stations, Live World Architect AI, standalone BYOK provider setup, supported import/export formats, large-lorebook architecture, and Android APK installation/update guidance.
 - Created `CHANGELOG.md` to track all future features, fixes, and releases.
+
+### Fixed
+- **Critical SillyTavern Inclusion Group Bug:** Removed the legacy audit/AI rule that placed category tags (`[NPC]`, `[Locations]`, `[Magic]`, etc.) into the mutually-exclusive `entry.group` field (which prevented two entries in the same category from ever activating together in SillyTavern). The Auditor now actively detects and safely repairs category-tag misuse in `entry.group` (migrating to `folder` in Lumiverse mode).
+- **Eliminated Destructive & Hallucinated Auto-Fixes:** Removed the destructive 3-part NPC boilerplate overwrite (`SPLIT_NPC_3_PART` — heavy `>500t` entries are now non-destructive advisories), removed steampunk/hardcoded placeholder prose injections, and protected intentional multi-part character splits (`1. Identity`, `2. Presence`, `3. Secrets`) from false duplicate/redundancy alerts.
 
 ---
 

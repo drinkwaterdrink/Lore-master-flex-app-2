@@ -24,6 +24,10 @@ import com.example.model.ArchitectPersonaPreset
 import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
+import com.example.model.AuditBookHealthSummary
+import com.example.model.AuditFixSafety
+import com.example.model.AuditOptions
+import com.example.model.AuditRuntimeProfile
 import com.example.model.BlueprintEntryPlan
 import com.example.model.CanonIssue
 import com.example.model.CanonProfile
@@ -188,6 +192,12 @@ data class LoreMasterUiState(
     val crossRefMentions: List<CrossRefMention> = emptyList(),
     val canonIssues: List<CanonIssue> = emptyList(),
     val recursionAlerts: List<RecursionLinterAlert> = emptyList(),
+    val auditProfile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN,
+    val auditIncludeStyleChecks: Boolean = false,
+    val auditBookHealth: AuditBookHealthSummary? = null,
+    val dismissedAuditKeys: Set<String> = emptySet(),
+    val canUndoAuditFix: Boolean = false,
+    val lastAuditActionLabel: String? = null,
     // Activation Simulator & Multi-Turn Sandbox state
     val simulatorInput: String = "Seraphina Vance steps into the Sunken Ward carrying a contraband chime as the Eclipse Bell tolls.",
     val simulatorMaxDepth: Int = 3,
@@ -233,7 +243,8 @@ private data class AuditScanResults(
     val mentions: List<CrossRefMention>,
     val issues: List<CanonIssue>,
     val alerts: List<RecursionLinterAlert>,
-    val sim: SimulationResult
+    val sim: SimulationResult,
+    val bookHealth: AuditBookHealthSummary
 )
 
 class LoreMasterViewModel(application: Application) : AndroidViewModel(application) {
@@ -254,6 +265,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
+    private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
 
     private var activeAiJob: Job? = null
     private var debouncedSaveJob: Job? = null
@@ -265,6 +277,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         val savedDarkTheme = prefs.getBoolean("is_dark_theme", true)
+        val savedAuditProfileName = prefs.getString("audit_runtime_profile", AuditRuntimeProfile.SILLYTAVERN.name)
+            ?: AuditRuntimeProfile.SILLYTAVERN.name
+        val savedAuditProfile = runCatching { AuditRuntimeProfile.valueOf(savedAuditProfileName) }
+            .getOrDefault(AuditRuntimeProfile.SILLYTAVERN)
+        val savedAuditStyleChecks = prefs.getBoolean("audit_include_style_checks", false)
+        _uiState.update {
+            it.copy(
+                auditProfile = savedAuditProfile,
+                auditIncludeStyleChecks = savedAuditStyleChecks
+            )
+        }
         val savedDensity = prefs.getString("codex_density", "DETAILED") ?: "DETAILED"
         val savedPresetName = prefs.getString("architect_persona_preset_v2", ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.name)
             ?: ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.name
@@ -414,7 +437,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         delayMs: Long = 400L,
         force: Boolean = false
     ) {
-        val analysisKey = "${project.id}_${project.revision}_${project.lorebook.entries.size}_${project.characterCards.size}"
+        val profile = _uiState.value.auditProfile
+        val includeStyle = _uiState.value.auditIncludeStyleChecks
+        val analysisKey = "${project.id}_${project.revision}_${project.lorebook.entries.size}_${project.characterCards.size}_${profile.name}_$includeStyle"
         if (!force && lastAnalyzedProjectKey == analysisKey) return
 
         debouncedAuditJob?.cancel()
@@ -424,16 +449,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
             val currentSimInput = _uiState.value.simulatorInput
             val currentSimDepth = _uiState.value.simulatorMaxDepth
+            val options = AuditOptions(profile = profile, includeStyleChecks = includeStyle)
             val results = withContext(Dispatchers.Default) {
                 val m = CrossRefAndAuditEngine.scanCrossReferences(project)
-                val i = CrossRefAndAuditEngine.runCanonAudit(project)
-                val r = RecursionLinterEngine.auditRecursionAlerts(project)
+                val i = CrossRefAndAuditEngine.runCanonAudit(project, options)
+                val r = RecursionLinterEngine.auditRecursionAlerts(project, profile)
                 val s = ActivationSimulatorEngine.simulateActivation(
                     project,
                     currentSimInput,
                     currentSimDepth
                 )
-                AuditScanResults(m, i, r, s)
+                val h = CrossRefAndAuditEngine.evaluateBookHealth(project, options)
+                AuditScanResults(m, i, r, s, h)
             }
             lastAnalyzedProjectKey = analysisKey
             _uiState.update { current ->
@@ -442,7 +469,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     crossRefMentions = results.mentions,
                     canonIssues = results.issues,
                     recursionAlerts = results.alerts,
-                    simulationResult = results.sim
+                    simulationResult = results.sim,
+                    auditBookHealth = results.bookHealth
                 )
             }
         }
@@ -2856,41 +2884,116 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         commitProjectMutation(current, "Auto-linked ${unlinked.size} cross-references across entries & cards!", immediatePersist = true)
     }
 
+    private fun pushAuditUndoSnapshot(project: UniverseProject, actionLabel: String) {
+        auditUndoStack.addLast(project to actionLabel)
+        while (auditUndoStack.size > 10) {
+            auditUndoStack.removeFirst()
+        }
+        _uiState.update {
+            it.copy(
+                canUndoAuditFix = auditUndoStack.isNotEmpty(),
+                lastAuditActionLabel = actionLabel
+            )
+        }
+    }
+
+    fun setAuditRuntimeProfile(profile: AuditRuntimeProfile) {
+        prefs.edit().putString("audit_runtime_profile", profile.name).apply()
+        _uiState.update { it.copy(auditProfile = profile) }
+        val active = _uiState.value.activeProject ?: return
+        scheduleBackgroundAnalysis(active, delayMs = 0L, force = true)
+    }
+
+    fun toggleAuditStyleChecks(enabled: Boolean) {
+        prefs.edit().putBoolean("audit_include_style_checks", enabled).apply()
+        _uiState.update { it.copy(auditIncludeStyleChecks = enabled) }
+        val active = _uiState.value.activeProject ?: return
+        scheduleBackgroundAnalysis(active, delayMs = 0L, force = true)
+    }
+
+    fun dismissAuditIssue(dismissKey: String) {
+        _uiState.update { it.copy(dismissedAuditKeys = it.dismissedAuditKeys + dismissKey) }
+    }
+
+    fun clearDismissedAuditIssues() {
+        _uiState.update { it.copy(dismissedAuditKeys = emptySet()) }
+    }
+
+    fun undoLastAuditFix() {
+        if (auditUndoStack.isEmpty()) return
+        val (snapshot, label) = auditUndoStack.removeLast()
+        _uiState.update {
+            it.copy(
+                canUndoAuditFix = auditUndoStack.isNotEmpty(),
+                lastAuditActionLabel = auditUndoStack.lastOrNull()?.second
+            )
+        }
+        commitProjectMutation(
+            snapshot,
+            toastMessage = "Undid: $label",
+            recordUndo = false,
+            immediatePersist = true
+        )
+    }
+
+    fun applyOptimalBookSettings() {
+        val active = _uiState.value.activeProject ?: return
+        val updated = CrossRefAndAuditEngine.applyOptimalBookSettings(active)
+        if (updated == active) {
+            _uiState.update { it.copy(statusBannerMessage = "Global lorebook settings are already optimal.") }
+            return
+        }
+        pushAuditUndoSnapshot(active, "Optimal Book Settings")
+        commitProjectMutation(
+            updated,
+            toastMessage = "Applied optimal ${_uiState.value.auditProfile.shortLabel} book settings (Undo available)",
+            immediatePersist = true
+        )
+    }
+
     fun repairSingleCanonIssue(issue: CanonIssue) {
         val active = _uiState.value.activeProject ?: return
         val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, issue)
-        commitProjectMutation(repaired, "Repaired: ${issue.targetTitle}", immediatePersist = true)
+        if (repaired == active) return
+        pushAuditUndoSnapshot(active, issue.targetTitle)
+        commitProjectMutation(repaired, "Applied fix on '${issue.targetTitle}' (Undo available)", immediatePersist = true)
     }
 
     fun deleteRedundantAuditEntry(issue: CanonIssue) {
         val active = _uiState.value.activeProject ?: return
         val deleteIssue = issue.copy(autoFixAction = "DELETE_REDUNDANT_ENTRY")
         val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, deleteIssue)
-        commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}'", immediatePersist = true)
+        if (repaired == active) return
+        pushAuditUndoSnapshot(active, "Delete duplicate (${issue.targetTitle})")
+        commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}' (Undo available)", immediatePersist = true)
     }
 
     fun runAiDeepAuditScan() {
         val active = _uiState.value.activeProject ?: return
+        val options = AuditOptions(
+            profile = _uiState.value.auditProfile,
+            includeStyleChecks = _uiState.value.auditIncludeStyleChecks
+        )
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyStepLabel = "AI Auditor scanning lorebook for contradictions, redundancies, module tags & bad keys..."
+                    busyStepLabel = "AI Auditor (${options.profile.shortLabel}) scanning for contradictions, duplicates, tags & keys..."
                 )
             }
-            val aiIssues = GeminiLoreService.runAiDeepAudit(active, _uiState.value.useMockAiMode)
+            val aiIssues = GeminiLoreService.runAiDeepAudit(active, _uiState.value.useMockAiMode, options)
                 .getOrElse { err ->
                     if (err is CancellationException) return@launch
                     withContext(Dispatchers.Default) {
-                        GeminiLoreService.synthesizeSmartDeepAuditIssues(active)
+                        GeminiLoreService.synthesizeSmartDeepAuditIssues(active, options)
                     }
                 }
             val merged = withContext(Dispatchers.Default) {
-                val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active)
+                val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active, options)
                 (aiIssues + baseIssues)
                     .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}_${it.autoFixAction}" }
-                    .sortedBy { it.severity.ordinal }
+                    .sortedWith(compareBy({ it.impactTier.rank }, { it.subgroup.ordinal }, { it.severity.ordinal }))
             }
 
             val contradictionCount = merged.count { it.category == IssueCategory.CONTRADICTION }
@@ -2902,26 +3005,71 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     isBusy = false,
                     canonIssues = merged,
-                    statusBannerMessage = "AI Deep Audit complete: $contradictionCount contradiction(s), $redundantCount redundant pair(s), $tagCount module tag issue(s), $keyCount keyword issue(s)."
+                    statusBannerMessage = "AI Deep Audit complete: $contradictionCount contradiction(s), $redundantCount duplicate pair(s), $tagCount tag issue(s), $keyCount keyword issue(s)."
                 )
             }
         }
     }
 
-    fun repairAllCriticalAndMajorIssues() {
+    /**
+     * Strictly applies ONLY non-destructive Safe Settings (`AuditFixSafety.SAFE_SETTING` + safe
+     * `PREVENT_RECURSION`/`EXCLUDE_RECURSION` flags) in a single atomic pass with Undo support.
+     * Never auto-edits entry prose, renames titles, or merges/deletes entries.
+     */
+    fun repairAllSafeAuditIssues() {
         val initial = _uiState.value.activeProject ?: return
-        val issues = _uiState.value.canonIssues.filter { it.severity == IssueSeverity.CRITICAL || it.severity == IssueSeverity.MAJOR }
-        if (issues.isEmpty()) return
-        viewModelScope.launch {
-            val repaired = withContext(Dispatchers.Default) {
-                var current = initial
-                issues.forEach { issue ->
-                    current = CrossRefAndAuditEngine.repairCanonIssue(current, issue)
-                }
-                current
-            }
-            commitProjectMutation(repaired, "Auto-repaired ${issues.size} Canon & Linter issues!", immediatePersist = true)
+        val dismissed = _uiState.value.dismissedAuditKeys
+        val safeIssues = _uiState.value.canonIssues.filter {
+            it.fixSafety == AuditFixSafety.SAFE_SETTING && it.stableDismissKey !in dismissed
         }
+        val safeAlerts = _uiState.value.recursionAlerts.filter { alert ->
+            (alert.quickFixAction == "PREVENT_RECURSION" || alert.quickFixAction == "EXCLUDE_RECURSION") &&
+                "REC_${alert.issueType.name}_${alert.sourceUid}_${alert.targetUid}" !in dismissed
+        }
+        if (safeIssues.isEmpty() && safeAlerts.isEmpty()) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "No safe setting fixes queued. Text edits & merges require individual diff review.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            val (repaired, appliedCount) = withContext(Dispatchers.Default) {
+                var current = initial
+                var count = 0
+                safeAlerts.forEach { alert ->
+                    val next = when (alert.quickFixAction) {
+                        "EXCLUDE_RECURSION" -> RecursionLinterEngine.applyExcludeRecursion(current, alert.targetUid)
+                        else -> RecursionLinterEngine.applyPreventRecursion(current, alert.targetUid)
+                    }
+                    if (next != current) {
+                        current = next
+                        count++
+                    }
+                }
+                safeIssues.forEach { issue ->
+                    val next = CrossRefAndAuditEngine.repairCanonIssue(current, issue)
+                    if (next != current) {
+                        current = next
+                        count++
+                    }
+                }
+                current to count
+            }
+            if (appliedCount > 0) {
+                pushAuditUndoSnapshot(initial, "$appliedCount Safe Setting Fix(es)")
+                commitProjectMutation(
+                    repaired,
+                    "Applied $appliedCount safe setting fix(es) — entry prose untouched (Undo available)",
+                    immediatePersist = true
+                )
+            } else {
+                _uiState.update { it.copy(statusBannerMessage = "All safe settings are already applied.") }
+            }
+        }
+    }
+
+    fun repairAllCriticalAndMajorIssues() {
+        repairAllSafeAuditIssues()
     }
 
     // --- Activation & Roleplay Simulator ---
@@ -4268,9 +4416,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     // --- Visual Recursion Graph & Linter ---
     fun runRecursionLinterAudit() {
         val active = _uiState.value.activeProject ?: return
+        val profile = _uiState.value.auditProfile
         viewModelScope.launch {
             val alerts = withContext(Dispatchers.Default) {
-                RecursionLinterEngine.auditRecursionAlerts(active)
+                RecursionLinterEngine.auditRecursionAlerts(active, profile)
             }
             _uiState.update { current ->
                 if (current.activeProjectId != active.id) current
@@ -4283,11 +4432,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val active = _uiState.value.activeProject ?: return
         val updated = when (alert.quickFixAction) {
             "PREVENT_RECURSION" -> RecursionLinterEngine.applyPreventRecursion(active, alert.targetUid)
+            "EXCLUDE_RECURSION" -> RecursionLinterEngine.applyExcludeRecursion(active, alert.targetUid)
             "WI_EXCLUDE" -> RecursionLinterEngine.applyWiExcludeWrap(active, alert.sourceUid, alert.triggeringKeyword)
-            "SELECTIVE_LOGIC" -> RecursionLinterEngine.applySwitchToSelectiveLogic(active, alert.targetUid, "conspiracy")
             else -> RecursionLinterEngine.applyPreventRecursion(active, alert.targetUid)
         }
-        commitProjectMutation(updated, "Applied recursion fix on '${alert.targetTitle}'", immediatePersist = true)
+        if (updated == active) return
+        pushAuditUndoSnapshot(active, "Recursion fix (${alert.targetTitle})")
+        commitProjectMutation(updated, "Applied recursion fix on '${alert.targetTitle}' (Undo available)", immediatePersist = true)
     }
 
     // --- Multi-Turn Trigger Sandbox & Simulator Drawer ---
@@ -4623,19 +4774,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun repairAllGraphAndAuditIssues() {
-        val alerts = _uiState.value.recursionAlerts
-        alerts.forEach { alert ->
-            val currentProj = _uiState.value.activeProject ?: return@forEach
-            val fixed = when (alert.quickFixAction) {
-                "PREVENT_RECURSION" -> RecursionLinterEngine.applyPreventRecursion(currentProj, alert.targetUid)
-                "WI_EXCLUDE" -> RecursionLinterEngine.applyWiExcludeWrap(currentProj, alert.sourceUid, alert.triggeringKeyword)
-                "SELECTIVE_LOGIC" -> RecursionLinterEngine.applySwitchToSelectiveLogic(currentProj, alert.targetUid, "conspiracy")
-                else -> RecursionLinterEngine.applyPreventRecursion(currentProj, alert.targetUid)
-            }
-            commitProjectMutation(fixed, "Fixed recursion alert on '${alert.targetTitle}'", immediatePersist = false)
-        }
-        repairAllCriticalAndMajorIssues()
-        runRecursionLinterAudit()
+        repairAllSafeAuditIssues()
     }
 
     // --- Feature 1: "Stop Sending Anonymous Entries" Auto-Contextualizer ---
