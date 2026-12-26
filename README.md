@@ -73,6 +73,9 @@ Imports handle UTF-8 BOMs, Android Storage Access Framework (SAF) display names,
 
 ## Installing & Updating from GitHub Releases
 
+Staging-Codex pushes publish a separate **Staging** prerelease when the build checks pass. Its version comes from `version.properties`. Check **Settings → About** for the version and build number on your device. Staging requires the signing certificate used by public version 1.0.6 so an eligible installation can update in place. Android also requires an increasing build number, so switching back to an older stable APK may require waiting for a newer stable build.
+
+
 ### Quick Install on Android (Android 7.0 / API 24+)
 
 1. Open the repository's **Releases** page on GitHub and select the latest release.

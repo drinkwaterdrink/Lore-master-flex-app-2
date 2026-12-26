@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.BuildConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -376,6 +377,16 @@ fun SettingsPreferencesScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+
+        item {
+            PrototypeSectionCut(label = "ABOUT")
+            Text(
+                text = "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                style = InstrumentTypeScale.BodyUi,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(vertical = 8.dp).testTag("settings_app_version")
+            )
         }
 
         // 2. Section Cut: APPEARANCE

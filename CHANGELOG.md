@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.7]
+
+### Added
+- Settings shows the APK version and build number under About.
+- Staging-Codex publishes a versioned APK prerelease after unit tests, lint and APK identity checks. The workflow requires the signing certificate used by the public 1.0.6 APK.
+
+
 ### Added
 - **Research-Backed Lorebook Auditor Overhaul (`07 Trace` → `Audit`):**
   - Added toggleable **SillyTavern** vs. **Lumiverse** runtime profiles (persisted across launches) so rules only recommend features supported by the selected runtime (`<wi-exclude>` and `excludeGreeting` are scoped strictly to Lumiverse; SillyTavern uses `preventRecursion` and standard World Info settings).

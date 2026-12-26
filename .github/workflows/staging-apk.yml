@@ -1,0 +1,127 @@
+name: Staging-Codex Android APK
+
+on:
+  push:
+    branches: [Staging-Codex]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.name }}
+      build: ${{ steps.version.outputs.code }}
+      fingerprint: ${{ steps.apk.outputs.fingerprint }}
+    env:
+      EXPECTED_SIGNER: 0fdcee37d89dafd89f7108cf503b2392a34adfde1cc6e587e873f38c42c45b21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Read committed app version
+        id: version
+        run: |
+          name=$(sed -n 's/^versionName=//p' version.properties)
+          code=$(sed -n 's/^versionCode=//p' version.properties)
+          [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$code" =~ ^[1-9][0-9]*$ ]] && (( code > 106 ))
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Install Android build tools
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" 'platforms;android-36.1' 'build-tools;36.0.0'
+      - name: Run Android unit tests and lint
+        run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug
+      - name: Restore the original CI signing key
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: loremaster-debug-keystore-v1
+      - name: Build and verify compatible APK
+        id: apk
+        env:
+          LEGACY_KEYSTORE_BASE64: ${{ secrets.STAGING_COMPATIBLE_KEYSTORE_BASE64 }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.name }}
+          EXPECTED_BUILD: ${{ steps.version.outputs.code }}
+        run: |
+          if [[ -n "$LEGACY_KEYSTORE_BASE64" ]]; then
+            printf '%s' "$LEGACY_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+          elif [[ -f debug.keystore.base64 ]]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          elif [[ -f .ci-keystore/debug.keystore ]]; then
+            cp .ci-keystore/debug.keystore debug.keystore
+          else
+            echo "::error::Original CI signing key unavailable. Recover it into STAGING_COMPATIBLE_KEYSTORE_BASE64."
+            exit 1
+          fi
+          bash ./gradlew :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          signer_report=$("$tools/apksigner" verify --print-certs "$apk")
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signer_report")
+          if [[ "$signer" != "$EXPECTED_SIGNER" ]]; then
+            echo "::error::APK signer does not match the public 1.0.6 update certificate."
+            exit 1
+          fi
+          package=$("$tools/aapt" dump badging "$apk" | sed -n '/^package: /p')
+          [[ "$package" == *"name='com.aistudio.loremaster.vxkpmq'"* ]]
+          [[ "$package" == *"versionName='$EXPECTED_VERSION'"* ]]
+          [[ "$package" == *"versionCode='$EXPECTED_BUILD'"* ]]
+          echo "fingerprint=$signer" >> "$GITHUB_OUTPUT"
+          cp "$apk" "LoreMaster-Flex-Staging-v$EXPECTED_VERSION.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-staging-apk
+          path: LoreMaster-Flex-Staging-*.apk
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: build-and-verify
+    permissions:
+      contents: write
+    concurrency:
+      group: staging-release-${{ needs.build-and-verify.outputs.version }}
+    env:
+      VERSION: ${{ needs.build-and-verify.outputs.version }}
+      BUILD: ${{ needs.build-and-verify.outputs.build }}
+      FINGERPRINT: ${{ needs.build-and-verify.outputs.fingerprint }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-staging-apk
+      - name: Publish staging prerelease
+        run: |
+          tag="staging-v$VERSION"
+          existing=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [[ -n "$existing" ]]; then
+            tagged_commit=$(awk 'END {print $1}' <<< "$existing")
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Version $VERSION already belongs to another commit."
+              exit 1
+            fi
+          fi
+          apk="LoreMaster-Flex-Staging-v$VERSION.apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            {
+              printf 'Android build %s\n\nCommit: %s\n\nSigning SHA-256: %s\n\n' "$BUILD" "$GITHUB_SHA" "$FINGERPRINT"
+              awk -v heading="## [$VERSION]" '
+                index($0, heading) == 1 { active=1; next }
+                active && /^## / { exit }
+                active { print }
+              ' CHANGELOG.md
+            } > release-notes.md
+            gh release create "$tag" "$apk" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "LoreMaster Flex Staging v$VERSION" --notes-file release-notes.md
+          fi
