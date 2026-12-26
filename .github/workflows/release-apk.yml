@@ -44,6 +44,12 @@ jobs:
             chmod +x ./gradlew
           fi
 
+      - name: Restore cached fallback debug keystore (only used if repo keystore is absent)
+        uses: actions/cache@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: loremaster-debug-keystore-v1
+
       - name: Prepare signing keystore and build APK
         id: build_apk
         env:
@@ -55,6 +61,15 @@ jobs:
           if [ ! -f "./gradlew" ]; then
             GRADLE_CMD="gradle"
           fi
+
+          # Monotonically increasing versionCode guarantees Android allows in-place updates
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          export APP_VERSION_CODE="$VERSION_CODE"
+          export APP_VERSION_NAME="$VERSION_NAME"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Building Release APK with configured upload keystore..."
             echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
@@ -62,16 +77,30 @@ jobs:
             $GRADLE_CMD :app:assembleRelease
             echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "build_variant=release" >> "$GITHUB_OUTPUT"
+            echo "signing_source=GitHub Secret (RELEASE_KEYSTORE_BASE64)" >> "$GITHUB_OUTPUT"
+            CERT_FP=$(keytool -list -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 "SHA256:" | awk '{print $2}' || echo "unavailable")
+            echo "cert_sha256=$CERT_FP" >> "$GITHUB_OUTPUT"
           else
-            echo "Building installable APK signed with project debug keystore..."
             if [ -f "debug.keystore.base64" ]; then
+              echo "Decoding persistent repository debug.keystore.base64..."
               base64 --decode debug.keystore.base64 > debug.keystore
+              echo "signing_source=Repository debug.keystore.base64 (consistent across builds)" >> "$GITHUB_OUTPUT"
+            elif [ -f ".ci-keystore/debug.keystore" ]; then
+              echo "Reusing cached persistent debug.keystore..."
+              cp .ci-keystore/debug.keystore debug.keystore
+              echo "signing_source=Cached CI debug.keystore (consistent across builds)" >> "$GITHUB_OUTPUT"
             else
-              keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generating persistent debug.keystore and caching for future updates..."
+              mkdir -p .ci-keystore
+              keytool -genkey -v -keystore .ci-keystore/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              cp .ci-keystore/debug.keystore debug.keystore
+              echo "signing_source=Newly generated cached CI debug.keystore" >> "$GITHUB_OUTPUT"
             fi
             $GRADLE_CMD :app:assembleDebug
             echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
             echo "build_variant=debug" >> "$GITHUB_OUTPUT"
+            CERT_FP=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -m1 "SHA256:" | awk '{print $2}' || echo "unavailable")
+            echo "cert_sha256=$CERT_FP" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Determine release tag and APK filename
@@ -103,16 +132,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: "LoreMaster Flex (${{ steps.release_meta.outputs.tag }})"
+          name: "LoreMaster Flex v${{ steps.build_apk.outputs.version_name }} (${{ steps.release_meta.outputs.tag }})"
           body: |
-            ## LoreMaster Flex Android APK (${{ steps.release_meta.outputs.tag }})
+            ## LoreMaster Flex Android APK — v${{ steps.build_apk.outputs.version_name }} (Build `${{ steps.build_apk.outputs.version_code }}`)
 
             - **Build variant:** `${{ steps.build_apk.outputs.build_variant }}`
+            - **Signing source:** `${{ steps.build_apk.outputs.signing_source }}`
+            - **Signing SHA-256:** `${{ steps.build_apk.outputs.cert_sha256 }}`
             - **Commit:** `${{ github.sha }}`
 
-            ### Install on Android
+            ### Install / Update on Android
             1. Download **`${{ steps.release_meta.outputs.apk_file }}`** from the **Assets** section below.
-            2. Open the downloaded `.apk` file on your Android device (allow "Install unknown apps" for your browser/files app if prompted).
+            2. Open the downloaded `.apk` file on your Android device to update in place (allow "Install unknown apps" if prompted).
+            3. *Note:* Android only allows in-place updates when the signing SHA-256 matches your currently installed APK. Once you install a build signed with this consistent key, future updates will install directly over it without losing your worlds or API keys.
           files: ${{ steps.release_meta.outputs.apk_file }}
           make_latest: true
           prerelease: ${{ steps.release_meta.outputs.prerelease }}
