@@ -315,6 +315,7 @@ data class LoreMasterUiState(
     val pendingSmartImport: PendingSmartImportPreview? = null,
     val exportHistory: List<ExportHistoryRecord> = emptyList(),
     val proposalQueue: List<QueuedProposalItem> = emptyList(),
+    val pendingTimelineSuggestions: List<CanonTimelineEvent> = emptyList(),
     // Test Lab saved regression tests & Prompt Inspector
     val simulatorSeed: Long = 0L,
     val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
@@ -2355,6 +2356,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     pendingSmartImport = null,
                     exportHistory = emptyList(),
                     proposalQueue = emptyList(),
+                    pendingTimelineSuggestions = emptyList(),
                     savedActivationTests = emptyList(),
                     activationTestResults = emptyMap(),
                     inspectedPromptTrace = null,
@@ -2385,6 +2387,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 pendingSmartImport = null,
                 exportHistory = storedExports,
                 proposalQueue = storedQueue,
+                pendingTimelineSuggestions = emptyList(),
                 savedActivationTests = storedTests,
                 activationTestResults = emptyMap(),
                 inspectedPromptTrace = null,
@@ -7701,6 +7704,212 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             "Timeline status: $nextStateLabel",
             immediatePersist = true
         )
+    }
+
+    fun launchArchitectWithSelectedSources() {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val selected = state.multiSelectedEntryUids
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(errorBannerMessage = "Select at least one entry first to use as AI source context.") }
+            return
+        }
+        val labels = active.lorebook.entries
+            .filter { it.uid in selected }
+            .take(5)
+            .joinToString(", ") { "#${it.uid} ${it.comment.take(24)}" }
+        _uiState.update {
+            it.copy(
+                architectScope = ArchitectContextScope.SELECTED_ENTRIES,
+                isArchitectOpen = true,
+                statusBannerMessage = "Attached ${selected.size} source entries ($labels) to World Architect."
+            )
+        }
+    }
+
+    fun loadGuidedSampleWorld() {
+        val sampleId = "universe-sample-${java.util.UUID.randomUUID().toString().take(8)}"
+        val entries = listOf(
+            STEntry(
+                uid = 101,
+                comment = "[RULE] Harbor Curfew",
+                key = listOf("curfew", "lantern bell", "after dark"),
+                content = "At dusk the lantern bell tolls three times. Anyone on Lantern Wharf without a harbor seal is detained until sunrise.",
+                order = 90
+            ),
+            STEntry(
+                uid = 102,
+                comment = "[NPC] Captain Mireille",
+                key = listOf("mireille", "captain mireille", "harbor captain"),
+                content = "Harbor watch captain who carries the brass seal ledger. Calm, observant, and suspicious of forged transit papers.",
+                order = 80
+            ),
+            STEntry(
+                uid = 103,
+                comment = "[LOC] Lantern Wharf",
+                key = listOf("lantern wharf", "wharf"),
+                content = "Fog-bound stone pier ringed by amber oil lamps. Smugglers use the sunken stair beneath berth four.",
+                order = 75,
+                preventRecursion = true
+            ),
+            STEntry(
+                uid = 104,
+                comment = "[ENV] Amber Fog",
+                key = listOf("fog", "amber fog"),
+                keysecondary = listOf("wharf", "curfew"),
+                selective = true,
+                content = "Salt mist stained yellow by oil lanterns, cutting visibility to ten paces and muffling footsteps.",
+                order = 70
+            )
+        )
+        val card = CharacterCardV2(
+            id = "card-mireille-${java.util.UUID.randomUUID().toString().take(6)}",
+            name = "Captain Mireille",
+            roleTitle = "Harbor Watch Captain",
+            description = "Watch captain of Lantern Harbor guarding the night ledger and curfew seals.",
+            scenario = "Lantern Wharf after dusk during curfew check.",
+            firstMes = "Three bells already rang. Show your harbor seal before you step onto Lantern Wharf.",
+            alternateGreetings = listOf("The amber fog swallowed the northern beacon. Did your boat pass it?"),
+            linkedLoreEntryUid = 102
+        )
+        val timeline = listOf(
+            CanonTimelineEvent(
+                title = "Curfew bell rings at dusk",
+                summary = "All unsealed boats ordered to tie up at Lantern Wharf.",
+                storyTimeLabel = "Night 1 · Dusk",
+                sequenceOrder = 0,
+                kind = TimelineEventKind.EVENT,
+                involvedEntryUids = listOf(101, 103)
+            ),
+            CanonTimelineEvent(
+                title = "Rumor of forged harbor seals",
+                summary = "Dockhands suspect smugglers copied Captain Mireille's brass stamp.",
+                storyTimeLabel = "Night 1 · Late",
+                sequenceOrder = 1,
+                kind = TimelineEventKind.BELIEF,
+                involvedEntryUids = listOf(102)
+            )
+        )
+        val sampleProject = UniverseProject(
+            id = sampleId,
+            name = "Lantern Harbor (Guided Sample)",
+            description = "Compact sample world with 4 linked entries, 1 character card, a timeline, and a saved activation test.",
+            genre = "Coastal Mystery",
+            tone = "Atmospheric, Tense, Grounded",
+            lorebook = STLorebookRoot(name = "Lantern Harbor (Guided Sample)", entries = entries, tokenBudget = 4096),
+            characterCards = listOf(card),
+            timelineEvents = timeline
+        )
+        val sampleTest = SavedActivationTestCase(
+            name = "Curfew + Wharf Trigger Check",
+            sampleInput = "At Lantern Wharf after curfew, Captain Mireille checks the seal.",
+            expectedActivatedUids = listOf(101, 102, 103),
+            expectedBlockedUids = emptyList()
+        )
+        prefs.edit().putString(
+            "saved_activation_tests_$sampleId",
+            SavedActivationTestCase.serializeListToJson(listOf(sampleTest))
+        ).apply()
+        commitProjectMutation(
+            sampleProject,
+            "Loaded Guided Sample 'Lantern Harbor' — try Codex, Trace Timeline, and Test Lab!",
+            recordUndo = false,
+            immediatePersist = true
+        )
+        _uiState.update {
+            it.copy(
+                activeProjectId = sampleId,
+                showWorldsHome = false,
+                activeTab = MainWorkspaceTab.DESK,
+                selectedEntryUid = 101,
+                selectedCardId = card.id,
+                savedActivationTests = listOf(sampleTest)
+            )
+        }
+    }
+
+    fun suggestTimelineChangesFromTranscript() {
+        val active = _uiState.value.activeProject ?: return
+        val transcript = _uiState.value.chatHistoryDeltaInput
+        val sourceRef = _uiState.value.chatHistoryDeltaSourceRef.trim()
+        if (transcript.isBlank()) return
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Suggest Timeline Events", "Reading transcript…")
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "Extracting timeline events from transcript…",
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "TIMELINE_SUGGEST",
+                        title = "Suggest Timeline Events",
+                        phaseIndex = 0,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Parse", completed = false, active = true),
+                            AiPhaseStep("Timeline", completed = false, active = false)
+                        ),
+                        rangeLabel = "Scanning scene turns…",
+                        progressFraction = 0.45f
+                    )
+                )
+            }
+            try {
+                val res = GeminiLoreService.suggestTimelineEvents(
+                    project = active,
+                    transcript = transcript,
+                    sourceTurnRef = sourceRef,
+                    useMockMode = _uiState.value.useMockAiMode
+                )
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
+                res.fold(
+                    onSuccess = { events ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                pendingTimelineSuggestions = events,
+                                statusBannerMessage = "Suggested ${events.size} timeline event(s) for review."
+                            )
+                        }
+                        recordAiActionInArchitectHistory(
+                            projectId = active.id,
+                            actionTitle = "Suggest Timeline Events",
+                            responseSummary = "Extracted ${events.size} candidate timeline event(s).",
+                            reasoningText = reasoning,
+                            diffSummary = events.take(6).joinToString("\n") { "• [${it.kind.label}] ${it.title}" }
+                        )
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) return@fold
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                errorBannerMessage = err.localizedMessage ?: "Timeline extraction failed."
+                            )
+                        }
+                    }
+                )
+            } finally {
+                stopBackgroundAiTask()
+                _uiState.update {
+                    if (it.aiTaskProgress?.taskKey == "TIMELINE_SUGGEST") it.copy(aiTaskProgress = null) else it
+                }
+            }
+        }
+    }
+
+    fun approveSuggestedTimelineEvent(eventId: String) {
+        val suggestion = _uiState.value.pendingTimelineSuggestions.find { it.id == eventId } ?: return
+        addOrUpdateTimelineEvent(suggestion)
+        _uiState.update { state ->
+            state.copy(pendingTimelineSuggestions = state.pendingTimelineSuggestions.filterNot { it.id == eventId })
+        }
+    }
+
+    fun dismissSuggestedTimelineEvent(eventId: String) {
+        _uiState.update { state ->
+            state.copy(pendingTimelineSuggestions = state.pendingTimelineSuggestions.filterNot { it.id == eventId })
+        }
     }
 
     fun runChatHistoryDeltaAnalysis() {

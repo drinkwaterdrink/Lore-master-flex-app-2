@@ -680,6 +680,21 @@ fun VaultScreen(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { viewModel.loadGuidedSampleWorld() },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, palette.accentSage.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_load_guided_sample_button")
+                ) {
+                    Text(
+                        text = "Try Guided Sample: Lantern Harbor",
+                        style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                        color = palette.accentSage
+                    )
+                }
             }
 
             // 8. Bottom Import / Export & Settings Bar

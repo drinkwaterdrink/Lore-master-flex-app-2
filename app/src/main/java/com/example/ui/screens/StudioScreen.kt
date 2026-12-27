@@ -1265,6 +1265,14 @@ fun StudioScreen(
                     ) {
                         Text("RULE Preset", style = InstrumentTypeScale.CaptionLabel)
                     }
+                    OutlinedButton(
+                        onClick = { viewModel.launchArchitectWithSelectedSources() },
+                        border = BorderStroke(1.dp, palette.accentCopper),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("batch_use_as_sources_button")
+                    ) {
+                        Text("Use as Sources (AI)", style = InstrumentTypeScale.CaptionLabel, color = palette.accentCopper)
+                    }
                     Button(
                         onClick = {
                             if (uiState.multiSelectedEntryUids.isNotEmpty()) {

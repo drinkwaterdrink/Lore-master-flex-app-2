@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.55]
+
+### Added
+- **"Use as Sources (AI)" Multi-Select Drafting**: Added a button inside Codex's multi-select batch toolbar that attaches selected parent entries directly to World Architect (`SELECTED_ENTRIES` scope) for grounded follow-up drafting.
+- **Suggest Timeline Events (Story Director Pattern)**: Added **`Suggest Timeline`** beside **`Extract Deltas`** in **Trace → Timeline** to extract reviewable `EVENT / FACT / BELIEF / THREAD` candidates from a pasted transcript with entry linking and explicit **`Add to Timeline`** / **`Dismiss`** approval.
+- **Guided Sample World**: Added **`Try Guided Sample: Lantern Harbor`** in the **Worlds** vault — creates a compact sample world with 4 linked entries, 1 character card, 2 timeline events, and a pre-saved Test Lab activation regression case.
+- **Unit Tests**: Added `TimelineSuggestAndSampleTest` verifying deterministic classification, entry linking, fenced JSON parsing, and unknown-UID filtering.
+
 ## [1.0.54]
 
 ### Added

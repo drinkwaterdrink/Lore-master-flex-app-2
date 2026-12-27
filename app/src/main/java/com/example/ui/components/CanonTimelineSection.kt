@@ -76,12 +76,16 @@ import java.util.Locale
 fun CanonTimelineSection(
     project: UniverseProject,
     deltaProposals: List<DeltaLorebookProposal>,
+    pendingTimelineSuggestions: List<CanonTimelineEvent> = emptyList(),
     chatDeltaInput: String,
     chatDeltaSourceRef: String,
     isBusy: Boolean,
     onChatDeltaInputChange: (String) -> Unit,
     onChatDeltaSourceRefChange: (String) -> Unit,
     onExtractChatDeltas: () -> Unit,
+    onSuggestTimelineEvents: () -> Unit = {},
+    onApproveTimelineSuggestion: (String) -> Unit = {},
+    onDismissTimelineSuggestion: (String) -> Unit = {},
     onApplyDeltaProposal: (String) -> Unit,
     onSaveTimelineEvent: (CanonTimelineEvent) -> Unit,
     onDeleteTimelineEvent: (String) -> Unit,
@@ -189,9 +193,18 @@ fun CanonTimelineSection(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            OutlinedButton(
+                                onClick = onSuggestTimelineEvents,
+                                enabled = !isBusy && chatDeltaInput.isNotBlank(),
+                                border = BorderStroke(1.dp, palette.accentSage),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("timeline_suggest_events_button")
+                            ) {
+                                Text("Suggest Timeline", color = palette.accentSage, fontWeight = FontWeight.Bold)
+                            }
                             Button(
                                 onClick = onExtractChatDeltas,
                                 enabled = !isBusy && chatDeltaInput.isNotBlank(),
@@ -205,6 +218,75 @@ fun CanonTimelineSection(
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (isBusy) "Analyzing..." else "Extract Deltas", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (pendingTimelineSuggestions.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "SUGGESTED TIMELINE EVENTS (${pendingTimelineSuggestions.size})",
+                                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                                    color = palette.accentSage
+                                )
+                                pendingTimelineSuggestions.forEach { suggestion ->
+                                    Surface(
+                                        color = palette.bgCanvas,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.accentSage.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = suggestion.title,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = palette.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Surface(
+                                                    color = palette.accentBrassSoft,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = suggestion.kind.label,
+                                                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                                        color = palette.accentBrass,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = suggestion.summary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.textSecondary
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                                                TextButton(onClick = { onDismissTimelineSuggestion(suggestion.id) }) {
+                                                    Text("Dismiss", color = palette.textMuted)
+                                                }
+                                                Button(
+                                                    onClick = { onApproveTimelineSuggestion(suggestion.id) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = palette.accentSage,
+                                                        contentColor = palette.inkPrimary
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp)
+                                                ) {
+                                                    Text("Add to Timeline", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 

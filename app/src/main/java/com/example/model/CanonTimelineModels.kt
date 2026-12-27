@@ -132,4 +132,101 @@ object CanonTimelineEngine {
             .take(limit)
             .toList()
     }
+
+    fun extractDeterministicTimelineCandidates(
+        transcript: String,
+        sourceTurnRef: String,
+        entries: List<STEntry>,
+        nextOrder: Int
+    ): List<CanonTimelineEvent> {
+        val now = System.currentTimeMillis()
+        val lines = transcript
+            .lines()
+            .map { it.trim().removePrefix("-").removePrefix("*").trim() }
+            .filter { it.length >= 12 }
+            .take(6)
+        if (lines.isEmpty()) return emptyList()
+        return lines.mapIndexed { idx, line ->
+            val lower = line.lowercase()
+            val kind = when {
+                lower.contains("rumor") || lower.contains("believes") || lower.contains("suspects") || lower.contains("thinks") ->
+                    TimelineEventKind.BELIEF
+                lower.contains("?") || lower.contains("promise") || lower.contains("vow") || lower.contains("unresolved") ->
+                    TimelineEventKind.THREAD
+                lower.contains("reveal") || lower.contains("learned") || lower.contains("discover") || lower.contains("secretly") ->
+                    TimelineEventKind.FACT
+                else -> TimelineEventKind.EVENT
+            }
+            val shortTitle = line.substringBefore(".").substringBefore("!").substringBefore("?").trim().take(54)
+                .ifBlank { "Scene Beat ${idx + 1}" }
+            CanonTimelineEvent(
+                title = shortTitle,
+                summary = line.take(280),
+                storyTimeLabel = sourceTurnRef.trim(),
+                sequenceOrder = nextOrder + idx,
+                kind = kind,
+                sourceTurnRef = sourceTurnRef.trim(),
+                involvedEntryUids = detectInvolvedEntryUids(line, entries),
+                isInferred = true,
+                createdAt = now + idx,
+                updatedAt = now + idx
+            )
+        }
+    }
+
+    fun parseTimelineSuggestionsJson(
+        rawJson: String,
+        sourceTurnRef: String,
+        entries: List<STEntry>,
+        nextOrder: Int
+    ): List<CanonTimelineEvent> {
+        val cleaned = rawJson.trim()
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val validUids = entries.map { it.uid }.toSet()
+        val now = System.currentTimeMillis()
+        val array = runCatching {
+            if (cleaned.startsWith("{")) {
+                org.json.JSONObject(cleaned).optJSONArray("events") ?: org.json.JSONArray()
+            } else {
+                val start = cleaned.indexOf('[')
+                val end = cleaned.lastIndexOf(']')
+                if (start >= 0 && end > start) {
+                    org.json.JSONArray(cleaned.substring(start, end + 1))
+                } else org.json.JSONArray()
+            }
+        }.getOrDefault(org.json.JSONArray())
+
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                val summary = obj.optString("summary").trim()
+                if (title.isBlank() && summary.isBlank()) continue
+                val kind = runCatching {
+                    TimelineEventKind.valueOf(obj.optString("kind", TimelineEventKind.EVENT.name).uppercase())
+                }.getOrDefault(TimelineEventKind.EVENT)
+                val uidsArr = obj.optJSONArray("involvedEntryUids")
+                val parsedUids = if (uidsArr == null) emptyList() else (0 until uidsArr.length())
+                    .map { uidsArr.optInt(it) }
+                    .filter { it in validUids }
+                    .distinct()
+                val resolvedUids = parsedUids.ifEmpty { detectInvolvedEntryUids("$title $summary", entries) }
+                add(
+                    CanonTimelineEvent(
+                        title = title.ifBlank { summary.take(48) },
+                        summary = summary,
+                        storyTimeLabel = obj.optString("storyTimeLabel").trim().ifBlank { sourceTurnRef.trim() },
+                        sequenceOrder = nextOrder + i,
+                        kind = kind,
+                        sourceTurnRef = sourceTurnRef.trim(),
+                        involvedEntryUids = resolvedUids,
+                        isInferred = true,
+                        expiresAfterStoryLabel = obj.optString("expiresAfterStoryLabel").trim(),
+                        createdAt = now + i,
+                        updatedAt = now + i
+                    )
+                )
+            }
+        }
+    }
 }
