@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.48]
+
+### Fixed
+- Retried `v1.0.47` Canon Timeline build after a transient Gradle dependency resolution error in CI (`:app:debugUnitTestCompileClasspath`), and expanded CI diagnostic matching to surface nested dependency resolution details.
+
 ## [1.0.47]
 
 ### Added

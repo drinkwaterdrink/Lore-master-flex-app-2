@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           if ! bash ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain 2>&1 | tee android-checks.log; then
-            { grep -E '^e: |^.+\.kt:[0-9]+: Error:| FAILED$|^> (Compilation|Execution|There were|Could not)|^\* What went wrong:' android-checks.log || true; } |
+            { grep -E '^e: |^.+\.kt:[0-9]+: Error:| FAILED$|^[[:space:]]*> (Compilation|Execution|There were|Could not|No cached|Read timed)|^\* What went wrong:' android-checks.log || true; } |
               head -n 15 |
               while IFS= read -r diagnostic; do
                 printf '::error title=Android checks::%s\n' "${diagnostic//'%'/'%25'}"
