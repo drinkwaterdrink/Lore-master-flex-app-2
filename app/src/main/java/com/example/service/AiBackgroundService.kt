@@ -1,11 +1,13 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -31,8 +33,12 @@ class AiBackgroundService : Service() {
                 val title = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { DEFAULT_TITLE } ?: DEFAULT_TITLE
                 val detail = intent.getStringExtra(EXTRA_DETAIL).orEmpty()
                 val notification = buildNotification(title, detail)
-                val manager = getSystemService(NotificationManager::class.java)
-                manager?.notify(NOTIFICATION_ID, notification)
+                val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                if (canNotify) {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager?.notify(NOTIFICATION_ID, notification)
+                }
                 return START_NOT_STICKY
             }
             else -> {

@@ -3829,7 +3829,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     val semaphore = Semaphore(3)
                     val batchResults = coroutineScope {
                         remaining.map { number ->
-                            async {
+                            async<Triple<Int, List<CanonIssue>?, String>> {
                                 semaphore.withPermit {
                                     if (!isCurrent()) return@withPermit Triple(number, emptyList<CanonIssue>(), "")
                                     val entryReview = number < primary.size
