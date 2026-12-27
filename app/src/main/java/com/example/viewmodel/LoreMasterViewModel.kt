@@ -201,6 +201,7 @@ data class LoreMasterUiState(
     val projects: List<UniverseProject> = emptyList(),
     val activeProjectId: String = "",
     val activeTab: MainWorkspaceTab = MainWorkspaceTab.DESK,
+    val tabBackStack: List<MainWorkspaceTab> = emptyList(),
     val isDarkTheme: Boolean = true,
     val hasEmergencyBackup: Boolean = false,
     val studioSubMode: StudioSubMode = StudioSubMode.LOREBOOK_ENTRIES,
@@ -1039,11 +1040,47 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setMainTab(tab: MainWorkspaceTab) {
         _uiState.update {
+            val nextBackStack = if (tab != it.activeTab) {
+                (it.tabBackStack + it.activeTab).takeLast(20)
+            } else {
+                it.tabBackStack
+            }
             it.copy(
                 activeTab = tab,
+                tabBackStack = nextBackStack,
                 isEditingEntryFullScreen = false,
                 isEditingCardFullScreen = false
             )
+        }
+    }
+
+    fun navigateBackTab(): Boolean {
+        val current = _uiState.value
+        return when {
+            current.tabBackStack.isNotEmpty() -> {
+                val previous = current.tabBackStack.last()
+                val remaining = current.tabBackStack.dropLast(1)
+                _uiState.update {
+                    it.copy(
+                        activeTab = previous,
+                        tabBackStack = remaining,
+                        isEditingEntryFullScreen = false,
+                        isEditingCardFullScreen = false
+                    )
+                }
+                true
+            }
+            current.activeTab != MainWorkspaceTab.DESK -> {
+                _uiState.update {
+                    it.copy(
+                        activeTab = MainWorkspaceTab.DESK,
+                        isEditingEntryFullScreen = false,
+                        isEditingCardFullScreen = false
+                    )
+                }
+                true
+            }
+            else -> false
         }
     }
 

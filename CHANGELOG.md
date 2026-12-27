@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.45]
+
+### Added
+- **Back-Button Screen History**: Pressing Android's hardware or gesture Back button now steps back through the exact sequence of stations you visited (`tabBackStack`, up to 20 entries) instead of jumping straight to Workbench, and closes overlays (World Architect, Worlds Vault, Full-Screen Editors) in natural order.
+
+### Fixed
+- **Reasoning Console Bottom Cut-Off**: Enabled `decorFitsSystemWindows = false` with `statusBarsPadding()` and `navigationBarsPadding()` on `FullReasoningConsoleDialog` (plus 8dp bottom clearance and rounded bottom corners) so the footer buttons and `FOLLOW: ON / Raw / Copy` controls stay completely visible above Android's 3-button and gesture navigation bars.
+
 ## [1.0.44]
 
 ### Added

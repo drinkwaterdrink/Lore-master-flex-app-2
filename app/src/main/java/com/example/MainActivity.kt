@@ -241,7 +241,11 @@ fun LoreMasterFlexApp(
     val isWorldsOpen = uiState.showWorldsHome
     val isEditingFullScreen = uiState.isEditingEntryFullScreen || uiState.isEditingCardFullScreen
 
-    // BackHandler for Vault overlay (only when an active project already exists) or secondary stations
+    // BackHandler for overlays (Architect, Vault) or previous visited station
+    BackHandler(enabled = uiState.isArchitectOpen) {
+        viewModel.setArchitectOpen(false)
+    }
+
     BackHandler(enabled = isWorldsOpen && activeProject != null) {
         viewModel.setWorldsHomeOpen(false)
     }
@@ -249,9 +253,10 @@ fun LoreMasterFlexApp(
     BackHandler(
         enabled = !isWorldsOpen &&
             !isEditingFullScreen &&
-            uiState.activeTab != MainWorkspaceTab.DESK
+            !uiState.isArchitectOpen &&
+            (uiState.tabBackStack.isNotEmpty() || uiState.activeTab != MainWorkspaceTab.DESK)
     ) {
-        viewModel.setMainTab(MainWorkspaceTab.DESK)
+        viewModel.navigateBackTab()
     }
 
     fun finishExport(uri: Uri?, fallback: String) {

@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -878,15 +880,17 @@ fun FullReasoningConsoleDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Surface(
             color = palette.bgCanvas,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, palette.borderStrong),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 28.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(top = 12.dp, bottom = 8.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Header
@@ -972,7 +976,7 @@ fun FullReasoningConsoleDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.surface1)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (isStreaming || isPaused) {
