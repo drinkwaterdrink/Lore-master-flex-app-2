@@ -128,6 +128,7 @@ import com.example.ui.screens.LiveArchitectCoPilotDialog
 import com.example.ui.screens.SettingsPreferencesScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.screens.UniversalExporterModal
+import com.example.ui.components.SmartImportReviewDialog
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.InstrumentTypeScale
 import com.example.ui.theme.LoreMasterTheme
@@ -910,6 +911,17 @@ fun LoreMasterFlexApp(
                 }
             },
             onDismiss = { showImportExportDialog = false }
+        )
+    }
+
+    uiState.pendingSmartImport?.let { smartImportPreview ->
+        SmartImportReviewDialog(
+            preview = smartImportPreview,
+            onDismiss = viewModel::dismissPendingSmartImport,
+            onImportAsNewWorld = viewModel::importPendingAsNewWorld,
+            onConfirmMerge = { entryStrategies, cardStrategy, defaultStrategy ->
+                viewModel.confirmPendingSmartImport(entryStrategies, cardStrategy, defaultStrategy)
+            }
         )
     }
 }

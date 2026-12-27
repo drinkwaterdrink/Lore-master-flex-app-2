@@ -490,6 +490,31 @@ fun UniversalExporterModal(
                     if (!initialFocusImport) {
                         ImportSectionCard()
                     }
+
+                    if (uiState.exportHistory.isNotEmpty()) {
+                        Surface(
+                            color = palette.surface1,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "RECENT EXPORTS (${uiState.exportHistory.size})",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.textMuted
+                                )
+                                uiState.exportHistory.take(5).forEach { rec ->
+                                    val kb = (rec.byteSize / 1024.0).let { if (it < 1.0) "${rec.byteSize} B" else "%.1f KB".format(it) }
+                                    Text(
+                                        text = "• ${rec.fileName} — ${rec.formatLabel} · rev ${rec.sourceRevision} · $kb",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },

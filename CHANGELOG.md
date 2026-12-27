@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.53]
+
+### Added
+- **Smart Import Conflict Preview (Roadmap Phase 2)**: Merging files into an existing world now opens `SmartImportReviewDialog` with detected contents, card/entry conflict detection, per-item **`Keep Both` / `Replace` / `Skip`** controls, an **`Import as New World Instead`** escape hatch, and an automatic safety checkpoint before merging.
+- **Export History (Roadmap Phase 2)**: Tracks the last 20 exports per world (`format`, `fileName`, `sourceRevision`, size) inside `UniversalExporterModal` alongside durable `ReviewOrigin.EXPORT` receipts.
+- **Single / Deleted Entry Checkpoint Restore (Roadmap Phase 3)**: Expanded diffs inside `WorldHistoryDialog` now offer one-tap **`Restore #UID`** (for deleted entries) and **`Revert #UID`** (for modified entries) buttons with full Undo support.
+- **Unit Tests**: Added `SmartImportAndSingleRestoreTest` covering Smart Import conflict resolution, export history JSON persistence, and checkpoint diff snapshot extraction.
+
 ## [1.0.52]
 
 ### Added

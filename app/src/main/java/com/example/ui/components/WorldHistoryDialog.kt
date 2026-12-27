@@ -69,6 +69,7 @@ fun WorldHistoryDialog(
     onCreateCheckpoint: (String) -> Unit,
     onRestoreRevision: (String) -> Unit,
     onRestoreAsCopy: (String) -> Unit,
+    onRestoreSingleEntry: (checkpointId: String, entryUid: Int) -> Unit = { _, _ -> },
     onDeleteCheckpoint: (String) -> Unit
 ) {
     val palette = LoreMasterThemeTokens.colors
@@ -323,6 +324,49 @@ fun WorldHistoryDialog(
                                                                 style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
                                                                 color = palette.textMuted
                                                             )
+                                                        }
+                                                        if (diff.removedEntries.isNotEmpty() || diff.modifiedSnapshots.isNotEmpty()) {
+                                                            Spacer(modifier = Modifier.height(4.dp))
+                                                            Text(
+                                                                text = "Quick recover single entry:",
+                                                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                                                color = palette.textMuted
+                                                            )
+                                                            FlowRow(
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                diff.removedEntries.take(8).forEach { deleted ->
+                                                                    OutlinedButton(
+                                                                        onClick = {
+                                                                            onRestoreSingleEntry(cp.id, deleted.uid)
+                                                                            onDismiss()
+                                                                        },
+                                                                        shape = RoundedCornerShape(8.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Restore #${deleted.uid} ${deleted.comment.take(16)}",
+                                                                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                                                            color = palette.accentSage
+                                                                        )
+                                                                    }
+                                                                }
+                                                                diff.modifiedSnapshots.take(8).forEach { oldEntry ->
+                                                                    OutlinedButton(
+                                                                        onClick = {
+                                                                            onRestoreSingleEntry(cp.id, oldEntry.uid)
+                                                                            onDismiss()
+                                                                        },
+                                                                        shape = RoundedCornerShape(8.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Revert #${oldEntry.uid} ${oldEntry.comment.take(16)}",
+                                                                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                                                            color = palette.accentBrass
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

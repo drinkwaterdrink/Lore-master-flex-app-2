@@ -11,7 +11,9 @@ enum class ReviewOrigin(val label: String) {
     WRITING_STUDIO("Writing Studio"),
     TIMELINE("Canon Timeline"),
     FORGE("AI Forge"),
-    CHECKPOINT("World History")
+    CHECKPOINT("World History"),
+    IMPORT("Smart Import"),
+    EXPORT("Export")
 }
 
 enum class ReviewOutcome(val label: String) {

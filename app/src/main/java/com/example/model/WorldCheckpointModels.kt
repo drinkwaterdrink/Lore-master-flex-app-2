@@ -23,7 +23,9 @@ data class WorldCheckpointDiffSummary(
     val removedEntryTitles: List<String>,
     val modifiedEntryTitles: List<String>,
     val cardDelta: Int,
-    val timelineDelta: Int
+    val timelineDelta: Int,
+    val removedEntries: List<STEntry> = emptyList(),
+    val modifiedSnapshots: List<STEntry> = emptyList()
 ) {
     val hasChanges: Boolean
         get() = addedEntryTitles.isNotEmpty() ||
@@ -42,28 +44,32 @@ object WorldCheckpointDiff {
             .filterKeys { it !in snapMap }
             .values
             .map { "#${it.uid} ${it.comment.ifBlank { "Untitled" }}" }
-        val removed = snapMap
+        val removedEntriesList = snapMap
             .filterKeys { it !in currentMap }
             .values
-            .map { "#${it.uid} ${it.comment.ifBlank { "Untitled" }}" }
-        val modified = currentMap
+            .toList()
+        val removed = removedEntriesList.map { "#${it.uid} ${it.comment.ifBlank { "Untitled" }}" }
+        val modifiedSnapList = currentMap
             .filterKeys { it in snapMap }
             .values
-            .filter { entry ->
+            .mapNotNull { entry ->
                 val old = snapMap.getValue(entry.uid)
-                old.comment != entry.comment ||
+                if (old.comment != entry.comment ||
                     old.content != entry.content ||
                     old.key != entry.key ||
                     old.disable != entry.disable
+                ) old else null
             }
-            .map { "#${it.uid} ${it.comment.ifBlank { "Untitled" }}" }
+        val modified = modifiedSnapList.map { "#${it.uid} ${it.comment.ifBlank { "Untitled" }}" }
 
         return WorldCheckpointDiffSummary(
             addedEntryTitles = added,
             removedEntryTitles = removed,
             modifiedEntryTitles = modified,
             cardDelta = current.characterCards.size - snapshot.characterCards.size,
-            timelineDelta = current.timelineEvents.size - snapshot.timelineEvents.size
+            timelineDelta = current.timelineEvents.size - snapshot.timelineEvents.size,
+            removedEntries = removedEntriesList,
+            modifiedSnapshots = modifiedSnapList
         )
     }
 }

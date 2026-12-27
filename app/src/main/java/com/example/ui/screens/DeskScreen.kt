@@ -791,6 +791,7 @@ fun DeskScreen(
             onCreateCheckpoint = { label -> viewModel.createManualWorldCheckpoint(label) },
             onRestoreRevision = { id -> viewModel.restoreWorldCheckpointAsRevision(id) },
             onRestoreAsCopy = { id -> viewModel.restoreWorldCheckpointAsCopy(id) },
+            onRestoreSingleEntry = { cpId, uid -> viewModel.restoreSingleEntryFromCheckpoint(cpId, uid) },
             onDeleteCheckpoint = { id -> viewModel.deleteWorldCheckpoint(id) }
         )
     }

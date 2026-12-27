@@ -125,6 +125,10 @@ import com.example.model.CanonTimelineEngine
 import com.example.model.CanonTimelineEvent
 import com.example.model.DeltaLorebookProposal
 import com.example.model.DeltaUpdateType
+import com.example.model.ExportHistoryRecord
+import com.example.model.ImportConflictStrategy
+import com.example.model.PendingSmartImportPreview
+import com.example.model.SmartImportEngine
 import com.example.model.TimelineConflictState
 import com.example.model.TimelineEventKind
 import com.example.model.KanbanPriorityTier
@@ -304,6 +308,8 @@ data class LoreMasterUiState(
     val canRedo: Boolean = false,
     val reviewReceipts: List<ProjectReviewReceipt> = emptyList(),
     val worldCheckpoints: List<WorldCheckpoint> = emptyList(),
+    val pendingSmartImport: PendingSmartImportPreview? = null,
+    val exportHistory: List<ExportHistoryRecord> = emptyList(),
     // Test Lab saved regression tests & Prompt Inspector
     val simulatorSeed: Long = 0L,
     val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
@@ -1780,6 +1786,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 withContext(Dispatchers.IO) { worldCheckpointStore.deleteAllForWorld(projectId) }
                 prefs.edit().remove("saved_activation_tests_$projectId").apply()
                 prefs.edit().remove("saved_codex_searches_$projectId").apply()
+                prefs.edit().remove("export_history_$projectId").apply()
                 undoStack.removeAll { it.id == projectId }
                 redoStack.removeAll { it.id == projectId }
                 val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
@@ -2339,6 +2346,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 it.copy(
                     reviewReceipts = emptyList(),
                     worldCheckpoints = emptyList(),
+                    pendingSmartImport = null,
+                    exportHistory = emptyList(),
                     savedActivationTests = emptyList(),
                     activationTestResults = emptyMap(),
                     inspectedPromptTrace = null,
@@ -2358,8 +2367,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val storedSearches = prefs.getString("saved_codex_searches_$worldId", null)
             ?.let { SavedCodexSearch.deserializeListFromJson(it) }
             .orEmpty()
+        val storedExports = prefs.getString("export_history_$worldId", null)
+            ?.let { ExportHistoryRecord.deserializeListFromJson(it) }
+            .orEmpty()
         _uiState.update {
             it.copy(
+                pendingSmartImport = null,
+                exportHistory = storedExports,
                 savedActivationTests = storedTests,
                 activationTestResults = emptyMap(),
                 inspectedPromptTrace = null,
@@ -2534,6 +2548,50 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     targetIds = listOf(cp.id, copiedProject.id),
                     baseRevision = active.revision,
                     resultRevision = active.revision,
+                    itemCount = 1
+                )
+            )
+        }
+    }
+
+    fun restoreSingleEntryFromCheckpoint(checkpointId: String, entryUid: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val cp = _uiState.value.worldCheckpoints.find { it.id == checkpointId } ?: return
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.Default) {
+                runCatching { LorebookAndCardCodec.deserializeProject(cp.snapshotJson) }.getOrNull()
+            }
+            val snapEntry = snapshot?.lorebook?.entries?.find { it.uid == entryUid }
+            if (snapEntry == null) {
+                _uiState.update { it.copy(errorBannerMessage = "Entry #$entryUid was not found in that checkpoint.") }
+                return@launch
+            }
+            val baseRev = active.revision
+            val existed = active.lorebook.entries.any { it.uid == entryUid }
+            val nextEntries = if (existed) {
+                active.lorebook.entries.map { if (it.uid == entryUid) snapEntry else it }
+            } else {
+                active.lorebook.entries + snapEntry.copy(displayIndex = active.lorebook.entries.size)
+            }
+            val label = if (existed) {
+                "Reverted #${snapEntry.uid} '${snapEntry.comment}' from '${cp.label}'"
+            } else {
+                "Restored deleted #${snapEntry.uid} '${snapEntry.comment}' from '${cp.label}'"
+            }
+            commitProjectMutation(
+                active.copy(lorebook = active.lorebook.copy(entries = nextEntries)),
+                label,
+                immediatePersist = true
+            )
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.CHECKPOINT,
+                    outcome = ReviewOutcome.APPLIED,
+                    summary = label,
+                    targetIds = listOf(cp.id, "entry:${snapEntry.uid}"),
+                    baseRevision = baseRev,
+                    resultRevision = baseRev + 1,
                     itemCount = 1
                 )
             )
@@ -6506,92 +6564,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val entryLabel = if (entryCount == 1) "1 entry" else "$entryCount entries"
 
                 if (shouldCreateNew) {
-                    val derivedName = importedCard?.name?.takeIf { it.isNotBlank() }
-                        ?: importedLorebook?.name?.takeIf { it.isNotBlank() && !it.equals("Imported Lorebook", ignoreCase = true) }
-                        ?: fileName
-                            .substringAfterLast("/")
-                            .substringAfterLast("\\")
-                            .substringBeforeLast(".")
-                            .replace("_", " ")
-                            .replace("-", " ")
-                            .trim()
-                            .ifBlank { "Imported World" }
-
-                    val derivedDesc = importedLorebook?.description?.takeIf { it.isNotBlank() }
-                        ?: importedCard?.scenario?.takeIf { it.isNotBlank() }
-                        ?: importedCard?.description?.take(220)?.takeIf { it.isNotBlank() }
-                        ?: "Imported from $fileName"
-
-                    val newLorebook = (importedLorebook ?: STLorebookRoot(name = derivedName, description = derivedDesc))
-                        .copy(name = derivedName)
-
-                    val newProject = UniverseProject(
-                        name = derivedName,
-                        description = derivedDesc,
-                        genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
-                        tone = "Imported Archive",
-                        lorebook = newLorebook,
-                        characterCards = listOfNotNull(importedCard),
-                        wizardState = PremiseWizardState(
-                            genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
-                            freeformScenario = derivedDesc,
-                            conflict = derivedDesc,
-                            hardRules = ""
-                        )
-                    )
-                    undoStack.clear()
-                    redoStack.clear()
-                    val freshArchitectHistory = loadWorldArchitectHistory(newProject.id)
-                    commitProjectMutation(
-                        newProject,
-                        "Imported new world '$derivedName' ($entryLabel & $cardMsg)",
-                        recordUndo = false,
-                        immediatePersist = true
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            busyStepLabel = "",
-                            activeProjectId = newProject.id,
-                            showWorldsHome = false,
-                            isArchitectOpen = false,
-                            isEditingEntryFullScreen = false,
-                            isEditingCardFullScreen = false,
-                            selectedEntryUid = newProject.lorebook.entries.firstOrNull()?.uid,
-                            selectedCardId = newProject.characterCards.firstOrNull()?.id,
-                            activeTab = MainWorkspaceTab.STUDIO,
-                            architectMessages = freshArchitectHistory
-                        )
-                    }
+                    createNewWorldFromImport(fileName, importedLorebook, importedCard)
                 } else {
-                    var mutated = active!!
-                    if (importedCard != null) {
-                        mutated = mutated.copy(characterCards = mutated.characterCards + importedCard)
-                    }
-                    var firstNewUid: Int? = null
-                    if (importedLorebook != null && importedLorebook.entries.isNotEmpty()) {
-                        val baseUid = (mutated.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
-                        val remapped = importedLorebook.entries.mapIndexed { idx, entry ->
-                            entry.copy(uid = baseUid + idx, displayIndex = mutated.lorebook.entries.size + idx)
-                        }
-                        firstNewUid = remapped.firstOrNull()?.uid
-                        mutated = mutated.copy(
-                            lorebook = mutated.lorebook.copy(entries = mutated.lorebook.entries + remapped)
-                        )
-                    }
-                    commitProjectMutation(
-                        mutated,
-                        "Imported $entryLabel & $cardMsg into '${mutated.name}'",
-                        immediatePersist = true
+                    val preview = SmartImportEngine.analyzeMergeConflicts(
+                        target = active!!,
+                        fileName = fileName,
+                        importedLorebook = importedLorebook,
+                        importedCard = importedCard
                     )
                     _uiState.update {
                         it.copy(
                             isBusy = false,
                             busyStepLabel = "",
-                            showWorldsHome = if (it.activeProjectId == mutated.id) false else it.showWorldsHome,
-                            selectedEntryUid = if (it.activeProjectId == mutated.id) firstNewUid ?: it.selectedEntryUid else it.selectedEntryUid,
-                            selectedCardId = if (it.activeProjectId == mutated.id) importedCard?.id ?: it.selectedCardId else it.selectedCardId,
-                            activeTab = if (it.activeProjectId == mutated.id) MainWorkspaceTab.STUDIO else it.activeTab
+                            pendingSmartImport = preview
                         )
                     }
                 }
@@ -6607,7 +6592,200 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun createNewWorldFromImport(
+        fileName: String,
+        importedLorebook: STLorebookRoot?,
+        importedCard: CharacterCardV2?
+    ) {
+        val entryCount = importedLorebook?.entries?.size ?: 0
+        val cardMsg = if (importedCard != null) {
+            val artLabel = if (importedCard.portraitAssetHash.isNotBlank()) " + original portrait preserved" else ""
+            "CHARX/CCV3 Card '${importedCard.name}' (${importedCard.expressions.size} expressions, ${importedCard.lumiverseModules.customActions.size} Lumiverse actions$artLabel)"
+        } else "0 cards"
+        val entryLabel = if (entryCount == 1) "1 entry" else "$entryCount entries"
+        val derivedName = importedCard?.name?.takeIf { it.isNotBlank() }
+            ?: importedLorebook?.name?.takeIf { it.isNotBlank() && !it.equals("Imported Lorebook", ignoreCase = true) }
+            ?: fileName
+                .substringAfterLast("/")
+                .substringAfterLast("\\")
+                .substringBeforeLast(".")
+                .replace("_", " ")
+                .replace("-", " ")
+                .trim()
+                .ifBlank { "Imported World" }
+
+        val derivedDesc = importedLorebook?.description?.takeIf { it.isNotBlank() }
+            ?: importedCard?.scenario?.takeIf { it.isNotBlank() }
+            ?: importedCard?.description?.take(220)?.takeIf { it.isNotBlank() }
+            ?: "Imported from $fileName"
+
+        val newLorebook = (importedLorebook ?: STLorebookRoot(name = derivedName, description = derivedDesc))
+            .copy(name = derivedName)
+
+        val newProject = UniverseProject(
+            name = derivedName,
+            description = derivedDesc,
+            genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
+            tone = "Imported Archive",
+            lorebook = newLorebook,
+            characterCards = listOfNotNull(importedCard),
+            wizardState = PremiseWizardState(
+                genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
+                freeformScenario = derivedDesc,
+                conflict = derivedDesc,
+                hardRules = ""
+            )
+        )
+        undoStack.clear()
+        redoStack.clear()
+        val freshArchitectHistory = loadWorldArchitectHistory(newProject.id)
+        commitProjectMutation(
+            newProject,
+            "Imported new world '$derivedName' ($entryLabel & $cardMsg)",
+            recordUndo = false,
+            immediatePersist = true
+        )
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                busyStepLabel = "",
+                activeProjectId = newProject.id,
+                showWorldsHome = false,
+                isArchitectOpen = false,
+                isEditingEntryFullScreen = false,
+                isEditingCardFullScreen = false,
+                selectedEntryUid = newProject.lorebook.entries.firstOrNull()?.uid,
+                selectedCardId = newProject.characterCards.firstOrNull()?.id,
+                activeTab = MainWorkspaceTab.STUDIO,
+                architectMessages = freshArchitectHistory
+            )
+        }
+        recordReviewReceipt(
+            ProjectReviewReceipt(
+                worldId = newProject.id,
+                origin = ReviewOrigin.IMPORT,
+                outcome = ReviewOutcome.APPLIED,
+                summary = "Imported '$fileName' as new world '$derivedName' ($entryLabel)",
+                targetIds = listOf(newProject.id),
+                baseRevision = 1L,
+                resultRevision = 1L,
+                itemCount = entryCount + if (importedCard != null) 1 else 0
+            )
+        )
+    }
+
+    fun dismissPendingSmartImport() {
+        _uiState.update { it.copy(pendingSmartImport = null) }
+    }
+
+    fun importPendingAsNewWorld() {
+        val preview = _uiState.value.pendingSmartImport ?: return
+        _uiState.update { it.copy(pendingSmartImport = null) }
+        createNewWorldFromImport(preview.fileName, preview.importedLorebook, preview.importedCard)
+    }
+
+    fun confirmPendingSmartImport(
+        entryStrategies: Map<Int, ImportConflictStrategy>,
+        cardStrategy: ImportConflictStrategy,
+        defaultStrategy: ImportConflictStrategy
+    ) {
+        val preview = _uiState.value.pendingSmartImport ?: return
+        val active = _uiState.value.projects.firstOrNull { it.id == preview.targetWorldId } ?: return
+        if (active.revision != preview.baseRevision) {
+            _uiState.update {
+                it.copy(
+                    pendingSmartImport = null,
+                    errorBannerMessage = "World changed while reviewing import. Please re-select the file."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val safetyJson = withContext(Dispatchers.Default) {
+                LorebookAndCardCodec.serializeProject(active)
+            }
+            val safetyCp = WorldCheckpoint(
+                worldId = active.id,
+                label = "Auto before import (${preview.fileName.take(22)})",
+                origin = "AUTO_BEFORE_RESTORE",
+                revision = active.revision,
+                entryCount = active.lorebook.entries.size,
+                cardCount = active.characterCards.size,
+                timelineCount = active.timelineEvents.size,
+                snapshotJson = safetyJson
+            )
+            val updatedCheckpoints = withContext(Dispatchers.IO) {
+                worldCheckpointStore.saveCheckpoint(safetyCp)
+            }
+            val merged = withContext(Dispatchers.Default) {
+                SmartImportEngine.applyMerge(active, preview, entryStrategies, cardStrategy, defaultStrategy)
+            }
+            val entryDelta = merged.lorebook.entries.size - active.lorebook.entries.size
+            val baseRev = active.revision
+            commitProjectMutation(
+                merged,
+                "Smart Import merged '${preview.fileName}' (+$entryDelta new entries, ${preview.entryConflicts.size} conflicts resolved)",
+                immediatePersist = true
+            )
+            _uiState.update {
+                it.copy(
+                    pendingSmartImport = null,
+                    worldCheckpoints = if (it.activeProject?.id == active.id) updatedCheckpoints else it.worldCheckpoints,
+                    showWorldsHome = if (it.activeProjectId == active.id) false else it.showWorldsHome,
+                    activeTab = if (it.activeProjectId == active.id) MainWorkspaceTab.STUDIO else it.activeTab
+                )
+            }
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.IMPORT,
+                    outcome = ReviewOutcome.APPLIED,
+                    summary = "Merged '${preview.fileName}' into '${active.name}'",
+                    targetIds = listOf(safetyCp.id),
+                    baseRevision = baseRev,
+                    resultRevision = baseRev + 1,
+                    itemCount = (preview.importedLorebook?.entries?.size ?: 0) + if (preview.importedCard != null) 1 else 0
+                )
+            )
+        }
+    }
+
+    private fun recordExportHistory(formatLabel: String, fileName: String, byteSize: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val record = ExportHistoryRecord(
+            worldId = active.id,
+            formatLabel = formatLabel,
+            fileName = fileName,
+            sourceRevision = active.revision,
+            byteSize = byteSize
+        )
+        val updated = (listOf(record) + _uiState.value.exportHistory).take(20)
+        prefs.edit().putString("export_history_${active.id}", ExportHistoryRecord.serializeListToJson(updated)).apply()
+        _uiState.update { state ->
+            if (state.activeProject?.id == active.id) state.copy(exportHistory = updated) else state
+        }
+        recordReviewReceipt(
+            ProjectReviewReceipt(
+                worldId = active.id,
+                origin = ReviewOrigin.EXPORT,
+                outcome = ReviewOutcome.APPLIED,
+                summary = "Exported '$fileName' ($formatLabel · rev ${active.revision})",
+                targetIds = listOf(record.id),
+                baseRevision = active.revision,
+                resultRevision = active.revision,
+                itemCount = 1
+            )
+        )
+    }
+
     fun notifySafExportOutcome(success: Boolean, fileName: String, errorDetail: String? = null) {
+        if (success && (fileName.endsWith(".charx", ignoreCase = true) || fileName.endsWith(".png", ignoreCase = true))) {
+            recordExportHistory(
+                formatLabel = if (fileName.endsWith(".charx", ignoreCase = true)) "CHARX Bundle" else "PNG Card",
+                fileName = fileName,
+                byteSize = 0
+            )
+        }
         _uiState.update {
             if (success) {
                 it.copy(statusBannerMessage = "Saved '$fileName' to device storage.")
@@ -6872,6 +7050,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     fun confirmPreparedExport(prepared: PreparedUniversalExport): Boolean {
         val state = _uiState.value
         if (state.preparedUniversalExport === prepared && prepared.matches(state.activeProject)) {
+            recordExportHistory(
+                formatLabel = prepared.result.target.label,
+                fileName = prepared.result.fileName,
+                byteSize = prepared.result.payloadString.toByteArray(Charsets.UTF_8).size
+            )
             return true
         }
         _uiState.update { it.copy(errorBannerMessage = "Prepare an export for the current world.") }
