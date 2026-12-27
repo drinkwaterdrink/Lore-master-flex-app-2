@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.31]
+
+### Added
+- Codex now includes **Smart Collections** (`Missing triggers`, `Oversized (>500t)`, `Short stubs`, `Flagged in Audit`, `No folder`) with live counts, per-world **Saved Searches** (`+ Save search` / delete), and a hidden-selection counter when multi-selected entries are filtered out.
+
 ## [1.0.30]
 
 ### Added

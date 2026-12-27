@@ -104,6 +104,7 @@ import com.example.model.NamingTaxonomyStyle
 import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.SelectiveLogicType
+import com.example.model.SmartCollectionKind
 import com.example.ui.components.EntityTypeBadge
 import com.example.ui.components.InstrumentSectionHeader
 import com.example.ui.components.InstrumentSurfaceCard
@@ -354,11 +355,15 @@ fun StudioScreen(
             listOf("ALL") + nonDividerEntries.mapNotNull { it.group.trim().takeIf { g -> g.isNotBlank() } }.distinct().sorted()
         }
 
+        val flaggedEntryUids = remember(uiState.canonIssues, uiState.recursionAlerts) {
+            (uiState.canonIssues.mapNotNull { it.entryUid } + uiState.recursionAlerts.map { it.targetUid }).toSet()
+        }
         val activeFilterCount = (if (uiState.selectedCategoryFilter != null) 1 else 0) +
             (if (selectedStatusFilter != LorebookStatusFilter.ALL) 1 else 0) +
             (if (uiState.selectedGroupFilter != "ALL") 1 else 0) +
             (if (uiState.selectedDreamWeaverBook != DreamWeaverBook.ALL) 1 else 0) +
             (if (selectedFolder != null) 1 else 0) +
+            (if (uiState.activeSmartCollection != null) 1 else 0) +
             (if (isMultiSelectMode) 1 else 0)
 
         // ====================================================================
@@ -604,7 +609,9 @@ fun StudioScreen(
             uiState.selectedDreamWeaverBook,
             selectedStatusFilter,
             selectedFolder,
-            selectedSortOption
+            selectedSortOption,
+            uiState.activeSmartCollection,
+            flaggedEntryUids
         ) {
             val baseFiltered = entries.filter { entry ->
                 if (selectedFolder != null && (entry.isSectionDivider() || entry.folder.trim() != selectedFolder)) {
@@ -660,7 +667,9 @@ fun StudioScreen(
                     LorebookStatusFilter.VECTOR_ONLY -> entry.vectorized && !entry.disable
                 }
 
-                matchesSearch && matchesCategory && matchesGroup && matchesBook && matchesStatus
+                val matchesSmart = uiState.activeSmartCollection?.matches(entry, flaggedEntryUids) ?: true
+
+                matchesSearch && matchesCategory && matchesGroup && matchesBook && matchesStatus && matchesSmart
             }
 
             when (selectedSortOption) {
@@ -813,6 +822,64 @@ fun StudioScreen(
             }
         }
 
+        // Smart Collections & Saved Searches Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SmartCollectionKind.entries.forEach { collection ->
+                val count = collection.countIn(entries, flaggedEntryUids)
+                val selected = uiState.activeSmartCollection == collection
+                if (count > 0 || selected) {
+                    FilterChip(
+                        selected = selected,
+                        onClick = { viewModel.setSmartCollection(if (selected) null else collection) },
+                        label = {
+                            Text(
+                                text = "${collection.label} ($count)",
+                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp)
+                            )
+                        }
+                    )
+                }
+            }
+            uiState.savedCodexSearches.forEach { saved ->
+                val isCurrent = uiState.searchQuery == saved.query &&
+                    selectedStatusFilter == saved.statusFilter &&
+                    selectedSortOption == saved.sortOption &&
+                    uiState.activeSmartCollection == saved.smartCollection
+                FilterChip(
+                    selected = isCurrent,
+                    onClick = { viewModel.applySavedCodexSearch(saved) },
+                    label = {
+                        Text(
+                            text = "★ ${saved.name}",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp)
+                        )
+                    },
+                    trailingIcon = {
+                        Text(
+                            text = "×",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 11.sp),
+                            modifier = Modifier.clickable { viewModel.deleteSavedCodexSearch(saved.id) }
+                        )
+                    }
+                )
+            }
+            if (uiState.searchQuery.isNotBlank() ||
+                selectedStatusFilter != LorebookStatusFilter.ALL ||
+                uiState.activeSmartCollection != null
+            ) {
+                TextButton(onClick = { viewModel.saveCurrentCodexSearch("") }) {
+                    Text("+ Save search", style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp))
+                }
+            }
+        }
+
         // ====================================================================
         // COLLAPSIBLE ADVANCED FILTERS, TAXONOMY & ORGANIZE SHEET
         // ====================================================================
@@ -842,6 +909,7 @@ fun StudioScreen(
                                     viewModel.setLorebookStatusFilter(LorebookStatusFilter.ALL)
                                     viewModel.setGroupFilter("ALL")
                                     viewModel.setDreamWeaverBook(DreamWeaverBook.ALL)
+                                    viewModel.setSmartCollection(null)
                                     folderSelection = null
                                     isMultiSelectMode = false
                                     viewModel.clearMultiSelection()
@@ -1192,6 +1260,16 @@ fun StudioScreen(
                         Icon(Icons.Default.Delete, contentDescription = "Bulk Delete", modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Delete (${uiState.multiSelectedEntryUids.size})", style = InstrumentTypeScale.CaptionLabel)
+                    }
+                    val hiddenSelectedCount = uiState.multiSelectedEntryUids.count { uid ->
+                        filteredEntries.none { it.uid == uid }
+                    }
+                    if (hiddenSelectedCount > 0) {
+                        Text(
+                            text = "$hiddenSelectedCount selected item(s) hidden by active filters",
+                            style = InstrumentTypeScale.CaptionLabel,
+                            color = palette.accentBrass
+                        )
                     }
                 }
             }

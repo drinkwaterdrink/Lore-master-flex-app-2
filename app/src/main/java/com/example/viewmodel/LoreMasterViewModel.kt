@@ -87,6 +87,8 @@ import com.example.model.SimulationResult
 import com.example.model.ActivationTestRunResult
 import com.example.model.PromptAssemblyTrace
 import com.example.model.SavedActivationTestCase
+import com.example.model.SavedCodexSearch
+import com.example.model.SmartCollectionKind
 import com.example.model.UniverseProject
 import com.example.model.WorldOverviewApproval
 import com.example.model.WorldOverviewDraft
@@ -284,7 +286,10 @@ data class LoreMasterUiState(
     val worldOverviewDraft: WorldOverviewDraft? = null,
     val isDraftingWorldOverview: Boolean = false,
     // World Architect Scope & Context Preview
-    val architectScope: ArchitectContextScope = ArchitectContextScope.WORLD_INDEX
+    val architectScope: ArchitectContextScope = ArchitectContextScope.WORLD_INDEX,
+    // Codex Smart Collections & Saved Searches
+    val activeSmartCollection: SmartCollectionKind? = null,
+    val savedCodexSearches: List<SavedCodexSearch> = emptyList()
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -1584,6 +1589,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 if (!saveCoordinator.deleteProject(projectId)) return@launch
                 reviewReceiptRepository.deleteForWorld(projectId)
                 prefs.edit().remove("saved_activation_tests_$projectId").apply()
+                prefs.edit().remove("saved_codex_searches_$projectId").apply()
                 undoStack.removeAll { it.id == projectId }
                 redoStack.removeAll { it.id == projectId }
                 val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
@@ -1681,6 +1687,49 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setLorebookStatusFilter(statusFilter: LorebookStatusFilter) {
         _uiState.update { it.copy(lorebookStatusFilter = statusFilter) }
+    }
+
+    fun setSmartCollection(collection: SmartCollectionKind?) {
+        _uiState.update { it.copy(activeSmartCollection = collection) }
+    }
+
+    fun saveCurrentCodexSearch(name: String) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val cleanName = name.trim().ifBlank {
+            state.activeSmartCollection?.label
+                ?: state.searchQuery.trim().takeIf { it.isNotEmpty() }
+                ?: "Search ${state.savedCodexSearches.size + 1}"
+        }
+        val item = SavedCodexSearch(
+            name = cleanName,
+            query = state.searchQuery,
+            statusFilter = state.lorebookStatusFilter,
+            sortOption = state.lorebookSortOption,
+            smartCollection = state.activeSmartCollection
+        )
+        val updated = state.savedCodexSearches + item
+        prefs.edit().putString("saved_codex_searches_${active.id}", SavedCodexSearch.serializeListToJson(updated)).apply()
+        _uiState.update { it.copy(savedCodexSearches = updated, statusBannerMessage = "Saved search '$cleanName'") }
+    }
+
+    fun applySavedCodexSearch(search: SavedCodexSearch) {
+        _uiState.update {
+            it.copy(
+                searchQuery = search.query,
+                lorebookStatusFilter = search.statusFilter,
+                lorebookSortOption = search.sortOption,
+                activeSmartCollection = search.smartCollection
+            )
+        }
+    }
+
+    fun deleteSavedCodexSearch(searchId: String) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val updated = state.savedCodexSearches.filterNot { it.id == searchId }
+        prefs.edit().putString("saved_codex_searches_${active.id}", SavedCodexSearch.serializeListToJson(updated)).apply()
+        _uiState.update { it.copy(savedCodexSearches = updated) }
     }
 
     fun toggleMultiSelectEntry(uid: Int) {
@@ -2080,7 +2129,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     activationTestResults = emptyMap(),
                     inspectedPromptTrace = null,
                     worldOverviewDraft = null,
-                    isDraftingWorldOverview = false
+                    isDraftingWorldOverview = false,
+                    activeSmartCollection = null,
+                    savedCodexSearches = emptyList()
                 )
             }
             return
@@ -2088,13 +2139,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val storedTests = prefs.getString("saved_activation_tests_$worldId", null)
             ?.let { SavedActivationTestCase.deserializeListFromJson(it) }
             .orEmpty()
+        val storedSearches = prefs.getString("saved_codex_searches_$worldId", null)
+            ?.let { SavedCodexSearch.deserializeListFromJson(it) }
+            .orEmpty()
         _uiState.update {
             it.copy(
                 savedActivationTests = storedTests,
                 activationTestResults = emptyMap(),
                 inspectedPromptTrace = null,
                 worldOverviewDraft = null,
-                isDraftingWorldOverview = false
+                isDraftingWorldOverview = false,
+                activeSmartCollection = null,
+                savedCodexSearches = storedSearches
             )
         }
         reviewReceiptsJob = viewModelScope.launch {
