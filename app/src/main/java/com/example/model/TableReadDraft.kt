@@ -20,13 +20,21 @@ enum class TableReadQuestion(val prompt: String, val label: String) {
     AGENDA("What do they want to keep private?", "Hidden agenda")
 }
 
+enum class TableReadExpansionGoal(val label: String) {
+    FILL_GAPS("Fill gaps"),
+    EXPAND_DEPTH("Deepen details"),
+    CHECK_CONSISTENCY("Check consistency")
+}
+
 data class TableReadDraft(
     val id: String = UUID.randomUUID().toString(),
     val answers: Map<TableReadQuestion, String> = emptyMap(),
     val mode: TableReadMode = TableReadMode.QUICK,
     val lockedFields: Set<TableReadQuestion> = emptySet(),
     val aiSuggestions: Map<TableReadQuestion, String> = emptyMap(),
-    val lastFollowUpQuestion: String = ""
+    val lastFollowUpQuestion: String = "",
+    val targetCardId: String? = null,
+    val expansionGoal: TableReadExpansionGoal = TableReadExpansionGoal.FILL_GAPS
 ) {
     fun toCard(): CharacterCardV2? {
         val name = answers[TableReadQuestion.NAME]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -41,6 +49,43 @@ data class TableReadDraft(
             voiceCadence = answers[TableReadQuestion.VOICE].orEmpty(),
             hiddenAgenda = answers[TableReadQuestion.AGENDA].orEmpty()
         )
+    }
+
+    fun changedFieldsAgainst(existing: CharacterCardV2): Map<TableReadQuestion, Pair<String, String>> {
+        val result = linkedMapOf<TableReadQuestion, Pair<String, String>>()
+        for (field in TableReadQuestion.entries) {
+            val before = fieldValueOn(existing, field)
+            val rawAfter = answers[field] ?: continue
+            val after = if (field == TableReadQuestion.NAME) rawAfter.trim() else rawAfter
+            if (field == TableReadQuestion.NAME && after.isEmpty()) continue
+            if (after != before) {
+                result[field] = before to after
+            }
+        }
+        return result
+    }
+
+    fun applyToExistingCard(
+        existing: CharacterCardV2,
+        approvedFields: Set<TableReadQuestion> = TableReadQuestion.entries.toSet()
+    ): CharacterCardV2? {
+        val changes = changedFieldsAgainst(existing).filterKeys { it in approvedFields }
+        if (changes.isEmpty()) return null
+        var updated = existing
+        changes.forEach { (field, pair) ->
+            val after = pair.second
+            updated = when (field) {
+                TableReadQuestion.NAME -> updated.copy(name = after)
+                TableReadQuestion.ROLE -> updated.copy(roleTitle = after)
+                TableReadQuestion.DESCRIPTION -> updated.copy(description = after)
+                TableReadQuestion.PERSONALITY -> updated.copy(personality = after)
+                TableReadQuestion.SCENARIO -> updated.copy(scenario = after)
+                TableReadQuestion.GREETING -> updated.copy(firstMes = after)
+                TableReadQuestion.VOICE -> updated.copy(voiceCadence = after)
+                TableReadQuestion.AGENDA -> updated.copy(hiddenAgenda = after)
+            }
+        }
+        return updated.copy(modificationDate = System.currentTimeMillis() / 1000L)
     }
 
     fun toggleLock(field: TableReadQuestion): TableReadDraft {
@@ -79,6 +124,10 @@ data class TableReadDraft(
         val obj = JSONObject()
             .put("id", id)
             .put("mode", mode.name)
+            .put("expansionGoal", expansionGoal.name)
+        if (!targetCardId.isNullOrBlank()) {
+            obj.put("targetCardId", targetCardId)
+        }
         answers.forEach { (question, answer) -> obj.put(question.name, answer) }
         if (lockedFields.isNotEmpty()) {
             obj.put("lockedFields", JSONArray(lockedFields.map { it.name }))
@@ -95,6 +144,27 @@ data class TableReadDraft(
     }
 
     companion object {
+        fun fieldValueOn(card: CharacterCardV2, field: TableReadQuestion): String = when (field) {
+            TableReadQuestion.NAME -> card.name
+            TableReadQuestion.ROLE -> card.roleTitle
+            TableReadQuestion.DESCRIPTION -> card.description
+            TableReadQuestion.PERSONALITY -> card.personality
+            TableReadQuestion.SCENARIO -> card.scenario
+            TableReadQuestion.GREETING -> card.firstMes
+            TableReadQuestion.VOICE -> card.voiceCadence
+            TableReadQuestion.AGENDA -> card.hiddenAgenda
+        }
+
+        fun fromExistingCard(
+            card: CharacterCardV2,
+            goal: TableReadExpansionGoal = TableReadExpansionGoal.FILL_GAPS
+        ): TableReadDraft = TableReadDraft(
+            id = card.id,
+            answers = TableReadQuestion.entries.associateWith { fieldValueOn(card, it) },
+            targetCardId = card.id,
+            expansionGoal = goal
+        )
+
         fun deserializeFromJson(raw: String): TableReadDraft? = runCatching {
             val obj = JSONObject(raw)
             val id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
@@ -102,6 +172,11 @@ data class TableReadDraft(
                 .takeIf { it.isNotBlank() }
                 ?.let { rawMode -> runCatching { TableReadMode.valueOf(rawMode) }.getOrNull() }
                 ?: TableReadMode.QUICK
+            val targetCardId = obj.optString("targetCardId").takeIf { it.isNotBlank() }
+            val expansionGoal = obj.optString("expansionGoal")
+                .takeIf { it.isNotBlank() }
+                ?.let { rawGoal -> runCatching { TableReadExpansionGoal.valueOf(rawGoal) }.getOrNull() }
+                ?: TableReadExpansionGoal.FILL_GAPS
             val answers = TableReadQuestion.entries
                 .filter { obj.has(it.name) && !obj.isNull(it.name) }
                 .associateWith { obj.optString(it.name) }
@@ -124,7 +199,9 @@ data class TableReadDraft(
                 mode = mode,
                 lockedFields = lockedFields,
                 aiSuggestions = aiSuggestions,
-                lastFollowUpQuestion = followUp
+                lastFollowUpQuestion = followUp,
+                targetCardId = targetCardId,
+                expansionGoal = expansionGoal
             )
         }.getOrNull()
     }

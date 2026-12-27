@@ -1,12 +1,14 @@
 package com.example
 
 import com.example.ai.GeminiLoreService
+import com.example.model.CharacterCardV2
 import com.example.model.ForgeModule
 import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
 import com.example.model.TableReadDraft
+import com.example.model.TableReadExpansionGoal
 import com.example.model.TableReadMode
 import com.example.model.TableReadQuestion
 import com.example.model.UniverseProject
@@ -273,5 +275,53 @@ class ProjectReviewTest {
         assertNull(
             base.prepare(world.copy(id = "other-world"), listOf(full)) { w, b -> b.applyTo(w) }
         )
+    }
+
+    @Test
+    fun tableReadExistingCardExpansionPreservesUnrelatedFieldsAndAppliesOnlyApprovedChanges() {
+        val existing = CharacterCardV2(
+            id = "card-elena",
+            name = "Elena",
+            roleTitle = "Courier",
+            portraitAssetHash = "hash-portrait-1",
+            alternateGreetings = listOf("Alt greeting 1"),
+            linkedLoreEntryUid = 42,
+            rawExtensionsJson = """{"custom":true}""",
+            voiceCadence = "",
+            hiddenAgenda = "Old secret"
+        )
+        val draft = TableReadDraft.fromExistingCard(existing, TableReadExpansionGoal.EXPAND_DEPTH).copy(
+            answers = TableReadDraft.fromExistingCard(existing).answers + mapOf(
+                TableReadQuestion.VOICE to "Dry wit, clipped sentences",
+                TableReadQuestion.AGENDA to "New secret"
+            )
+        )
+        val updated = checkNotNull(draft.applyToExistingCard(existing, setOf(TableReadQuestion.VOICE)))
+        assertEquals("Dry wit, clipped sentences", updated.voiceCadence)
+        assertEquals("Old secret", updated.hiddenAgenda)
+        assertEquals("hash-portrait-1", updated.portraitAssetHash)
+        assertEquals(listOf("Alt greeting 1"), updated.alternateGreetings)
+        assertEquals(42, updated.linkedLoreEntryUid)
+        assertEquals("""{"custom":true}""", updated.rawExtensionsJson)
+
+        // Idempotent on retry: applying the same approved fields again returns null.
+        assertNull(draft.applyToExistingCard(updated, setOf(TableReadQuestion.VOICE)))
+    }
+
+    @Test
+    fun tableReadExistingCardCannotClearNameAndRoundTripsJson() {
+        val existing = CharacterCardV2(id = "card-1", name = "Kael")
+        val blankNameDraft = TableReadDraft.fromExistingCard(existing).let {
+            it.copy(answers = it.answers + (TableReadQuestion.NAME to "   "))
+        }
+        assertNull(blankNameDraft.applyToExistingCard(existing))
+
+        val roundTripped = checkNotNull(
+            TableReadDraft.deserializeFromJson(
+                TableReadDraft.fromExistingCard(existing, TableReadExpansionGoal.CHECK_CONSISTENCY).serializeToJson()
+            )
+        )
+        assertEquals("card-1", roundTripped.targetCardId)
+        assertEquals(TableReadExpansionGoal.CHECK_CONSISTENCY, roundTripped.expansionGoal)
     }
 }

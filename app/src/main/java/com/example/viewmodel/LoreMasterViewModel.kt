@@ -2220,13 +2220,25 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun loadTableReadDraft(worldId: String): TableReadDraft {
-        val stored = prefs.getString("table_read_$worldId", null) ?: return TableReadDraft()
-        return TableReadDraft.deserializeFromJson(stored) ?: TableReadDraft()
+    private fun tableReadDraftKey(worldId: String, targetCardId: String?): String =
+        if (targetCardId.isNullOrBlank()) "table_read_$worldId" else "table_read_${worldId}_card_$targetCardId"
+
+    fun loadTableReadDraft(worldId: String, targetCardId: String? = null): TableReadDraft {
+        val key = tableReadDraftKey(worldId, targetCardId)
+        val stored = prefs.getString(key, null)
+        if (stored != null) {
+            TableReadDraft.deserializeFromJson(stored)?.let { return it }
+        }
+        if (!targetCardId.isNullOrBlank()) {
+            val card = _uiState.value.projects.find { it.id == worldId }?.characterCards?.find { it.id == targetCardId }
+            if (card != null) return TableReadDraft.fromExistingCard(card)
+            return TableReadDraft(id = targetCardId, targetCardId = targetCardId)
+        }
+        return TableReadDraft()
     }
 
     fun saveTableReadDraft(worldId: String, draft: TableReadDraft) {
-        prefs.edit().putString("table_read_$worldId", draft.serializeToJson()).apply()
+        prefs.edit().putString(tableReadDraftKey(worldId, draft.targetCardId), draft.serializeToJson()).apply()
     }
 
     fun cancelTableReadAiAssist() {
@@ -2265,8 +2277,98 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun commitTableReadCard(base: ProjectReviewBase, draft: TableReadDraft, onResult: (Boolean) -> Unit) {
+    fun commitTableReadCard(
+        base: ProjectReviewBase,
+        draft: TableReadDraft,
+        approvedFields: Set<TableReadQuestion>? = null,
+        onResult: (Boolean) -> Unit
+    ) {
         val project = _uiState.value.activeProject
+        val targetCardId = draft.targetCardId
+        if (targetCardId != null) {
+            if (project == null || !base.matches(project)) {
+                if (project != null && !base.matches(project)) {
+                    recordReviewReceipt(
+                        ProjectReviewReceipt(
+                            worldId = project.id,
+                            origin = ReviewOrigin.TABLE_READ,
+                            outcome = ReviewOutcome.CONFLICT,
+                            summary = "Blocked stale Table Read expansion",
+                            targetIds = listOf(targetCardId),
+                            baseRevision = base.revision,
+                            itemCount = 1,
+                            errorDetail = "World moved to revision ${project.revision}"
+                        )
+                    )
+                }
+                _uiState.update { it.copy(errorBannerMessage = "The world changed. Reopen the review before applying this expansion.") }
+                onResult(false)
+                return
+            }
+            val existingCard = project.characterCards.find { it.id == targetCardId }
+            if (existingCard == null) {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = ReviewOutcome.CONFLICT,
+                        summary = "Blocked Table Read expansion: target card was deleted",
+                        targetIds = listOf(targetCardId),
+                        baseRevision = base.revision,
+                        itemCount = 1,
+                        errorDetail = "Target character card no longer exists"
+                    )
+                )
+                _uiState.update { it.copy(errorBannerMessage = "Target character card was deleted.") }
+                onResult(false)
+                return
+            }
+            val fields = approvedFields ?: TableReadQuestion.entries.toSet()
+            val updatedCard = draft.applyToExistingCard(existingCard, fields)
+            val persisted = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: project.revision) >= project.revision
+            val save = if (updatedCard != null) {
+                val candidate = base.prepare(project, listOf(updatedCard)) { world, card ->
+                    world.copy(characterCards = world.characterCards.map { if (it.id == card.id) card else it })
+                } ?: run { onResult(false); return }
+                commitProjectMutation(candidate, "Expanded '${updatedCard.name}' via Table Read", immediatePersist = true)
+            } else if (!persisted) {
+                commitProjectMutation(project, recordUndo = false, immediatePersist = true)
+            } else null
+
+            viewModelScope.launch {
+                save?.second?.join()
+                val confirmed = if (save != null) {
+                    (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+                } else persisted
+                val cardName = (updatedCard ?: existingCard).name
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                        summary = if (confirmed) "Expanded character card '$cardName' via Table Read" else "Failed to confirm Table Read expansion for '$cardName'",
+                        targetIds = listOf(targetCardId),
+                        baseRevision = base.revision,
+                        resultRevision = if (confirmed) (save?.first ?: project.revision) else null,
+                        itemCount = maxOf(1, fields.size),
+                        errorDetail = if (confirmed) null else "Card expansion save could not be confirmed"
+                    )
+                )
+                if (confirmed && loadTableReadDraft(project.id, targetCardId) == draft) {
+                    prefs.edit().remove(tableReadDraftKey(project.id, targetCardId)).apply()
+                }
+                if (confirmed && _uiState.value.activeProject?.id == project.id) {
+                    setMainTab(MainWorkspaceTab.STUDIO)
+                    setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
+                    openCardFullScreenEditor(targetCardId)
+                } else if (!confirmed) {
+                    _uiState.update { it.copy(errorBannerMessage = "The card expansion save could not be confirmed. Your Table Read draft is available to retry.") }
+                }
+                onResult(confirmed)
+            }
+            return
+        }
+
         val card = draft.toCard()
         if (project == null || card == null || !base.matches(project)) {
             if (project != null && card != null && !base.matches(project)) {

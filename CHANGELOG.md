@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.26]
+
+### Added
+- Character Table Read now supports expanding existing character cards (with Fill gaps, Deepen details, and Check consistency goals), per-field before/after diff checkboxes, strict preservation of unrelated card fields/portraits/greetings/extensions, and durable review receipts.
+
 ## [1.0.25]
 
 ### Fixed

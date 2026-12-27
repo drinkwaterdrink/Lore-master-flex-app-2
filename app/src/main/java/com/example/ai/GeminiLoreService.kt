@@ -5390,6 +5390,9 @@ ${wizard.conflict}
                 appendLine("Premise: ${project.description.take(800)}")
             }
             appendLine("Interview mode: ${draft.mode.label}")
+            if (draft.targetCardId != null) {
+                appendLine("Task: Expanding existing character card (Goal: ${draft.expansionGoal.label})")
+            }
             appendLine("\nAuthor answers (immutable):")
             draft.answers.entries
                 .filter { it.value.isNotBlank() }
@@ -5451,6 +5454,9 @@ ${wizard.conflict}
                 appendLine("Existing description: ${project.description.take(800)}")
             }
             appendLine("Interview mode: ${draft.mode.label}")
+            if (draft.targetCardId != null) {
+                appendLine("Task: Expanding existing character card (Goal: ${draft.expansionGoal.label})")
+            }
             appendLine("\nAuthor answers (immutable):")
             draft.answers.entries
                 .filter { it.value.isNotBlank() }

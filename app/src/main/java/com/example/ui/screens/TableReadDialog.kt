@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
+import com.example.model.TableReadExpansionGoal
 import com.example.model.TableReadMode
 import com.example.model.TableReadQuestion
 import com.example.model.UniverseProject
@@ -37,15 +39,18 @@ import com.example.viewmodel.LoreMasterViewModel
 
 @Composable
 internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterViewModel, onClose: () -> Unit) {
-    var draft by remember(project.id) { mutableStateOf(viewModel.loadTableReadDraft(project.id)) }
+    var targetCardId by rememberSaveable(project.id) { mutableStateOf<String?>(null) }
+    var draft by remember(project.id, targetCardId) {
+        mutableStateOf(viewModel.loadTableReadDraft(project.id, targetCardId))
+    }
     var more by rememberSaveable(project.id) { mutableStateOf(draft.mode == TableReadMode.DEEP) }
     val questions = if (more || draft.mode == TableReadMode.DEEP) {
         TableReadQuestion.entries
     } else {
         TableReadQuestion.entries.take(6)
     }
-    var index by rememberSaveable(project.id) {
-        mutableStateOf(questions.indexOfFirst { it !in draft.answers }.coerceAtLeast(0))
+    var index by rememberSaveable(project.id, targetCardId) {
+        mutableStateOf(questions.indexOfFirst { draft.answers[it].isNullOrBlank() }.coerceAtLeast(0))
     }
     var reviewRevision by rememberSaveable(project.id) { mutableStateOf<Long?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -56,6 +61,11 @@ internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterView
     val isLocked = question in draft.lockedFields
     val pendingSuggestion = draft.aiSuggestions[question]
     val review = reviewRevision
+    val existingCard = targetCardId?.let { id -> project.characterCards.find { it.id == id } }
+    val changedFields = existingCard?.let { draft.changedFieldsAgainst(it) }.orEmpty()
+    var approvedFields by remember(project.id, targetCardId, reviewRevision) {
+        mutableStateOf(changedFields.keys)
+    }
     val nameReady = draft.toCard() != null
 
     fun closeDialog() {
@@ -68,13 +78,71 @@ internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterView
 
     AlertDialog(
         onDismissRequest = { if (!saving) closeDialog() },
-        title = { Text(if (review == null) "Character Table Read" else "Review character") },
+        title = {
+            Text(
+                when {
+                    review == null -> "Character Table Read"
+                    targetCardId != null -> "Review card expansion"
+                    else -> "Review character"
+                }
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (review == null) {
+                    if (project.characterCards.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = targetCardId == null,
+                                onClick = {
+                                    if (aiLoading) {
+                                        viewModel.cancelTableReadAiAssist()
+                                        aiLoading = false
+                                    }
+                                    error = ""
+                                    targetCardId = null
+                                },
+                                label = { Text("New card") }
+                            )
+                            project.characterCards.forEach { card ->
+                                FilterChip(
+                                    selected = targetCardId == card.id,
+                                    onClick = {
+                                        if (aiLoading) {
+                                            viewModel.cancelTableReadAiAssist()
+                                            aiLoading = false
+                                        }
+                                        error = ""
+                                        targetCardId = card.id
+                                    },
+                                    label = { Text(card.name.take(24)) }
+                                )
+                            }
+                        }
+                    }
+                    if (targetCardId != null) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TableReadExpansionGoal.entries.forEach { goal ->
+                                FilterChip(
+                                    selected = draft.expansionGoal == goal,
+                                    onClick = {
+                                        draft = draft.copy(expansionGoal = goal)
+                                        viewModel.saveTableReadDraft(project.id, draft)
+                                    },
+                                    label = { Text(goal.label) }
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TableReadMode.entries.forEach { mode ->
                             FilterChip(
@@ -205,12 +273,56 @@ internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterView
                     }
                     Text("Your draft is saved as you type.", style = MaterialTheme.typography.bodySmall)
                 } else {
-                    draft.answers.entries.sortedBy { it.key.ordinal }
-                        .filter { it.value.isNotBlank() }
-                        .forEach { (field, answer) ->
-                            Text(field.label, style = MaterialTheme.typography.labelLarge)
-                            Text(answer)
+                    if (targetCardId != null) {
+                        if (existingCard == null) {
+                            Text("Target card was deleted. Return to the interview or choose another card.")
+                        } else if (changedFields.isEmpty()) {
+                            Text("No field changes yet. Edit an answer or accept an AI suggestion before applying.")
+                        } else {
+                            Text(
+                                "All unrelated card fields (portrait, alternate greetings, linked lore, extensions) are preserved untouched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            changedFields.forEach { (field, pair) ->
+                                val checked = field in approvedFields
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            approvedFields = if (checked) approvedFields - field else approvedFields + field
+                                        }
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isChecked ->
+                                            approvedFields = if (isChecked) approvedFields + field else approvedFields - field
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(field.label, style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            "Before: ${pair.first.ifBlank { "(blank)" }.take(120)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                        Text(
+                                            "After: ${pair.second.ifBlank { "(blank)" }.take(160)}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    } else {
+                        draft.answers.entries.sortedBy { it.key.ordinal }
+                            .filter { it.value.isNotBlank() }
+                            .forEach { (field, answer) ->
+                                Text(field.label, style = MaterialTheme.typography.labelLarge)
+                                Text(answer)
+                            }
+                    }
                     val lockedBlanks = draft.lockedFields.filter { draft.answers[it].isNullOrBlank() }
                     if (lockedBlanks.isNotEmpty()) {
                         Text(
@@ -244,17 +356,26 @@ internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterView
                         error = ""
                         reviewRevision = project.revision
                     },
-                    enabled = nameReady
+                    enabled = if (targetCardId != null) existingCard != null && changedFields.isNotEmpty() else nameReady
                 ) {
                     Text("Review")
                 }
             } else {
+                val canCommit = if (targetCardId != null) {
+                    !saving && review == project.revision && existingCard != null && approvedFields.any { it in changedFields }
+                } else {
+                    !saving && review == project.revision
+                }
                 TextButton(
-                    enabled = !saving && review == project.revision,
+                    enabled = canCommit,
                     onClick = {
                         saving = true
                         error = ""
-                        viewModel.commitTableReadCard(ProjectReviewBase(project.id, review), draft) { saved ->
+                        viewModel.commitTableReadCard(
+                            base = ProjectReviewBase(project.id, review),
+                            draft = draft,
+                            approvedFields = if (targetCardId != null) approvedFields else null
+                        ) { saved ->
                             saving = false
                             if (saved) closeDialog()
                             else {
@@ -263,7 +384,15 @@ internal fun TableReadDialog(project: UniverseProject, viewModel: LoreMasterView
                             }
                         }
                     }
-                ) { Text(if (saving) "Saving…" else "Create card") }
+                ) {
+                    Text(
+                        when {
+                            saving -> "Saving…"
+                            targetCardId != null -> "Apply approved edits"
+                            else -> "Create card"
+                        }
+                    )
+                }
             }
         },
         dismissButton = {
