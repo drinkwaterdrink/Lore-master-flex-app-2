@@ -116,9 +116,12 @@ import com.example.model.ArchitectProposal
 import com.example.model.ConnectionProfile
 import com.example.model.DeltaUpdateType
 import com.example.model.NanoGptModelFilter
+import com.example.model.PromptAssemblyTrace
 import com.example.model.RemoteModelInfo
 import com.example.model.ReviewOutcome
 import com.example.model.SavedArchitectPromptTemplate
+import com.example.viewmodel.MainWorkspaceTab
+import com.example.viewmodel.StudioSubMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.ui.components.ArcaneSectionCard
@@ -1148,6 +1151,28 @@ fun ActivationSimulatorScreen(
                     )
                 }
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Seed: ${uiState.simulatorSeed}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = TextMuted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = viewModel::rerollSimulatorSeed) {
+                        Text("Reroll")
+                    }
+                    TextButton(
+                        enabled = singleResult != null,
+                        onClick = { viewModel.openPromptInspector() }
+                    ) {
+                        Text("Prompt Inspector")
+                    }
+                }
+
                 Button(
                     onClick = viewModel::runActivationSimulation,
                     colors = ButtonDefaults.buttonColors(containerColor = IrisPrimary),
@@ -1157,6 +1182,97 @@ fun ActivationSimulatorScreen(
                     Icon(Icons.Default.PlayArrow, contentDescription = "Simulate")
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Simulate Keyword & Recursive Activation")
+                }
+            }
+
+            var newTestCaseName by remember(uiState.activeProject?.id) { mutableStateOf("") }
+            ArcaneSectionCard(
+                title = "Saved Regression Tests (${uiState.savedActivationTests.size})",
+                subtitle = "Repeatable seeded activation checks. Tap any result to open its Prompt Inspector trace.",
+                accentColor = LuminaCyan,
+                trailingHeader = {
+                    if (uiState.savedActivationTests.isNotEmpty()) {
+                        TextButton(onClick = viewModel::runAllSavedActivationTests) {
+                            Text("Run All")
+                        }
+                    }
+                }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = newTestCaseName,
+                        onValueChange = { newTestCaseName = it },
+                        label = { Text("Test case name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        enabled = singleResult != null,
+                        onClick = {
+                            viewModel.saveCurrentSimulationAsTestCase(newTestCaseName)
+                            newTestCaseName = ""
+                        }
+                    ) {
+                        Text("Save Test")
+                    }
+                }
+
+                if (uiState.savedActivationTests.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    uiState.savedActivationTests.forEach { tc ->
+                        val runResult = uiState.activationTestResults[tc.id]
+                        Surface(
+                            color = ObsidianElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                when (runResult?.passed) {
+                                    true -> EmeraldSuccess.copy(alpha = 0.6f)
+                                    false -> AmberWarning.copy(alpha = 0.7f)
+                                    null -> ObsidianBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clickable(enabled = runResult != null) {
+                                    runResult?.let { viewModel.openPromptInspector(it.trace) }
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = tc.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Seed ${tc.seed} · Expect ${tc.expectedActivatedUids.size} active / ${tc.expectedBlockedUids.size} blocked",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                                if (runResult != null) {
+                                    Text(
+                                        text = runResult.summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (runResult.passed) EmeraldSuccess else AmberWarning
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(onClick = { viewModel.runSavedActivationTest(tc.id) }) { Text("Run") }
+                                    TextButton(onClick = { viewModel.runSavedActivationTest(tc.id, rerollSeed = true) }) { Text("Reroll") }
+                                    if (runResult != null) {
+                                        TextButton(onClick = { viewModel.openPromptInspector(runResult.trace) }) { Text("Trace") }
+                                    }
+                                    TextButton(onClick = { viewModel.deleteSavedActivationTest(tc.id) }) { Text("Delete") }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1277,6 +1393,102 @@ fun ActivationSimulatorScreen(
                 }
             }
         }
+    }
+
+    val inspectedTrace = uiState.inspectedPromptTrace
+    if (inspectedTrace != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::closePromptInspector,
+            title = { Text(inspectedTrace.label) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Local simulation only — no provider call or credentials. Seed ${inspectedTrace.seed} · Est. ${inspectedTrace.totalEstimatedTokens} / ${inspectedTrace.tokenBudget} tokens",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = "Included Sections (${inspectedTrace.sections.size})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    inspectedTrace.sections.forEach { section ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (section.overBudget) AmberWarning else ObsidianBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.closePromptInspector()
+                                    viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                                    viewModel.openEntryFullScreenEditor(section.uid)
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(
+                                    text = "#${section.uid} · ${section.title} (~${section.estimatedTokens}t)" +
+                                        if (section.overBudget) " · OVER BUDGET" else "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (section.overBudget) AmberWarning else TextPrimary
+                                )
+                                Text(
+                                    text = "${section.origin} · ${section.placement}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                                Text(
+                                    text = section.triggerRule,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                    if (inspectedTrace.excluded.isNotEmpty()) {
+                        Text(
+                            text = "Excluded / Suppressed (${inspectedTrace.excluded.size})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        inspectedTrace.excluded.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.closePromptInspector()
+                                        viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                                        viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                                        viewModel.openEntryFullScreenEditor(item.uid)
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = "#${item.uid} · ${item.title} (~${item.estimatedTokens}t)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AmberWarning
+                                    )
+                                    Text(
+                                        text = item.reason,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::closePromptInspector) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

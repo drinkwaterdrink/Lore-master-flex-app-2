@@ -8,6 +8,11 @@ import com.example.model.UniverseProject
 
 object ActivationSimulatorEngine {
 
+    internal fun boundedDraw(rawHash: Long, bound: Int): Int {
+        val safeBound = bound.coerceAtLeast(1)
+        return ((rawHash and 0x7FFF_FFFF_FFFF_FFFFL) % safeBound.toLong()).toInt()
+    }
+
     /**
      * Simulates SillyTavern V2 & Lumiverse keyword scanning, selective logic gates,
      * group override state machines, and recursive activation up to [maxRecursionDepth].
@@ -16,7 +21,8 @@ object ActivationSimulatorEngine {
         project: UniverseProject,
         sampleInput: String,
         maxRecursionDepth: Int = 3,
-        isGreetingTurn: Boolean = false
+        isGreetingTurn: Boolean = false,
+        seed: Long = 0L
     ): SimulationResult {
         val entries = project.lorebook.entries.filter { !it.disable && !it.isSectionDivider() }
         val constants = entries.filter { it.constant }.sortedWith(compareBy({ it.position }, { -it.order }))
@@ -48,7 +54,7 @@ object ActivationSimulatorEngine {
                 }
                 continue
             }
-            val probRoll = evaluateProbabilityRoll(entry, sampleInput)
+            val probRoll = evaluateProbabilityRoll(entry, sampleInput, seed)
             if (!probRoll.first) {
                 suppressed.add(
                     SuppressedEntryDiagnostic(
@@ -95,7 +101,7 @@ object ActivationSimulatorEngine {
                             }
                             continue
                         }
-                        val probRoll = evaluateProbabilityRoll(candidate, sampleInput)
+                        val probRoll = evaluateProbabilityRoll(candidate, sampleInput, seed)
                         if (!probRoll.first) {
                             suppressed.add(
                                 SuppressedEntryDiagnostic(
@@ -157,8 +163,10 @@ object ActivationSimulatorEngine {
                     }
                 } else {
                     val totalWeight = groupSteps.sumOf { it.entry.groupWeight.coerceAtLeast(1) }.coerceAtLeast(1)
-                    val seed = kotlin.math.abs(sampleInput.hashCode() xor groupKey.hashCode())
-                    val targetRoll = seed % totalWeight
+                    val targetRoll = boundedDraw(
+                        (sampleInput.hashCode().toLong() * 31L) xor groupKey.hashCode().toLong() xor seed,
+                        totalWeight
+                    )
                     var cumulative = 0
                     var chosen = groupSteps.first()
                     for (candidate in groupSteps) {
@@ -205,10 +213,13 @@ object ActivationSimulatorEngine {
         )
     }
 
-    private fun evaluateProbabilityRoll(entry: STEntry, sampleInput: String): Pair<Boolean, String> {
+    private fun evaluateProbabilityRoll(entry: STEntry, sampleInput: String, seed: Long): Pair<Boolean, String> {
         if (!entry.useProbability || entry.probability >= 100) return true to ""
         if (entry.probability <= 0) return false to " (Prob 0%)"
-        val roll = (kotlin.math.abs(sampleInput.hashCode() xor (entry.uid * 31)) % 100) + 1
+        val roll = boundedDraw(
+            (sampleInput.hashCode().toLong() * 31L) xor (entry.uid.toLong() * 131L) xor seed,
+            100
+        ) + 1
         val passed = roll <= entry.probability
         return passed to " (Prob Roll $roll% vs ${entry.probability}%)"
     }

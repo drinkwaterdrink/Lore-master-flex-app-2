@@ -81,6 +81,9 @@ import com.example.model.StoryPillar
 import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
+import com.example.model.ActivationTestRunResult
+import com.example.model.PromptAssemblyTrace
+import com.example.model.SavedActivationTestCase
 import com.example.model.UniverseProject
 import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
@@ -265,7 +268,12 @@ data class LoreMasterUiState(
     // Undo / Redo availability
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
-    val reviewReceipts: List<ProjectReviewReceipt> = emptyList()
+    val reviewReceipts: List<ProjectReviewReceipt> = emptyList(),
+    // Test Lab saved regression tests & Prompt Inspector
+    val simulatorSeed: Long = 0L,
+    val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
+    val activationTestResults: Map<String, ActivationTestRunResult> = emptyMap(),
+    val inspectedPromptTrace: PromptAssemblyTrace? = null
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -1563,6 +1571,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 if (!saveCoordinator.deleteProject(projectId)) return@launch
                 reviewReceiptRepository.deleteForWorld(projectId)
+                prefs.edit().remove("saved_activation_tests_$projectId").apply()
                 undoStack.removeAll { it.id == projectId }
                 redoStack.removeAll { it.id == projectId }
                 val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
@@ -2050,8 +2059,25 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private fun observeReviewReceiptsForWorld(worldId: String?) {
         reviewReceiptsJob?.cancel()
         if (worldId == null) {
-            _uiState.update { it.copy(reviewReceipts = emptyList()) }
+            _uiState.update {
+                it.copy(
+                    reviewReceipts = emptyList(),
+                    savedActivationTests = emptyList(),
+                    activationTestResults = emptyMap(),
+                    inspectedPromptTrace = null
+                )
+            }
             return
+        }
+        val storedTests = prefs.getString("saved_activation_tests_$worldId", null)
+            ?.let { SavedActivationTestCase.deserializeListFromJson(it) }
+            .orEmpty()
+        _uiState.update {
+            it.copy(
+                savedActivationTests = storedTests,
+                activationTestResults = emptyMap(),
+                inspectedPromptTrace = null
+            )
         }
         reviewReceiptsJob = viewModelScope.launch {
             reviewReceiptRepository.observeReceipts(worldId).collect { receipts ->
@@ -3724,12 +3750,97 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val active = _uiState.value.activeProject ?: return
         val input = _uiState.value.simulatorInput
         val depth = _uiState.value.simulatorMaxDepth
+        val seed = _uiState.value.simulatorSeed
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
-                ActivationSimulatorEngine.simulateActivation(active, input, depth)
+                ActivationSimulatorEngine.simulateActivation(active, input, depth, seed = seed)
             }
             _uiState.update { it.copy(simulationResult = result) }
         }
+    }
+
+    fun rerollSimulatorSeed() {
+        val nextSeed = (System.nanoTime() and 0x7FFF_FFFFL)
+        _uiState.update { it.copy(simulatorSeed = nextSeed) }
+        runActivationSimulation()
+    }
+
+    fun saveCurrentSimulationAsTestCase(name: String) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val result = state.simulationResult ?: return
+        val cleanName = name.trim().ifBlank { "Case ${state.savedActivationTests.size + 1}" }
+        val expectedActivated = (result.constantEntries.map { it.uid } + result.activatedSteps.map { it.entry.uid }).distinct()
+        val expectedBlocked = result.suppressedEntries.map { it.entry.uid }.distinct()
+        val testCase = SavedActivationTestCase(
+            name = cleanName,
+            sampleInput = state.simulatorInput,
+            maxRecursionDepth = state.simulatorMaxDepth,
+            seed = state.simulatorSeed,
+            expectedActivatedUids = expectedActivated,
+            expectedBlockedUids = expectedBlocked
+        )
+        val updatedList = state.savedActivationTests + testCase
+        prefs.edit().putString("saved_activation_tests_${active.id}", SavedActivationTestCase.serializeListToJson(updatedList)).apply()
+        _uiState.update { it.copy(savedActivationTests = updatedList, statusBannerMessage = "Saved test '$cleanName'") }
+        runSavedActivationTest(testCase.id)
+    }
+
+    fun runSavedActivationTest(testCaseId: String, rerollSeed: Boolean = false) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val testCase = state.savedActivationTests.find { it.id == testCaseId } ?: return
+        val seedOverride = if (rerollSeed) (System.nanoTime() and 0x7FFF_FFFFL) else null
+        viewModelScope.launch {
+            val runResult = withContext(Dispatchers.Default) {
+                testCase.evaluate(active, seedOverride)
+            }
+            _uiState.update { current ->
+                if (current.activeProject?.id != active.id) current
+                else current.copy(activationTestResults = current.activationTestResults + (testCase.id to runResult))
+            }
+        }
+    }
+
+    fun runAllSavedActivationTests() {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val cases = state.savedActivationTests
+        if (cases.isEmpty()) return
+        viewModelScope.launch {
+            val results = withContext(Dispatchers.Default) {
+                cases.associate { it.id to it.evaluate(active) }
+            }
+            _uiState.update { current ->
+                if (current.activeProject?.id != active.id) current
+                else current.copy(activationTestResults = results)
+            }
+        }
+    }
+
+    fun deleteSavedActivationTest(testCaseId: String) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val updatedList = state.savedActivationTests.filterNot { it.id == testCaseId }
+        prefs.edit().putString("saved_activation_tests_${active.id}", SavedActivationTestCase.serializeListToJson(updatedList)).apply()
+        _uiState.update {
+            it.copy(
+                savedActivationTests = updatedList,
+                activationTestResults = it.activationTestResults - testCaseId
+            )
+        }
+    }
+
+    fun openPromptInspector(trace: PromptAssemblyTrace? = null) {
+        val state = _uiState.value
+        val resolved = trace ?: state.simulationResult?.let { sim ->
+            PromptAssemblyTrace.fromSimulation(sim, state.simulatorSeed, "Local Simulation Trace")
+        } ?: return
+        _uiState.update { it.copy(inspectedPromptTrace = resolved) }
+    }
+
+    fun closePromptInspector() {
+        _uiState.update { it.copy(inspectedPromptTrace = null) }
     }
 
     // --- Live Architect Co-Pilot & Prompt Studio ---

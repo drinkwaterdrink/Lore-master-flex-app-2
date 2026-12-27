@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.28]
+
+### Added
+- Test Lab now supports **Saved Regression Tests** (repeatable seeded activation checks per world with expected active/blocked entry assertions and one-tap Run All) and a **Prompt Inspector** showing included sections, placement, trigger rules, estimated tokens, over-budget flags, and excluded entries with direct jump-to-Codex links.
+- Added deterministic `seed` and **Reroll** controls to the activation simulator.
+
+### Fixed
+- Fixed `Int.MIN_VALUE` signed-`abs` edge case in `ActivationSimulatorEngine` probability and weighted inclusion-group draws using bounded 64-bit masked draws.
+
 ## [1.0.27]
 
 ### Fixed
