@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.35]
+
+### Fixed
+- Fixed `FolderSuggestion.folder.label` property reference in `LoreMasterViewModel.suggestOrganization()` history logging.
+
 ## [1.0.34]
 
 ### Fixed

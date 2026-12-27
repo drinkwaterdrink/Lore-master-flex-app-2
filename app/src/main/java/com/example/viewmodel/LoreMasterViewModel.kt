@@ -3716,7 +3716,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     val review = OrganizationReview(project, suggestions.toList(), reviewed, batches.sumOf { it.size }, incomplete)
                     _uiState.update { it.copy(organizationReview = review) }
                     val diffLines = suggestions.take(15).joinToString("\n") { s ->
-                        "• #${s.entry.uid} ${s.entry.comment}: '${s.entry.folder.ifBlank { "(root)" }}' → '${s.suggestedFolder}'"
+                        "• #${s.entry.uid} ${s.entry.comment}: '${s.entry.folder.ifBlank { "(root)" }}' → '${s.folder.label}'"
                     } + if (suggestions.size > 15) "\n…and ${suggestions.size - 15} more" else ""
                     recordAiActionInArchitectHistory(
                         projectId = project.id,
