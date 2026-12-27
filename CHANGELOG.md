@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.27]
+
+### Fixed
+- Removed an unintended `targetCardId` reference in `assistLorebookTableReadDraft` so `GeminiLoreService` compiles cleanly and publishes existing character card expansion from 1.0.26.
+
 ## [1.0.26]
 
 ### Added
