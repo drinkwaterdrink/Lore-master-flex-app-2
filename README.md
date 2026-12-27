@@ -71,6 +71,10 @@ Imports handle UTF-8 BOMs, Android Storage Access Framework (SAF) display names,
 
 ---
 
+### Import limits
+
+Individual documents can be up to 32 MiB. CHARX archives can contain up to 512 files and folders and expand to at most 64 MiB. Card and lorebook metadata is limited to 4 MiB per archive member or PNG card chunk, with a 12 MiB combined archive metadata limit. Imported portraits are limited to 16 MiB, 16 megapixels, and 8,192 pixels per side. If an import exceeds a limit, the app reports the problem before applying any world changes.
+
 ## Installing & Updating from GitHub Releases
 
 Download the [current Staging APK](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/download/staging/LoreMaster-Flex-Staging.apk) from the [rolling Staging release](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/tag/staging). Each successful Staging-Codex build replaces the APK at that link. Settings → About shows the installed version and build number. GitHub's **Latest** badge identifies the stable channel. Check the signing certificate and build number before switching channels. Android requires a compatible signer and will reject an older build as an in-place update.

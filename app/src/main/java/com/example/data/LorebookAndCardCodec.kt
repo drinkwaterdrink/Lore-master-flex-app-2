@@ -64,6 +64,12 @@ data class ExportValidationReport(
     val estimatedTokens: Int
 )
 
+internal data class ImportedCardDocument(
+    val lorebook: STLorebookRoot?,
+    val card: CharacterCardV2?,
+    val portraitBytes: ByteArray? = null
+)
+
 object LorebookAndCardCodec {
 
     fun validateForExport(lorebook: STLorebookRoot): ExportValidationReport {
@@ -799,7 +805,7 @@ object LorebookAndCardCodec {
         var offset = 8
         while (offset + 8 <= pngBytes.size) {
             val length = ByteBuffer.wrap(pngBytes, offset, 4).int
-            if (length < 0 || offset + 12 + length > pngBytes.size) {
+            if (length < 0 || length > pngBytes.size - offset - 12) {
                 out.write(pngBytes, offset, pngBytes.size - offset)
                 break
             }
@@ -879,7 +885,7 @@ object LorebookAndCardCodec {
         var fallbackChara: String? = null
         while (offset + 8 <= pngBytes.size) {
             val length = ByteBuffer.wrap(pngBytes, offset, 4).int
-            if (length < 0 || offset + 12 + length > pngBytes.size) break
+            if (length < 0 || length > pngBytes.size - offset - 12) break
             val type = String(pngBytes, offset + 4, 4, StandardCharsets.US_ASCII)
             val dataStart = offset + 8
             val dataEnd = dataStart + length
@@ -890,7 +896,11 @@ object LorebookAndCardCodec {
                 }
                 val keyword = String(pngBytes, dataStart, nullSep - dataStart, StandardCharsets.ISO_8859_1)
                 if ((keyword.equals("ccv3", ignoreCase = true) || keyword.equals("chara", ignoreCase = true)) && nullSep + 1 < dataEnd) {
-                    val rawPayload = String(pngBytes, nullSep + 1, dataEnd - (nullSep + 1), StandardCharsets.ISO_8859_1).trim()
+                    val payloadLength = dataEnd - nullSep - 1
+                    if (payloadLength > MAX_CARD_METADATA_BYTES) {
+                        throw ImportLimitException("Embedded PNG card metadata is limited to 4 MiB.")
+                    }
+                    val rawPayload = String(pngBytes, nullSep + 1, payloadLength, StandardCharsets.ISO_8859_1).trim()
                     val decoded = if (rawPayload.startsWith("{")) rawPayload else {
                         String(decodeBase64Safe(rawPayload), StandardCharsets.UTF_8)
                     }
@@ -913,10 +923,13 @@ object LorebookAndCardCodec {
                     idx++
                     if (idx < dataEnd) {
                         val payloadBytes = if (compressionFlag == 1) {
-                            runCatching {
-                                InflaterInputStream(ByteArrayInputStream(pngBytes, idx, dataEnd - idx)).use { it.readBytes() }
-                            }.getOrElse { pngBytes.copyOfRange(idx, dataEnd) }
+                            InflaterInputStream(ByteArrayInputStream(pngBytes, idx, dataEnd - idx)).use {
+                                it.readCardPngMetadata()
+                            }
                         } else {
+                            if (dataEnd - idx > MAX_CARD_METADATA_BYTES) {
+                                throw ImportLimitException("Embedded PNG card metadata is limited to 4 MiB.")
+                            }
                             pngBytes.copyOfRange(idx, dataEnd)
                         }
                         val rawPayload = String(payloadBytes, StandardCharsets.UTF_8).trim()
@@ -981,25 +994,44 @@ object LorebookAndCardCodec {
      * 4. Raw JSON (`chara_card_v3`, `chara_card_v2`, or SillyTavern V2 Lorebook)
      */
     fun importUniversalBytes(bytes: ByteArray, fileName: String): Pair<STLorebookRoot?, CharacterCardV2?> {
+        val document = importCardDocument(bytes, fileName, includePortrait = false)
+        return document.lorebook to document.card
+    }
+
+    internal fun importCardDocument(
+        bytes: ByteArray,
+        fileName: String,
+        includePortrait: Boolean = true
+    ): ImportedCardDocument {
+        if (bytes.size > MAX_DOCUMENT_IMPORT_BYTES) {
+            throw ImportLimitException("The selected file exceeds the 32 MiB import limit.")
+        }
+        val isPng = bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()
         val zipOffset = findZipHeaderOffset(bytes)
         if (zipOffset >= 0 && (fileName.endsWith(".charx", ignoreCase = true) ||
-                fileName.endsWith(".zip", ignoreCase = true) ||
-                zipOffset == 0 ||
-                zipOffset > 16)
-        ) {
-            val zipResult = runCatching { parseCharxZipSlice(bytes, zipOffset) }.getOrNull()
-            if (zipResult != null && (zipResult.first != null || zipResult.second != null)) {
-                return zipResult
+                fileName.endsWith(".zip", ignoreCase = true) || zipOffset == 0 || zipOffset > 16)) {
+            val archive = try {
+                parseCharxZipSlice(bytes, zipOffset, includePortrait)
+            } catch (limit: ImportLimitException) {
+                throw limit
+            } catch (error: java.io.IOException) {
+                if (!isPng) throw error
+                null
+            }
+            if (archive != null && (archive.lorebook != null || archive.card != null)) {
+                if (archive.card != null && includePortrait && archive.portraitBytes == null && isPng && zipOffset > 16) {
+                    return archive.copy(portraitBytes = cleanExistingCardMetadataFromPng(bytes.copyOfRange(0, zipOffset)))
+                }
+                return archive
             }
         }
 
-        // Check PNG tEXt / iTXt chunk
-        if (fileName.endsWith(".png", ignoreCase = true) ||
-            (bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte())
-        ) {
+        if (isPng || fileName.endsWith(".png", ignoreCase = true)) {
             val extractedJson = extractCharaJsonFromPng(bytes)
                 ?: throw IllegalArgumentException("PNG file does not contain an embedded 'ccv3' or 'chara' chunk or CHARX polyglot archive.")
-            return parseImportedJson(extractedJson, fileName)
+            val (book, card) = parseImportedJson(extractedJson, fileName)
+            val portrait = if (card != null && includePortrait) cleanExistingCardMetadataFromPng(bytes) else null
+            return ImportedCardDocument(book, card, portrait)
         }
 
         val rawText = String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
@@ -1007,98 +1039,55 @@ object LorebookAndCardCodec {
             throw IllegalArgumentException("Selected file '$fileName' is empty.")
         }
 
-        // Check Markdown Databank (.md / .txt)
         if ((fileName.endsWith(".md", ignoreCase = true) || fileName.endsWith(".txt", ignoreCase = true)) &&
             !rawText.startsWith("{") && !rawText.startsWith("[")
         ) {
-            return parseMarkdownLorebook(rawText, fileName) to null
+            return ImportedCardDocument(parseMarkdownLorebook(rawText, fileName), null)
         }
 
-        return parseImportedJson(rawText, fileName)
+        val (book, card) = parseImportedJson(rawText, fileName)
+        return ImportedCardDocument(book, card)
     }
 
-    /**
-     * Extracts raw portrait image bytes from an imported PNG card, CHARX archive, or polyglot bundle (F-09)
-     * so original artwork survives round-trip edits without canvas replacement.
-     */
-    fun extractImportedPortraitBytes(bytes: ByteArray, fileName: String): ByteArray? {
-        val zipOffset = findZipHeaderOffset(bytes)
-        if (zipOffset >= 0 && (fileName.endsWith(".charx", ignoreCase = true) ||
-                fileName.endsWith(".zip", ignoreCase = true) ||
-                zipOffset == 0 ||
-                zipOffset > 16)
-        ) {
-            var iconBytes: ByteArray? = null
-            runCatching {
-                ZipInputStream(ByteArrayInputStream(bytes, zipOffset, bytes.size - zipOffset)).use { zis ->
-                    var entry: ZipEntry? = zis.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory) {
-                            val name = entry.name.lowercase()
-                            if (name.endsWith("assets/icon/images/main.png") ||
-                                name.contains("assets/icon/") ||
-                                name == "icon.png" ||
-                                name == "main.png"
-                            ) {
-                                iconBytes = zis.readBytes()
-                                break
-                            }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
-                    }
-                }
-            }
-            if (iconBytes != null && iconBytes!!.isNotEmpty()) {
-                return cleanExistingCardMetadataFromPng(iconBytes!!)
-            }
-            if (zipOffset > 16 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
-                return cleanExistingCardMetadataFromPng(bytes.copyOfRange(0, zipOffset))
-            }
-        }
-        if (bytes.size > 16 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
-            return cleanExistingCardMetadataFromPng(bytes)
-        }
-        return null
-    }
-
-    private fun parseCharxZipSlice(bytes: ByteArray, offset: Int): Pair<STLorebookRoot?, CharacterCardV2?> {
+    private fun parseCharxZipSlice(bytes: ByteArray, offset: Int, includePortrait: Boolean): ImportedCardDocument {
         var cardJsonStr: String? = null
         var lumiverseModulesStr: String? = null
+        var portraitBytes: ByteArray? = null
+        var portraitPriority = 0
         val extraLorebooks = mutableListOf<STLorebookRoot>()
         val discoveredEmotionNames = mutableListOf<String>()
 
-        ZipInputStream(ByteArrayInputStream(bytes, offset, bytes.size - offset)).use { zis ->
-            var entry: ZipEntry? = zis.nextEntry
-            while (entry != null) {
-                val entryName = entry.name
-                if (!entry.isDirectory) {
-                    val entryBytes = zis.readBytes()
-                    when {
-                        entryName.equals("card.json", ignoreCase = true) || entryName.endsWith("/card.json", ignoreCase = true) -> {
-                            cardJsonStr = String(entryBytes, StandardCharsets.UTF_8)
-                        }
-                        entryName.equals("lumiverse_modules.json", ignoreCase = true) || entryName.endsWith("/lumiverse_modules.json", ignoreCase = true) -> {
-                            lumiverseModulesStr = String(entryBytes, StandardCharsets.UTF_8)
-                        }
-                        entryName.endsWith(".json", ignoreCase = true) &&
-                            !entryName.equals("manifest.json", ignoreCase = true) -> {
-                            runCatching {
-                                val text = String(entryBytes, StandardCharsets.UTF_8).removePrefix("\uFEFF").trim()
-                                val (book, _) = parseImportedJson(text, entryName)
-                                if (book != null && book.entries.isNotEmpty()) {
-                                    extraLorebooks.add(book)
-                                }
-                            }
-                        }
-                        entryName.contains("assets/emotion/", ignoreCase = true) || entryName.contains("expressions/", ignoreCase = true) -> {
-                            val emotionName = entryName.substringAfterLast("/").substringBeforeLast(".")
-                            if (emotionName.isNotBlank()) discoveredEmotionNames.add(emotionName)
+        ZipInputStream(ByteArrayInputStream(bytes, offset, bytes.size - offset)).use { zip ->
+            val archive = CardArchiveReader(zip)
+            archive.forEachEntry { entryName ->
+                val name = entryName.lowercase()
+                val iconFile = name.contains("assets/icon/") || name == "icon.png" || name == "main.png"
+                val iconPriority = when {
+                    name.endsWith("assets/icon/images/main.png") -> 2
+                    iconFile && name.substringAfterLast('.') in setOf("png", "jpg", "jpeg", "webp") -> 1
+                    else -> 0
+                }
+                when {
+                    name == "card.json" || name.endsWith("/card.json") -> cardJsonStr = archive.readMetadata()
+                    name == "lumiverse_modules.json" || name.endsWith("/lumiverse_modules.json") ->
+                        lumiverseModulesStr = archive.readMetadata()
+                    name.endsWith(".json") && name != "manifest.json" -> {
+                        val text = archive.readMetadata().removePrefix("\uFEFF").trim()
+                        runCatching { parseImportedJson(text, entryName).first }.getOrNull()
+                            ?.takeIf { it.entries.isNotEmpty() }?.let(extraLorebooks::add)
+                    }
+                    name.contains("assets/emotion/") || name.contains("expressions/") -> {
+                        val emotion = entryName.substringAfterLast("/").substringBeforeLast(".")
+                        if (emotion.isNotBlank()) discoveredEmotionNames.add(emotion)
+                    }
+                    includePortrait && iconPriority > portraitPriority -> {
+                        val candidate = archive.readPortrait()
+                        if (candidate.isNotEmpty()) {
+                            portraitBytes = candidate
+                            portraitPriority = iconPriority
                         }
                     }
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
         }
 
@@ -1146,7 +1135,12 @@ object LorebookAndCardCodec {
             parsedLorebook = baseBook.copy(entries = combinedEntries)
         }
 
-        return parsedLorebook to parsedCard
+        val portrait = if (parsedCard == null) null else portraitBytes?.let {
+            if (it.size > 8 && it[0] == 0x89.toByte() && it[1] == 0x50.toByte()) {
+                cleanExistingCardMetadataFromPng(it)
+            } else it
+        }
+        return ImportedCardDocument(parsedLorebook, parsedCard, portrait)
     }
 
     private fun applyLumiverseJsonToCard(card: CharacterCardV2, ext: JSONObject): CharacterCardV2 {

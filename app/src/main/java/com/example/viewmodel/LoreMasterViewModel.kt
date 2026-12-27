@@ -4217,6 +4217,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun validateImportedPortrait(bytes: ByteArray) {
+        require(bytes.size <= com.example.data.MAX_CARD_PORTRAIT_BYTES) {
+            "The bundled portrait exceeds the 16 MiB limit."
+        }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "The bundled portrait is not a readable image." }
+        require(bounds.outWidth <= 8192 && bounds.outHeight <= 8192 &&
+            bounds.outWidth.toLong() * bounds.outHeight <= 16_000_000) {
+            "The bundled portrait exceeds the 16 megapixel or 8,192 pixel side limit."
+        }
+    }
+
     private fun importFromBytes(
         bytes: ByteArray,
         fileName: String,
@@ -4232,8 +4245,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
             val parsedResult = withContext(Dispatchers.Default) {
                 runCatching {
-                    val (importedLorebook, importedCardRaw) = LorebookAndCardCodec.importUniversalBytes(bytes, fileName)
-                    val extractedPortrait = LorebookAndCardCodec.extractImportedPortraitBytes(bytes, fileName)
+                    val (importedLorebook, importedCardRaw, extractedPortrait) =
+                        LorebookAndCardCodec.importCardDocument(bytes, fileName)
+                    if (extractedPortrait != null) validateImportedPortrait(extractedPortrait)
                     val importedCard = if (importedCardRaw != null && extractedPortrait != null && extractedPortrait.isNotEmpty()) {
                         val hash = assetRepository.storeAssetBytes(extractedPortrait)
                         importedCardRaw.copy(portraitAssetHash = hash)

@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.12]
+
+### Fixed
+- CHARX imports count expanded bytes and archive entries, including unused assets. Card metadata and portraits are read in one pass with separate size limits.
+- Compressed PNG metadata and bundled portrait dimensions are checked before importing a card or changing a world.
+
 ## [1.0.11]
 
 ### Fixed
