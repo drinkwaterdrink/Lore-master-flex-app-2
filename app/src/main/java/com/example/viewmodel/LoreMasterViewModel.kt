@@ -14,6 +14,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.AiReasoningTelemetry
 import com.example.ai.AuditReview
 import com.example.ai.AuditPhase
+import com.example.domain.LorebookOrganization
+import com.example.domain.OrganizationReview
+import com.example.domain.FolderSuggestion
 import com.example.ai.GeminiLoreService
 import com.example.ai.isFirebaseAvailable
 import com.example.data.ExportValidationReport
@@ -220,6 +223,7 @@ data class LoreMasterUiState(
     val canonIssues: List<CanonIssue> = emptyList(),
     val recursionAlerts: List<RecursionLinterAlert> = emptyList(),
     val auditReport: AuditReport? = null,
+    val organizationReview: OrganizationReview? = null,
     val auditProfile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN,
     val auditIncludeStyleChecks: Boolean = false,
     val auditBookHealth: AuditBookHealthSummary? = null,
@@ -3031,6 +3035,82 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         if (repaired == active) return
         pushAuditUndoSnapshot(active, "Delete duplicate (${issue.targetTitle})")
         commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}' (Undo available)", immediatePersist = true)
+    }
+
+    fun suggestOrganization() {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        if (state.isBusy || state.useMockAiMode) return
+        val profile = state.auditProfile
+        val provider = state.activeConnectionProfile
+        fun isCurrent(): Boolean {
+            val current = _uiState.value
+            return current.activeProject == project && current.auditProfile == profile &&
+                current.activeConnectionProfile == provider && !current.useMockAiMode
+        }
+        activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing folder review…", errorBannerMessage = null) }
+            try {
+                val batches = withContext(Dispatchers.Default) {
+                    val entries = project.lorebook.entries
+                    val counts = entries.groupingBy { it.uid }.eachCount()
+                    AuditReview.batches(entries.filter {
+                        !it.isSectionDivider() && it.content.isNotBlank() && counts[it.uid] == 1
+                    })
+                }
+                val suggestions = mutableListOf<FolderSuggestion>()
+                var incomplete = 0
+                var reviewed = 0
+                for ((index, batch) in batches.withIndex()) {
+                    if (!isCurrent()) return@launch
+                    _uiState.update { it.copy(busyStepLabel = "Suggest folders · ${index + 1} of ${batches.size}") }
+                    try {
+                        suggestions.addAll(GeminiLoreService.suggestLorebookFolders(profile, batch))
+                        reviewed += batch.size
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        incomplete++
+                        if (index == 0) {
+                            incomplete = batches.size
+                            break
+                        }
+                    }
+                }
+                if (isCurrent()) {
+                    val review = OrganizationReview(project, suggestions.toList(), reviewed, batches.sumOf { it.size }, incomplete)
+                    _uiState.update { it.copy(organizationReview = review) }
+                }
+            } finally {
+                if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
+                    _uiState.update { it.copy(isBusy = false, busyStepLabel = "") }
+                }
+            }
+        }
+        activeAiJob?.start()
+    }
+
+    fun applyOrganizationSuggestions(entryIds: Set<Int>) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val review = state.organizationReview?.takeIf { it.project == project } ?: return
+        if (state.isBusy) return
+        val accepted = review.suggestions.filter { it.entry.uid in entryIds }
+        val updated = LorebookOrganization.apply(project, accepted)
+        if (updated == project) return
+        val changed = updated.lorebook.entries.zip(project.lorebook.entries)
+            .filter { (after, before) -> after.folder != before.folder }
+            .map { it.first.uid }.toSet()
+        val label = "Organize ${changed.size} entries"
+        val saved = commitProjectMutation(updated, "Updated ${changed.size} folders (Undo available)", immediatePersist = true)
+        if (saved != null) {
+            pushAuditUndoSnapshot(project, label)
+            _uiState.update { current ->
+                current.copy(organizationReview = current.activeProject?.let {
+                    review.copy(project = it, suggestions = review.suggestions.filterNot { suggestion -> suggestion.entry.uid in changed })
+                })
+            }
+        }
     }
 
     fun runAiDeepAuditScan(retryFailed: Boolean = false) {

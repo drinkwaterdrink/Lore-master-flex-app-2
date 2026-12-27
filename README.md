@@ -77,7 +77,7 @@ Individual documents can be up to 32 MiB. CHARX archives can contain up to 512 f
 
 ## Installing & Updating from GitHub Releases
 
-Download the [current Staging APK](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/download/staging/LoreMaster-Flex-Staging.apk) from the [rolling Staging release](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/tag/staging). Each successful Staging-Codex build replaces the APK at that link. Settings → About shows the installed version and build number. GitHub's **Latest** badge identifies the stable channel. Check the signing certificate and build number before switching channels. Android requires a compatible signer and will reject an older build as an in-place update.
+Download the [latest APK](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/latest/download/LoreMaster-Flex-latest.apk) from the [rolling Latest release](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases/latest). Each successful Staging-Codex build replaces the APK at that link. Settings → About shows the installed version and build number. The release notes identify the source commit and signer. Android requires a compatible signer and will reject an older build as an in-place update.
 
 
 ### Quick Install on Android (Android 7.0 / API 24+)
@@ -88,9 +88,7 @@ Download the [current Staging APK](https://github.com/drinkwaterdrink/Lore-maste
 
 ### Seamless In-Place Updates
 
-The GitHub Actions workflow (`.github/workflows/release-apk.yml`) automatically:
-- Increments `versionCode` (`100 + github.run_number`) and `versionName` (`1.0.<run_number>`) on every build.
-- Signs every release consistently and prints the **Signing SHA-256** fingerprint in the release notes so Android allows direct in-place updates without losing your worlds or API keys.
+The Staging-Codex workflow uses the version committed in `version.properties`, runs tests and lint, and verifies the APK's package, version and signing certificate before publishing.
 
 > **First-Time Migration Note:** If you previously installed an APK signed with a different key (for example, an older unsigned/ad-hoc debug build), Android requires uninstalling that older build once before installing the consistently signed GitHub Release APK. Export a **LoreMaster Universe Backup (`.json`)** before uninstalling if you want to preserve existing worlds.
 

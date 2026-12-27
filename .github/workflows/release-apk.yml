@@ -129,6 +129,7 @@ jobs:
           path: ${{ steps.release_meta.outputs.apk_file }}
 
       - name: Publish APK to GitHub Releases
+        if: steps.release_meta.outputs.tag != 'latest'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
@@ -146,5 +147,5 @@ jobs:
             2. Open the downloaded `.apk` file on your Android device to update in place (allow "Install unknown apps" if prompted).
             3. *Note:* Android only allows in-place updates when the signing SHA-256 matches your currently installed APK. Once you install a build signed with this consistent key, future updates will install directly over it without losing your worlds or API keys.
           files: ${{ steps.release_meta.outputs.apk_file }}
-          make_latest: true
+          make_latest: false
           prerelease: ${{ steps.release_meta.outputs.prerelease }}

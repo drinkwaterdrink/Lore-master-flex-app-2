@@ -4449,6 +4449,25 @@ ${wizard.conflict}
         return AuditReview.parse(extractSafeJsonObject(raw), entries, phase)
     }
 
+    internal suspend fun suggestLorebookFolders(
+        profile: AuditRuntimeProfile,
+        entries: List<STEntry>
+    ): List<com.example.domain.FolderSuggestion> {
+        val folders = com.example.domain.OrganizationFolder.entries.joinToString { "${it.name} (${it.label})" }
+        val raw = executeModelCall(
+            taskTitle = "Suggest lorebook folders",
+            systemInstruction = AuditGuide.forPhase(profile, AuditPhase.ORGANIZATION) +
+                "\nChoose only from: $folders. Preserve useful custom folders. Leave mixed or ambiguous entries unassigned. " +
+                "Return at most one proposal per supplied UID. Include a verbatim body quote of 1–240 characters and a reason up to 400 characters. An empty suggestions array is valid.",
+            userPrompt = entries.joinToString("\n") { AuditReview.describe(it) },
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.2f,
+            jsonInstructionSuffix = """{"suggestions":[{"uid":123,"folder":"SCENES","quote":"exact passage","reason":"why this folder fits"}]}"""
+        )
+        return com.example.domain.LorebookOrganization.parse(extractSafeJsonObject(raw), entries)
+    }
+
     suspend fun adviseAuditFinding(
         project: UniverseProject,
         profile: AuditRuntimeProfile,

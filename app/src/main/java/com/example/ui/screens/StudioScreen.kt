@@ -144,6 +144,12 @@ fun StudioScreen(
     val palette = LoreMasterThemeTokens.colors
     val project = uiState.activeProject ?: return
     val entries = project.lorebook.entries
+    val folders = remember(entries) {
+        entries.filterNot { it.isSectionDivider() }.map { it.folder.trim() }
+            .filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    var folderSelection by remember(project.id) { mutableStateOf<String?>(null) }
+    val selectedFolder = folderSelection?.takeIf { it in folders }
 
     var showAddTemplateMenu by remember { mutableStateOf(false) }
     var showFindReplaceDialog by remember { mutableStateOf(false) }
@@ -351,6 +357,7 @@ fun StudioScreen(
             (if (selectedStatusFilter != LorebookStatusFilter.ALL) 1 else 0) +
             (if (uiState.selectedGroupFilter != "ALL") 1 else 0) +
             (if (uiState.selectedDreamWeaverBook != DreamWeaverBook.ALL) 1 else 0) +
+            (if (selectedFolder != null) 1 else 0) +
             (if (isMultiSelectMode) 1 else 0)
 
         // ====================================================================
@@ -595,9 +602,13 @@ fun StudioScreen(
             uiState.selectedGroupFilter,
             uiState.selectedDreamWeaverBook,
             selectedStatusFilter,
+            selectedFolder,
             selectedSortOption
         ) {
             val baseFiltered = entries.filter { entry ->
+                if (selectedFolder != null && (entry.isSectionDivider() || entry.folder.trim() != selectedFolder)) {
+                    return@filter false
+                }
                 if (entry.isSectionDivider()) {
                     if (uiState.searchQuery.isNotBlank() ||
                         selectedStatusFilter != LorebookStatusFilter.ALL ||
@@ -689,6 +700,22 @@ fun StudioScreen(
                 LorebookSortOption.TOKENS_DESC -> baseFiltered.sortedByDescending { it.estimateTokens() }
                 LorebookSortOption.TOKENS_ASC -> baseFiltered.sortedBy { it.estimateTokens() }
                 LorebookSortOption.UID_ASC -> baseFiltered.sortedBy { it.uid }
+            }
+        }
+
+        if (folders.isNotEmpty()) {
+            Text("Folders", style = InstrumentTypeScale.CaptionLabel, color = palette.textSecondary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                FilterChip(selected = selectedFolder == null, onClick = { folderSelection = null },
+                    label = { Text("All folders") })
+                folders.forEach { folder ->
+                    FilterChip(selected = selectedFolder == folder, onClick = { folderSelection = folder },
+                        label = { Text(folder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.widthIn(max = 232.dp))
+                }
             }
         }
 
@@ -814,6 +841,7 @@ fun StudioScreen(
                                     viewModel.setLorebookStatusFilter(LorebookStatusFilter.ALL)
                                     viewModel.setGroupFilter("ALL")
                                     viewModel.setDreamWeaverBook(DreamWeaverBook.ALL)
+                                    folderSelection = null
                                     isMultiSelectMode = false
                                     viewModel.clearMultiSelection()
                                 }

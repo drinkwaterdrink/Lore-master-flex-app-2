@@ -7,19 +7,20 @@ import org.json.JSONObject
 internal enum class AuditPhase(val instruction: String) {
     ENTRY_REVIEW("Review the complete entries supplied in this batch. Inspect triggers and clear tag mismatches. A contradiction requires both passages to be present in this batch."),
     COMPARISON("Compare related entries for material canon contradictions. Look for time, viewpoint, state or scope differences that reconcile them. Report only contradictions with evidence from both entries."),
-    FINDING_ADVICE("Reassess the specific reported concern. Consider what would happen in play and give a minimal change or explain why the current entry should be kept.")
+    FINDING_ADVICE("Reassess the specific reported concern. Consider what would happen in play and give a minimal change or explain why the current entry should be kept."),
+    ORGANIZATION("Suggest a folder only when the main purpose is clear and the change improves navigation.")
 }
 
 /** Small reference topics selected by review phase and runtime. See docs/audit-guide.md. */
 internal object AuditGuide {
-    const val VERSION = "1.1"
+    const val VERSION = "1.2"
 
     fun forPhase(profile: AuditRuntimeProfile, phase: AuditPhase): String = buildString {
         appendLine("LoreMaster audit knowledge $VERSION • ${profile.label}")
         appendLine(phase.instruction)
         appendLine(evidence)
-        if (phase != AuditPhase.COMPARISON) {
-            appendLine(organization)
+        if (phase != AuditPhase.COMPARISON) appendLine(organization)
+        if (phase == AuditPhase.ENTRY_REVIEW || phase == AuditPhase.FINDING_ADVICE) {
             appendLine(activation)
             appendLine(if (profile == AuditRuntimeProfile.LUMIVERSE) lumiverse else sillyTavern)
         }

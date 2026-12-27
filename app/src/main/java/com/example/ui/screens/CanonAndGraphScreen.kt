@@ -194,6 +194,10 @@ fun CanonAndGraphScreen(
         it.project == project && it.runtime == uiState.auditProfile && it.providerId == uiState.activeProfileId
     }
     val issues = uiState.canonIssues + report?.issues.orEmpty()
+    var showOrganization by remember(project.id) { mutableStateOf(false) }
+    if (showOrganization) {
+        OrganizationReviewDialog(uiState, viewModel) { showOrganization = false }
+    }
     var auditQuestion by remember(project, uiState.auditProfile) { mutableStateOf<com.example.ui.components.UnifiedAuditRow?>(null) }
     var greetingTest by remember(project, uiState.auditProfile) { mutableStateOf(false) }
     if (auditQuestion != null || greetingTest) {
@@ -380,6 +384,7 @@ fun CanonAndGraphScreen(
                 onSelectProfile = viewModel::setAuditRuntimeProfile,
                 onToggleStyleChecks = viewModel::toggleAuditStyleChecks,
                 onRunAiDeepAudit = { viewModel.runAiDeepAuditScan() },
+                onSuggestOrganization = { showOrganization = true },
                 onAskAudit = { auditQuestion = it },
                 onGreetingTest = { greetingTest = true },
                 auditSummary = report?.summary,

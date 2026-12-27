@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.15]
+
+### Added
+- Trace → Audit → Suggest Organization reviews imported or existing lorebooks in batches. Preview evidence and folder changes, apply them individually or in a selection, and browse the saved folders in Codex.
+
+### Fixed
+- Successful Staging-Codex builds replace the APK on the existing GitHub Latest release. The download link and Latest badge now point to the same rolling release.
+
 ## [1.0.14]
 
 ### Fixed

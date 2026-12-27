@@ -88,7 +88,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: staging-rolling-release
+      group: latest-android-release
       cancel-in-progress: false
     env:
       VERSION: ${{ needs.build-and-verify.outputs.version }}
@@ -100,15 +100,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: verified-staging-apk
-      - name: Publish staging prerelease
+      - name: Update the existing Latest release
         run: |
-          tag=staging
-          title="LoreMaster Flex Staging v$VERSION"
-          apk=LoreMaster-Flex-Staging.apk
+          tag=latest
+          title="LoreMaster Flex v$VERSION"
+          apk=LoreMaster-Flex-latest.apk
           mv "LoreMaster-Flex-Staging-v$VERSION.apk" "$apk"
 
           {
-            printf 'Android build %s\n\nCommit: %s\n\nSigning SHA-256: %s\n\n' "$BUILD" "$GITHUB_SHA" "$FINGERPRINT"
+            printf 'Android build %s\n\nBranch: Staging-Codex\n\nCommit: %s\n\nSigning SHA-256: %s\n\n' "$BUILD" "$GITHUB_SHA" "$FINGERPRINT"
             awk -v heading="## [$VERSION]" '
               index($0, heading) == 1 { active=1; next }
               active && /^## / { exit }
@@ -117,8 +117,13 @@ jobs:
           } > release-notes.md
 
           if gh release view "$tag" --json body --jq .body > current-notes.md 2>/dev/null; then
+            sed -i 's/\r$//' current-notes.md
             previous_build=$(sed -n 's/^Android build \([0-9][0-9]*\)$/\1/p' current-notes.md)
             previous_commit=$(sed -n 's/^Commit: //p' current-notes.md)
+            if [[ -z "$previous_build" ]]; then
+              previous_build=$(sed -n 's/^## LoreMaster Flex Android APK .* (Build `\([0-9][0-9]*\)`)$/\1/p' current-notes.md)
+              previous_commit=$(sed -n 's/^- \*\*Commit:\*\* `\([a-f0-9]*\)`$/\1/p' current-notes.md)
+            fi
             if [[ ! "$previous_build" =~ ^[0-9]+$ ]]; then
               echo "::error::Could not verify the build number of the rolling release."
               exit 1
@@ -132,10 +137,10 @@ jobs:
               exit 1
             fi
             gh release upload "$tag" "$apk" --clobber
-            gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease --latest=false
+            gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease=false --latest
           else
-            gh release create "$tag" "$apk" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "$title" --notes-file release-notes.md
+            echo "::error::Could not read the existing Latest release."
+            exit 1
           fi
           curl --fail --silent --show-error --location --head --retry 3 \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk" > /dev/null
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$apk" > /dev/null

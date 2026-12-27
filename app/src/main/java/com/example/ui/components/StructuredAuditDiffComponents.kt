@@ -149,6 +149,7 @@ fun UnifiedAuditDashboard(
     onSelectProfile: (AuditRuntimeProfile) -> Unit,
     onToggleStyleChecks: (Boolean) -> Unit,
     onRunAiDeepAudit: () -> Unit,
+    onSuggestOrganization: () -> Unit,
     onGreetingTest: () -> Unit,
     auditSummary: String?,
     onRetryAudit: (() -> Unit)?,
@@ -454,6 +455,9 @@ fun UnifiedAuditDashboard(
                     TextButton(onClick = onRetryAudit, enabled = !isBusy) { Text("Retry incomplete batches") }
                 }
                 TextButton(onClick = onGreetingTest) { Text("Test opening greeting") }
+                TextButton(onClick = onSuggestOrganization, modifier = Modifier.testTag("suggest_organization")) {
+                    Text("Suggest Organization")
+                }
 
                 if (lastAuditActionLabel != null && canUndoAuditFix) {
                     Text(
