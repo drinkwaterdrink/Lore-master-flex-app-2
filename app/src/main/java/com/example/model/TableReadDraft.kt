@@ -291,9 +291,6 @@ data class LorebookTableReadDraft(
             answers[LorebookTableReadQuestion.SCENE_HOOKS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 appendLine("\nScene hooks: $it")
             }
-            if (starterIdeas.isNotEmpty()) {
-                appendLine("\nStarter ideas: ${starterIdeas.joinToString("; ")}")
-            }
         }.trim()
 
         return LorebookTableReadHandoff(

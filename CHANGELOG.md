@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.25]
+
+### Fixed
+- Prevented unchecked starter entry ideas from leaking into `premiseSummary` during Lorebook Table Read selective approval, so only checked items reach Forge and 1.0.24's per-item review ships cleanly.
+
 ## [1.0.24]
 
 ### Added
