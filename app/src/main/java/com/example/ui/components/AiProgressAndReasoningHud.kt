@@ -486,7 +486,7 @@ fun ReasoningThoughtViewer(
             )
 
             // Jump-to-latest pill when user paused auto-follow
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !autoFollow && reasoningText.isNotBlank(),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it / 2 },

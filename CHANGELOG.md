@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.43]
+
+### Fixed
+- Qualified top-level `androidx.compose.animation.AnimatedVisibility` inside `Box` in `ReasoningThoughtViewer` to avoid `ColumnScope` receiver ambiguity.
+
 ## [1.0.42]
 
 ### Fixed
