@@ -54,7 +54,7 @@ internal data class AuditPhasePlan(
 )
 
 internal object AuditReview {
-    const val BATCH_CHARS = 28000
+    const val BATCH_CHARS = 18000
     const val PHASE_TARGET_TOKENS = 20000
 
     fun buildAuditPhases(
@@ -183,7 +183,7 @@ internal object AuditReview {
         var size = 0
         for (entry in entries) {
             val length = describe(entry).length
-            if (result.isEmpty() || size + length > BATCH_CHARS || result.last().size >= 24) {
+            if (result.isEmpty() || size + length > BATCH_CHARS || result.last().size >= 10) {
                 result.add(mutableListOf())
                 size = 0
             }
@@ -204,7 +204,7 @@ internal object AuditReview {
                 val other = matches.firstOrNull { it.first != batch && it.second.content != entry.content }?.second
                 if (other != null) {
                     val cost = describe(other).length + describe(entry).length
-                    if (result.isEmpty() || size + cost > BATCH_CHARS || result.last().size >= 16) {
+                    if (result.isEmpty() || size + cost > BATCH_CHARS || result.last().size >= 10) {
                         result.add(mutableListOf())
                         size = 0
                     }
@@ -229,39 +229,56 @@ internal object AuditReview {
         val rows = obj.getJSONArray("issues")
         return buildList {
             for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                val primary = entries.singleOrNull { it.uid == row.getInt("entryUid") }
-                    ?: error("Unknown or ambiguous entry in AI response")
-                val secondary = if (row.isNull("secondaryEntryUid")) null else
-                    entries.singleOrNull { it.uid == row.getInt("secondaryEntryUid") && it.uid != primary.uid }
-                        ?: error("Invalid comparison in AI response")
-                val category = when (row.getString("category")) {
-                    "CONTRADICTION" -> IssueCategory.CONTRADICTION
-                    "BROAD_KEY" -> IssueCategory.BROAD_KEY
-                    "MISCATEGORIZED_TAG" -> IssueCategory.MISCATEGORIZED_TAG
-                    else -> error("Unsupported AI finding")
-                }
-                if (phase == AuditPhase.COMPARISON) require(category == IssueCategory.CONTRADICTION)
-                if (category == IssueCategory.CONTRADICTION) require(secondary != null)
-                fun evidence(entry: STEntry, key: String): String {
-                    val span = row.getString(key).trim()
-                    require(span.isNotEmpty() && span.length <= 240 && entry.content.contains(span))
-                    return "#${entry.uid} “$span”"
-                }
-                val proof = evidence(primary, "quote") +
-                    (secondary?.let { " · " + evidence(it, "secondaryQuote") } ?: "")
-                val reason = row.getString("reason").trim()
-                val advice = row.getString("suggestion").trim()
-                require(reason.isNotEmpty() && advice.isNotEmpty())
-                add(CanonIssue(
-                    severity = IssueSeverity.MINOR, category = category,
-                    targetTitle = listOfNotNull(primary, secondary).joinToString(" and ") { "${it.comment} (#${it.uid})" },
-                    entryUid = primary.uid, secondaryEntryUid = secondary?.uid,
-                    description = "$proof\n$reason", proposedFixSummary = advice,
-                    autoFixAction = "ADVISORY_ONLY", isAiDetected = true,
-                    impactTier = AuditImpactTier.MEDIUM, fixSafety = AuditFixSafety.ADVISORY
-                ))
+                add(parseIssueRow(rows.getJSONObject(i), entries, phase))
             }
         }
+    }
+
+    /**
+     * Parses valid evidence-backed rows while skipping individual malformed or paraphrased rows
+     * so one imperfect finding does not discard the rest of a completed batch.
+     */
+    fun parseResilient(obj: JSONObject, entries: List<STEntry>, phase: AuditPhase = AuditPhase.ENTRY_REVIEW): List<CanonIssue> {
+        val rows = obj.optJSONArray("issues") ?: return emptyList()
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val parsed = runCatching { parseIssueRow(rows.getJSONObject(i), entries, phase) }.getOrNull()
+                if (parsed != null) add(parsed)
+            }
+        }
+    }
+
+    private fun parseIssueRow(row: JSONObject, entries: List<STEntry>, phase: AuditPhase): CanonIssue {
+        val primary = entries.singleOrNull { it.uid == row.getInt("entryUid") }
+            ?: error("Unknown or ambiguous entry in AI response")
+        val secondary = if (row.isNull("secondaryEntryUid")) null else
+            entries.singleOrNull { it.uid == row.getInt("secondaryEntryUid") && it.uid != primary.uid }
+                ?: error("Invalid comparison in AI response")
+        val category = when (row.getString("category")) {
+            "CONTRADICTION" -> IssueCategory.CONTRADICTION
+            "BROAD_KEY" -> IssueCategory.BROAD_KEY
+            "MISCATEGORIZED_TAG" -> IssueCategory.MISCATEGORIZED_TAG
+            else -> error("Unsupported AI finding")
+        }
+        if (phase == AuditPhase.COMPARISON) require(category == IssueCategory.CONTRADICTION)
+        if (category == IssueCategory.CONTRADICTION) require(secondary != null)
+        fun evidence(entry: STEntry, key: String): String {
+            val span = row.getString(key).trim()
+            require(span.isNotEmpty() && span.length <= 240 && entry.content.contains(span))
+            return "#${entry.uid} “$span”"
+        }
+        val proof = evidence(primary, "quote") +
+            (secondary?.let { " · " + evidence(it, "secondaryQuote") } ?: "")
+        val reason = row.getString("reason").trim()
+        val advice = row.getString("suggestion").trim()
+        require(reason.isNotEmpty() && advice.isNotEmpty())
+        return CanonIssue(
+            severity = IssueSeverity.MINOR, category = category,
+            targetTitle = listOfNotNull(primary, secondary).joinToString(" and ") { "${it.comment} (#${it.uid})" },
+            entryUid = primary.uid, secondaryEntryUid = secondary?.uid,
+            description = "$proof\n$reason", proposedFixSummary = advice,
+            autoFixAction = "ADVISORY_ONLY", isAiDetected = true,
+            impactTier = AuditImpactTier.MEDIUM, fixSafety = AuditFixSafety.ADVISORY
+        )
     }
 }

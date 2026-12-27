@@ -4733,6 +4733,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val totalPending = pendingIndices.size.coerceAtLeast(1)
             val completedBatches = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
             val completedCount = AtomicInteger(0)
+            val lastErrorDetail = java.util.concurrent.atomic.AtomicReference<String?>(null)
             try {
                 var fastFail = false
                 for (phase in phases) {
@@ -4772,7 +4773,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            lastErrorDetail.compareAndSet(null, e.message?.take(140) ?: e.javaClass.simpleName)
                             failed.addAll(pendingIndices)
                             fastFail = true
                         }
@@ -4803,7 +4805,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                             Triple(number, batchIssues, trace)
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
-                                        } catch (_: Exception) {
+                                        } catch (e: Exception) {
+                                            lastErrorDetail.compareAndSet(null, e.message?.take(140) ?: e.javaClass.simpleName)
                                             completedCount.incrementAndGet()
                                             phaseDone.incrementAndGet()
                                             Triple(number, null, "")
@@ -4830,8 +4833,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val reviewed = eligible.size - failed.filter { it < primary.size }.sumOf { batches[it].size }
                 val skipped = if (isFocused) 0 else active.lorebook.entries.size - eligible.size
                 val prefix = if (isFocused) "Focused (${eligible.size} entries) · " else ""
+                val reasonNote = lastErrorDetail.get()?.takeIf { it.isNotBlank() }?.let { " Last error: $it" }.orEmpty()
                 val summary = "$prefix${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${dedupedFindings.size} AI suggestions" +
-                    if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry."
+                    if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry.$reasonNote"
                 if (!isFocused) {
                     saveAuditCheckpoint(active.id, profile, failed, summary)
                 }

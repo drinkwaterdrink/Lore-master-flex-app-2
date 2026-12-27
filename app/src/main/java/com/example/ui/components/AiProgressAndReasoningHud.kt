@@ -513,7 +513,7 @@ fun ReasoningThoughtViewer(
             val contentModifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 36.dp)
 
             if (reasoningText.isBlank()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(14.dp)) {

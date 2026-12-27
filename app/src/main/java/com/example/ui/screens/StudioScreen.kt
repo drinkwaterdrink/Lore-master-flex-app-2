@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -80,6 +81,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1919,6 +1921,7 @@ private fun CodexIndexShelfList(
         }
 
         var displayLimit by remember(filteredEntries.size) { androidx.compose.runtime.mutableIntStateOf(35) }
+        val inlineExpandStates = remember { mutableStateMapOf<Int, Int>() }
         val displayedEntries = if (filteredEntries.size > displayLimit) {
             filteredEntries.take(displayLimit)
         } else {
@@ -1980,6 +1983,10 @@ private fun CodexIndexShelfList(
             val indexNumber = runningIndex.toString().padStart(2, '0')
             val isSelectedSpecimen = entry.uid == selectedSpecimenUid && codexDensity == "DETAILED"
             val isChecked = entry.uid in multiSelectedUids
+            val expandState = inlineExpandStates[entry.uid] ?: 0
+            val cycleExpand: () -> Unit = {
+                inlineExpandStates[entry.uid] = (expandState + 1) % 3
+            }
 
             if (codexDensity == "DENSE") {
                 DenseInstrumentEntryCard(
@@ -1989,12 +1996,22 @@ private fun CodexIndexShelfList(
                     isChecked = isChecked,
                     onClick = {
                         if (isMultiSelectMode) onToggleMultiSelect(entry.uid)
-                        else onOpenEditor(entry.uid)
+                        else cycleExpand()
                     },
                     onToggleChecked = { onToggleMultiSelect(entry.uid) },
                     onCycleActivationMode = { onCycleActivation(entry.uid) },
                     onToggleEnabled = { onToggleEnabled(entry.uid) }
                 )
+                AnimatedVisibility(visible = expandState > 0) {
+                    CodexInlineEntryPreview(
+                        entry = entry,
+                        expandState = expandState,
+                        onExpandFull = { inlineExpandStates[entry.uid] = 2 },
+                        onSemiView = { inlineExpandStates[entry.uid] = 1 },
+                        onCollapse = { inlineExpandStates[entry.uid] = 0 },
+                        onOpenFullEditor = { onOpenEditor(entry.uid) }
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
             } else {
                 ShelfIndexRow(
@@ -2004,19 +2021,31 @@ private fun CodexIndexShelfList(
                     isCompact = codexDensity == "COMPACT",
                     isMultiSelectMode = isMultiSelectMode,
                     isChecked = isChecked,
+                    expandState = expandState,
                     onRowClick = {
                         if (isMultiSelectMode) {
                             onToggleMultiSelect(entry.uid)
-                        } else if (codexDensity == "DETAILED") {
-                            onSelectSpecimen(entry.uid)
                         } else {
-                            onOpenEditor(entry.uid)
+                            if (codexDensity == "DETAILED") {
+                                onSelectSpecimen(entry.uid)
+                            }
+                            cycleExpand()
                         }
                     },
                     onEditClick = { onOpenEditor(entry.uid) },
                     onToggleChecked = { onToggleMultiSelect(entry.uid) },
                     onToggleEnabled = { onToggleEnabled(entry.uid) }
                 )
+                AnimatedVisibility(visible = expandState > 0) {
+                    CodexInlineEntryPreview(
+                        entry = entry,
+                        expandState = expandState,
+                        onExpandFull = { inlineExpandStates[entry.uid] = 2 },
+                        onSemiView = { inlineExpandStates[entry.uid] = 1 },
+                        onCollapse = { inlineExpandStates[entry.uid] = 0 },
+                        onOpenFullEditor = { onOpenEditor(entry.uid) }
+                    )
+                }
             }
         }
 
@@ -2065,6 +2094,198 @@ private fun CodexIndexShelfList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CodexInlineEntryPreview(
+    entry: STEntry,
+    expandState: Int,
+    onExpandFull: () -> Unit,
+    onSemiView: () -> Unit,
+    onCollapse: () -> Unit,
+    onOpenFullEditor: () -> Unit
+) {
+    val palette = LoreMasterThemeTokens.colors
+    val isFull = expandState >= 2
+    val cat = remember(entry) { entry.detectCategoryTag() }
+    val tokens = entry.estimateTokens()
+    val flags = remember(entry) {
+        buildList {
+            if (entry.constant) add("CONSTANT")
+            if (entry.disable) add("PAUSED")
+            if (entry.vectorized) add("VECTOR")
+            if (entry.selective) add("SELECTIVE")
+            if (entry.preventRecursion) add("NO-OUT-REC")
+            if (entry.excludeRecursion) add("NO-IN-REC")
+            if (entry.delayUntilRecursion) add("DELAY-REC")
+            if (entry.useRegex) add("REGEX")
+            if (entry.excludeGreeting) add("EXCL-GREET")
+        }
+    }
+
+    Surface(
+        color = palette.surface1,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isFull) palette.accentCopper.copy(alpha = 0.65f) else palette.borderStrong
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 10.dp)
+            .testTag("entry_inline_preview_${entry.uid}_state_$expandState")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Header chips
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Surface(
+                    color = if (isFull) palette.accentCopper.copy(alpha = 0.16f) else palette.surface2,
+                    shape = RoundedCornerShape(5.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isFull) palette.accentCopper.copy(alpha = 0.6f) else palette.borderStrong
+                    )
+                ) {
+                    Text(
+                        text = if (isFull) "FULL INLINE" else "SEMI-EXPANDED",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                        color = if (isFull) palette.accentCopper else palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = "${cat.code} · $tokens TOK · D${entry.depth} / ORD ${entry.order}",
+                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+                if (isFull) {
+                    flags.forEach { flag ->
+                        Surface(
+                            color = palette.surface2,
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(1.dp, palette.borderStrong)
+                        ) {
+                            Text(
+                                text = flag,
+                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                color = palette.accentSage,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Keys display
+            if (entry.key.isNotEmpty() || (isFull && entry.keysecondary.isNotEmpty())) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (entry.key.isNotEmpty()) {
+                        val keysText = if (isFull) {
+                            entry.key.joinToString(", ")
+                        } else {
+                            val head = entry.key.take(6).joinToString(", ")
+                            if (entry.key.size > 6) "$head (+${entry.key.size - 6} more)" else head
+                        }
+                        Text(
+                            text = "KEYS: $keysText",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                            color = palette.textSecondary,
+                            maxLines = if (isFull) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isFull && entry.keysecondary.isNotEmpty()) {
+                        Text(
+                            text = "SECONDARY: ${entry.keysecondary.joinToString(", ")}",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                            color = palette.textMuted
+                        )
+                    }
+                }
+            }
+
+            // Body content
+            val bodyText = entry.content.ifBlank { "(Empty entry)" }
+            if (isFull) {
+                SelectionContainer {
+                    Text(
+                        text = bodyText,
+                        style = InstrumentTypeScale.BodyStandard.copy(lineHeight = 20.sp),
+                        color = palette.textPrimary
+                    )
+                }
+            } else {
+                Text(
+                    text = bodyText,
+                    style = InstrumentTypeScale.BodyStandard.copy(lineHeight = 19.sp),
+                    color = palette.textPrimary,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Action bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isFull) {
+                    OutlinedButton(
+                        onClick = onSemiView,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Semi-View", style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp))
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onExpandFull,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Expand Full", style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp))
+                    }
+                }
+                TextButton(
+                    onClick = onCollapse,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(
+                        "Collapse",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    onClick = onOpenFullEditor,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accentCopper,
+                        contentColor = Color(0xFF201D20)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(
+                        text = if (isFull) "Open Full Editor" else "Edit",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ShelfIndexRow(
     indexNumber: String,
@@ -2073,6 +2294,7 @@ private fun ShelfIndexRow(
     isCompact: Boolean,
     isMultiSelectMode: Boolean,
     isChecked: Boolean,
+    expandState: Int = 0,
     onRowClick: () -> Unit,
     onEditClick: () -> Unit,
     onToggleChecked: () -> Unit,
@@ -2120,10 +2342,20 @@ private fun ShelfIndexRow(
                 modifier = Modifier
                     .size(if (isCompact) 30.dp else 34.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(if (isSelected) palette.accentCopper else Color.Transparent)
+                    .background(
+                        when {
+                            isSelected -> palette.accentCopper
+                            expandState > 0 -> palette.accentCopper.copy(alpha = 0.14f)
+                            else -> Color.Transparent
+                        }
+                    )
                     .border(
                         1.dp,
-                        if (isSelected) palette.accentCopper else palette.borderStrong,
+                        when {
+                            isSelected -> palette.accentCopper
+                            expandState > 0 -> palette.accentCopper.copy(alpha = 0.7f)
+                            else -> palette.borderStrong
+                        },
                         RoundedCornerShape(7.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -2131,21 +2363,38 @@ private fun ShelfIndexRow(
                 Text(
                     text = indexNumber,
                     style = InstrumentTypeScale.MonoBadge,
-                    color = if (isSelected) Color(0xFF201D20) else palette.textSecondary
+                    color = when {
+                        isSelected -> Color(0xFF201D20)
+                        expandState > 0 -> palette.accentCopper
+                        else -> palette.textSecondary
+                    }
                 )
             }
 
             // .shelf-info
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.comment.cleanDisplayTitle(entry.uid),
-                    style = InstrumentTypeScale.ItemTitle.copy(
-                        fontSize = if (isCompact) 13.sp else 14.sp
-                    ),
-                    color = if (entry.disable) palette.textMuted else palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = entry.comment.cleanDisplayTitle(entry.uid),
+                        style = InstrumentTypeScale.ItemTitle.copy(
+                            fontSize = if (isCompact) 13.sp else 14.sp
+                        ),
+                        color = if (entry.disable) palette.textMuted else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (expandState > 0) {
+                        Text(
+                            text = if (expandState >= 2) "FULL" else "OPEN",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 8.5.sp),
+                            color = palette.accentCopper
+                        )
+                    }
+                }
                 if (!isCompact) {
                     Spacer(modifier = Modifier.height(3.dp))
                     val keysSummary = entry.key.take(3).joinToString(", ").ifBlank { "no keys" }

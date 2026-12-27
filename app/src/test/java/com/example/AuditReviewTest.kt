@@ -157,4 +157,35 @@ class AuditReviewTest {
         assertEquals(8, phases.single().endEntry)
         assertFalse(phases.single().isComparison)
     }
+
+    @Test fun batchesCapEntriesAtTenForReasoningModels() {
+        val compact = (101..126).map { id ->
+            STEntry(uid = id, comment = "Entry $id", position = 1, key = listOf("key$id"), content = "Short body $id.")
+        }
+        val batches = AuditReview.batches(compact)
+        assertTrue("Expected at least 3 batches for 26 entries, got ${batches.size}", batches.size >= 3)
+        assertTrue(batches.all { it.size <= 10 })
+        assertEquals(compact, batches.flatten())
+    }
+
+    @Test fun parseResilientSkipsMalformedRowsWhileKeepingValidFindings() {
+        val valid = JSONObject().put("entryUid", 0).put("category", "BROAD_KEY")
+            .put("quote", "Unique ending 0.").put("reason", "Triggers too broadly")
+            .put("suggestion", "Narrow the key")
+        val badQuote = JSONObject().put("entryUid", 1).put("category", "BROAD_KEY")
+            .put("quote", "not verbatim text").put("reason", "Paraphrased")
+            .put("suggestion", "Fix quote")
+        val unknownUid = JSONObject().put("entryUid", 9999).put("category", "BROAD_KEY")
+            .put("quote", "anything").put("reason", "Bad uid")
+            .put("suggestion", "Skip")
+        val payload = JSONObject().put("issues", JSONArray().put(valid).put(badQuote).put(unknownUid))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            AuditReview.parse(payload, scenes)
+        }
+        val resilient = AuditReview.parseResilient(payload, scenes)
+        assertEquals(1, resilient.size)
+        assertEquals(0, resilient.single().entryUid)
+        assertEquals("ADVISORY_ONLY", resilient.single().autoFixAction)
+    }
 }

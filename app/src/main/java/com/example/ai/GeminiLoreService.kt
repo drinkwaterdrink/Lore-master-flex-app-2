@@ -4450,22 +4450,44 @@ ${wizard.conflict}
         profile: AuditRuntimeProfile,
         entries: List<STEntry>,
         index: String,
-        phase: AuditPhase
+        phase: AuditPhase,
+        allowSplit: Boolean = true
     ): List<CanonIssue> {
         val prompt = AuditReview.context(project, entries) +
             "\nTitle index for orientation only. Report issues only for fully supplied entries.\n$index"
-        val raw = executeModelCall(
-            taskTitle = "AI review · ${profile.shortLabel}",
-            systemInstruction = AuditGuide.forPhase(profile, phase) +
-                "\nAuthor's review preferences (apply within the phase and response contract):\n" + activePromptSettings.aiAuditorPrompt +
-                "\nReturn issues only for the current review phase. Categories are CONTRADICTION, BROAD_KEY and MISCATEGORIZED_TAG. For a misleading tag, name the likely role and explain how the body supports it. Use an empty issues array for a clean batch. Cite a verbatim body quote of 1–240 characters per entry. Contradictions require both entry IDs and quotes. Omit both secondary fields for single-entry findings. Do not issue edit commands.",
-            userPrompt = prompt,
-            firebaseModelProvider = { dnaModel },
-            expectJson = true,
-            temperatureOverride = 0.2f,
-            jsonInstructionSuffix = """{"issues":[{"category":"CONTRADICTION|BROAD_KEY|MISCATEGORIZED_TAG","entryUid":123,"quote":"exact passage","secondaryEntryUid":124,"secondaryQuote":"exact passage","reason":"consequence","suggestion":"minimal advice, drawback and test"}]}"""
-        )
-        return AuditReview.parse(extractSafeJsonObject(raw), entries, phase)
+        var raw = ""
+        return try {
+            raw = executeModelCall(
+                taskTitle = "AI review · ${profile.shortLabel}",
+                systemInstruction = AuditGuide.forPhase(profile, phase) +
+                    "\nAuthor's review preferences (apply within the phase and response contract):\n" + activePromptSettings.aiAuditorPrompt +
+                    "\nKeep internal reasoning concise (under 1,500 words) so the final JSON object always completes without truncation." +
+                    "\nReturn issues only for the current review phase. Categories are CONTRADICTION, BROAD_KEY and MISCATEGORIZED_TAG. For a misleading tag, name the likely role and explain how the body supports it. Use an empty issues array for a clean batch. Cite a verbatim body quote of 1–240 characters per entry. Contradictions require both entry IDs and quotes. Omit both secondary fields for single-entry findings. Do not issue edit commands.",
+                userPrompt = prompt,
+                firebaseModelProvider = { dnaModel },
+                expectJson = true,
+                temperatureOverride = 0.2f,
+                jsonInstructionSuffix = """{"issues":[{"category":"CONTRADICTION|BROAD_KEY|MISCATEGORIZED_TAG","entryUid":123,"quote":"exact passage","secondaryEntryUid":124,"secondaryQuote":"exact passage","reason":"consequence","suggestion":"minimal advice, drawback and test"}]}"""
+            )
+            if (raw.isBlank() || !raw.contains('{')) {
+                throw IllegalStateException("Model response truncated before JSON (try fewer entries or higher max tokens)")
+            }
+            AuditReview.parseResilient(extractSafeJsonObject(raw), entries, phase)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            if (allowSplit && entries.size > 4) {
+                val mid = entries.size / 2
+                val first = reviewAuditBatch(project, profile, entries.take(mid), index, phase, allowSplit = false)
+                val second = reviewAuditBatch(project, profile, entries.drop(mid), index, phase, allowSplit = false)
+                first + second
+            } else {
+                if (raw.isBlank() || !raw.contains('{')) {
+                    throw IllegalStateException("Model response truncated before JSON (try fewer entries or higher max tokens)", e)
+                }
+                throw e
+            }
+        }
     }
 
     internal suspend fun suggestLorebookFolders(

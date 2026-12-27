@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.58]
+
+### Fixed
+- **Deep Audit Reasoning-Model Cutoff & Resilient Parsing**: Lowered `AuditReview.BATCH_CHARS` from `28,000` to `18,000` and capped primary/comparison batches at `10` entries so verbose reasoning models finish thinking and emit valid JSON instead of hitting output-token caps mid-sentence. Added a concise-reasoning system prompt hint, automatic one-level **split-retry** when a batch truncates before JSON (for batches with >4 entries), `AuditReview.parseResilient(...)` so a single malformed or paraphrased row no longer discards valid findings in the same batch (while keeping `parse(...)` strict for tests), and real error-detail reporting in the incomplete-batches summary.
+- **Reasoning Viewer `↓ Latest` Pill Overlap**: Added `36.dp` bottom content padding inside `ReasoningThoughtViewer` so the floating jump-to-latest pill no longer covers the bottom line of thought text when auto-follow is paused.
+
+### Added
+- **Codex 3-State Inline Expandable Entries**: Tapping an entry row in Codex now cycles inline between **Collapsed → Semi-Expanded (6-line preview + keys + quick actions) → Full Inline (complete selectable body, full primary/secondary keys, activation/recursion chips, and `Open Full Editor`)** while staying inside the scrollable list so you can keep scrolling smoothly to the next entry.
+- **Unit Tests**: Added `AuditReviewTest` coverage for the `10`-entry batch cap and `parseResilient(...)` malformed-row skipping.
+
 ## [1.0.57]
 
 ### Added
