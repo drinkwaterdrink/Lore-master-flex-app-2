@@ -2,6 +2,7 @@ package com.example
 
 import com.example.ai.GeminiLoreService
 import com.example.model.ForgeModule
+import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
@@ -206,5 +207,71 @@ class ProjectReviewTest {
         )
         assertEquals(mapOf(LorebookTableReadQuestion.LOCATIONS to "Glass Dock"), parsed.suggestions)
         assertEquals("Who taxes the harbor?", parsed.followUpQuestion)
+    }
+
+    @Test
+    fun lorebookTableReadSelectiveApprovalSendsOnlyCheckedItemsAndIsIdempotentOnRetry() {
+        val originalWorld = world.copy(
+            wizardState = world.wizardState.copy(hardRules = "Keep original rule")
+        )
+        val draft = LorebookTableReadDraft(
+            id = "lb-selective",
+            answers = mapOf(
+                LorebookTableReadQuestion.PREMISE to "A city of sunken bells.",
+                LorebookTableReadQuestion.WORLD_RULES to "New unapproved rule",
+                LorebookTableReadQuestion.PILLARS to "- Bellkeepers\n- Tide Courts",
+                LorebookTableReadQuestion.STARTER_ENTRIES to "- The Drowned Spire\n- Salt Ledger"
+            )
+        )
+        val full = checkNotNull(draft.toForgeHandoff())
+        val approved = checkNotNull(
+            full.filterApproved(
+                LorebookTableReadApproval(
+                    includePremise = true,
+                    includeWorldRules = false,
+                    includeToneAndAvoid = false,
+                    approvedPillarIds = setOf(full.pillars.first().id),
+                    approvedStarterIdeas = setOf("The Drowned Spire")
+                )
+            )
+        )
+        val updated = checkNotNull(
+            ProjectReviewBase(originalWorld).prepare(originalWorld, listOf(approved)) { current, brief ->
+                brief.applyTo(current)
+            }
+        )
+
+        assertEquals("A city of sunken bells.", updated.wizardState.freeformScenario)
+        assertEquals("Keep original rule", updated.wizardState.hardRules)
+        assertEquals(listOf("Bellkeepers"), updated.wizardState.storyPillars.map { it.title })
+        assertEquals("The Drowned Spire", updated.wizardState.mustInclude)
+        assertTrue(updated.lorebook.entries.isEmpty())
+
+        // Duplicate save / retry is idempotent and creates no duplicate pillars.
+        assertEquals(updated, approved.applyTo(updated))
+    }
+
+    @Test
+    fun lorebookTableReadRejectsEmptyApprovalStaleRevisionAndSwitchedWorld() {
+        val draft = LorebookTableReadDraft(
+            id = "lb-guard",
+            answers = mapOf(LorebookTableReadQuestion.PREMISE to "Clockwork harbor.")
+        )
+        val full = checkNotNull(draft.toForgeHandoff())
+        assertNull(
+            full.filterApproved(
+                LorebookTableReadApproval(
+                    includePremise = false,
+                    includeWorldRules = false,
+                    includeToneAndAvoid = false
+                )
+            )
+        )
+        assertNull(
+            base.prepare(world.copy(revision = world.revision + 1), listOf(full)) { w, b -> b.applyTo(w) }
+        )
+        assertNull(
+            base.prepare(world.copy(id = "other-world"), listOf(full)) { w, b -> b.applyTo(w) }
+        )
     }
 }

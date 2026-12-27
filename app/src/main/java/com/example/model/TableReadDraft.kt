@@ -141,6 +141,14 @@ enum class LorebookTableReadQuestion(val prompt: String, val label: String) {
     TONE_AND_AVOID("What tone/atmosphere fits best, and what clichés should be avoided?", "Tone & avoid")
 }
 
+data class LorebookTableReadApproval(
+    val includePremise: Boolean = true,
+    val includeWorldRules: Boolean = true,
+    val includeToneAndAvoid: Boolean = true,
+    val approvedPillarIds: Set<String> = emptySet(),
+    val approvedStarterIdeas: Set<String> = emptySet()
+)
+
 data class LorebookTableReadHandoff(
     val premiseSummary: String,
     val hardRules: String,
@@ -148,7 +156,55 @@ data class LorebookTableReadHandoff(
     val vibes: String,
     val pillars: List<StoryPillar>,
     val starterIdeas: List<String>
-)
+) {
+    fun defaultApproval(): LorebookTableReadApproval = LorebookTableReadApproval(
+        includePremise = premiseSummary.isNotBlank(),
+        includeWorldRules = hardRules.isNotBlank(),
+        includeToneAndAvoid = vibes.isNotBlank(),
+        approvedPillarIds = pillars.map { it.id }.toSet(),
+        approvedStarterIdeas = starterIdeas.toSet()
+    )
+
+    fun filterApproved(approval: LorebookTableReadApproval): LorebookTableReadHandoff? {
+        val keptPremise = if (approval.includePremise) premiseSummary else ""
+        val keptRules = if (approval.includeWorldRules) hardRules else ""
+        val keptVibes = if (approval.includeToneAndAvoid) vibes else ""
+        val keptPillars = pillars.filter { it.id in approval.approvedPillarIds }
+        val keptIdeas = starterIdeas.filter { it in approval.approvedStarterIdeas }
+        if (keptPremise.isBlank() && keptRules.isBlank() && keptVibes.isBlank() &&
+            keptPillars.isEmpty() && keptIdeas.isEmpty()
+        ) {
+            return null
+        }
+        return LorebookTableReadHandoff(
+            premiseSummary = keptPremise,
+            hardRules = keptRules,
+            mustInclude = keptIdeas.joinToString(", "),
+            vibes = keptVibes,
+            pillars = keptPillars,
+            starterIdeas = keptIdeas
+        )
+    }
+
+    fun applyTo(world: UniverseProject): UniverseProject {
+        val existingById = world.wizardState.storyPillars.map { it.id }.toSet()
+        val existingByTitle = world.wizardState.storyPillars.map { it.title.lowercase() }.toSet()
+        val mergedPillars = world.wizardState.storyPillars + pillars.filter {
+            it.id !in existingById && it.title.lowercase() !in existingByTitle
+        }
+        val enabledModules = (world.forgeConfig.enabledModules + mergedPillars.map { it.targetModule }).toSet()
+        return world.copy(
+            wizardState = world.wizardState.copy(
+                freeformScenario = premiseSummary.ifBlank { world.wizardState.freeformScenario },
+                hardRules = hardRules.ifBlank { world.wizardState.hardRules },
+                mustInclude = mustInclude.ifBlank { world.wizardState.mustInclude },
+                vibes = vibes.ifBlank { world.wizardState.vibes },
+                storyPillars = mergedPillars
+            ),
+            forgeConfig = world.forgeConfig.copy(enabledModules = enabledModules)
+        )
+    }
+}
 
 data class LorebookTableReadDraft(
     val id: String = UUID.randomUUID().toString(),

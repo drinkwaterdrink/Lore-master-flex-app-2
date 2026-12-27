@@ -82,6 +82,7 @@ import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
 import com.example.model.UniverseProject
+import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
@@ -2143,10 +2144,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     fun commitLorebookTableReadToForge(
         base: ProjectReviewBase,
         draft: LorebookTableReadDraft,
+        approval: LorebookTableReadApproval? = null,
         onResult: (Boolean) -> Unit
     ) {
         val project = _uiState.value.activeProject
-        val handoff = draft.toForgeHandoff()
+        val handoff = draft.toForgeHandoff()?.let { full ->
+            full.filterApproved(approval ?: full.defaultApproval())
+        }
         if (project == null || handoff == null || !base.matches(project)) {
             if (project != null && handoff != null && !base.matches(project)) {
                 recordReviewReceipt(
@@ -2167,41 +2171,34 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val candidate = base.prepare(project, listOf(handoff)) { world, brief ->
-            val existingById = world.wizardState.storyPillars.map { it.id }.toSet()
-            val existingByTitle = world.wizardState.storyPillars.map { it.title.lowercase() }.toSet()
-            val mergedPillars = world.wizardState.storyPillars + brief.pillars.filter {
-                it.id !in existingById && it.title.lowercase() !in existingByTitle
-            }
-            val enabledModules = (world.forgeConfig.enabledModules + mergedPillars.map { it.targetModule }).toSet()
-            world.copy(
-                wizardState = world.wizardState.copy(
-                    freeformScenario = brief.premiseSummary,
-                    hardRules = brief.hardRules.ifBlank { world.wizardState.hardRules },
-                    mustInclude = brief.mustInclude.ifBlank { world.wizardState.mustInclude },
-                    vibes = brief.vibes.ifBlank { world.wizardState.vibes },
-                    storyPillars = mergedPillars
-                ),
-                forgeConfig = world.forgeConfig.copy(enabledModules = enabledModules)
-            )
-        } ?: run { onResult(false); return }
-
-        val save = commitProjectMutation(candidate, "Prepared Forge from Lorebook Table Read", immediatePersist = true)
-            ?: run { onResult(false); return }
+        val alreadyApplied = handoff.applyTo(project) == project
+        val persisted = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: project.revision) >= project.revision
+        val save = if (!alreadyApplied) {
+            val candidate = base.prepare(project, listOf(handoff)) { world, brief ->
+                brief.applyTo(world)
+            } ?: run { onResult(false); return }
+            commitProjectMutation(candidate, "Prepared Forge draft from Lorebook Table Read", immediatePersist = true)
+                ?: run { onResult(false); return }
+        } else if (!persisted) {
+            commitProjectMutation(project, recordUndo = false, immediatePersist = true)
+                ?: run { onResult(false); return }
+        } else null
 
         viewModelScope.launch {
-            save.second.join()
-            val confirmed = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            save?.second?.join()
+            val confirmed = if (save != null) {
+                (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            } else alreadyApplied && persisted
             recordReviewReceipt(
                 ProjectReviewReceipt(
                     worldId = project.id,
                     origin = ReviewOrigin.TABLE_READ,
                     outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
-                    summary = "Sent Lorebook Table Read (${handoff.pillars.size} pillar(s)) to Forge",
+                    summary = "Sent Lorebook Table Read (${handoff.pillars.size} pillar(s), ${handoff.starterIdeas.size} starter idea(s)) to Forge",
                     targetIds = listOf(draft.id),
                     baseRevision = base.revision,
-                    resultRevision = if (confirmed) save.first else null,
-                    itemCount = maxOf(1, handoff.pillars.size),
+                    resultRevision = if (confirmed) (save?.first ?: project.revision) else null,
+                    itemCount = maxOf(1, handoff.pillars.size + handoff.starterIdeas.size),
                     errorDetail = if (confirmed) null else "Forge handoff save could not be confirmed"
                 )
             )
@@ -2209,7 +2206,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 prefs.edit().remove("lorebook_table_read_${project.id}").apply()
             }
             if (confirmed && _uiState.value.activeProject?.id == project.id) {
-                _uiState.update { it.copy(rawIdeaInput = handoff.premiseSummary, forgeStage = 0) }
+                _uiState.update {
+                    it.copy(
+                        rawIdeaInput = handoff.premiseSummary.ifBlank { it.rawIdeaInput },
+                        forgeStage = 0
+                    )
+                }
                 setMainTab(MainWorkspaceTab.FORGE)
             } else if (!confirmed) {
                 _uiState.update { it.copy(errorBannerMessage = "The Forge handoff could not be confirmed. Your Table Read draft is available to retry.") }

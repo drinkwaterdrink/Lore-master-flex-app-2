@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -22,8 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
 import com.example.model.TableReadMode
@@ -293,6 +297,10 @@ internal fun LorebookTableReadDialog(project: UniverseProject, viewModel: LoreMa
     val pendingSuggestion = draft.aiSuggestions[question]
     val review = reviewRevision
     val handoff = draft.toForgeHandoff()
+    var approval by remember(project.id, reviewRevision) {
+        mutableStateOf(handoff?.defaultApproval() ?: LorebookTableReadApproval())
+    }
+    val approvedHandoff = handoff?.filterApproved(approval)
 
     fun closeDialog() {
         if (aiLoading) {
@@ -441,21 +449,109 @@ internal fun LorebookTableReadDialog(project: UniverseProject, viewModel: LoreMa
                     }
                     Text("Your draft is saved as you type.", style = MaterialTheme.typography.bodySmall)
                 } else {
-                    draft.answers.entries.sortedBy { it.key.ordinal }
-                        .filter { it.value.isNotBlank() }
-                        .forEach { (field, answer) ->
-                            Text(field.label, style = MaterialTheme.typography.labelLarge)
-                            Text(answer)
+                    Text(
+                        "Choose which items to send to Forge as a draft. No lorebook entries or canon changes are applied until you review in Forge.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    if (handoff != null && handoff.premiseSummary.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { approval = approval.copy(includePremise = !approval.includePremise) }
+                        ) {
+                            Checkbox(
+                                checked = approval.includePremise,
+                                onCheckedChange = { approval = approval.copy(includePremise = it) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Premise & setting context", style = MaterialTheme.typography.labelLarge)
+                                Text(handoff.premiseSummary, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
+                    }
+                    if (handoff != null && handoff.hardRules.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { approval = approval.copy(includeWorldRules = !approval.includeWorldRules) }
+                        ) {
+                            Checkbox(
+                                checked = approval.includeWorldRules,
+                                onCheckedChange = { approval = approval.copy(includeWorldRules = it) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("World rules", style = MaterialTheme.typography.labelLarge)
+                                Text(handoff.hardRules, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (handoff != null && handoff.vibes.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { approval = approval.copy(includeToneAndAvoid = !approval.includeToneAndAvoid) }
+                        ) {
+                            Checkbox(
+                                checked = approval.includeToneAndAvoid,
+                                onCheckedChange = { approval = approval.copy(includeToneAndAvoid = it) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Tone & avoid", style = MaterialTheme.typography.labelLarge)
+                                Text(handoff.vibes, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     if (handoff != null && handoff.pillars.isNotEmpty()) {
-                        Text("Story Pillars for Forge (${handoff.pillars.size})", style = MaterialTheme.typography.labelLarge)
+                        Text("Story Pillars (${approval.approvedPillarIds.size}/${handoff.pillars.size})", style = MaterialTheme.typography.labelLarge)
                         handoff.pillars.forEach { pillar ->
-                            Text("• ${pillar.title}")
+                            val checked = pillar.id in approval.approvedPillarIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (checked) approval.approvedPillarIds - pillar.id else approval.approvedPillarIds + pillar.id
+                                        approval = approval.copy(approvedPillarIds = next)
+                                    }
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        val next = if (isChecked) approval.approvedPillarIds + pillar.id else approval.approvedPillarIds - pillar.id
+                                        approval = approval.copy(approvedPillarIds = next)
+                                    }
+                                )
+                                Text(pillar.title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                     if (handoff != null && handoff.starterIdeas.isNotEmpty()) {
-                        Text("Starter Ideas (${handoff.starterIdeas.size})", style = MaterialTheme.typography.labelLarge)
-                        Text(handoff.starterIdeas.joinToString(", "))
+                        Text("Starter Ideas (${approval.approvedStarterIdeas.size}/${handoff.starterIdeas.size})", style = MaterialTheme.typography.labelLarge)
+                        handoff.starterIdeas.forEach { idea ->
+                            val checked = idea in approval.approvedStarterIdeas
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (checked) approval.approvedStarterIdeas - idea else approval.approvedStarterIdeas + idea
+                                        approval = approval.copy(approvedStarterIdeas = next)
+                                    }
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        val next = if (isChecked) approval.approvedStarterIdeas + idea else approval.approvedStarterIdeas - idea
+                                        approval = approval.copy(approvedStarterIdeas = next)
+                                    }
+                                )
+                                Text(idea, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                     val lockedBlanks = draft.lockedFields.filter { draft.answers[it].isNullOrBlank() }
                     if (lockedBlanks.isNotEmpty()) {
@@ -496,11 +592,11 @@ internal fun LorebookTableReadDialog(project: UniverseProject, viewModel: LoreMa
                 }
             } else {
                 TextButton(
-                    enabled = !saving && review == project.revision && handoff != null,
+                    enabled = !saving && review == project.revision && approvedHandoff != null,
                     onClick = {
                         saving = true
                         error = ""
-                        viewModel.commitLorebookTableReadToForge(ProjectReviewBase(project.id, review), draft) { saved ->
+                        viewModel.commitLorebookTableReadToForge(ProjectReviewBase(project.id, review), draft, approval) { saved ->
                             saving = false
                             if (saved) closeDialog()
                             else {
@@ -509,7 +605,7 @@ internal fun LorebookTableReadDialog(project: UniverseProject, viewModel: LoreMa
                             }
                         }
                     }
-                ) { Text(if (saving) "Sending…" else "Send to Forge") }
+                ) { Text(if (saving) "Sending…" else "Send approved to Forge") }
             }
         },
         dismissButton = {

@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.24]
+
+### Added
+- Lorebook Table Read review now lets you individually approve or uncheck the proposed premise, world rules, tone, Story Pillars, and starter entry ideas before sending a draft to Forge.
+
+### Fixed
+- Lorebook Table Read → Forge handoff is idempotent across duplicate save retries and leaves existing lorebook entries untouched until Forge review.
+
 ## [1.0.23]
 
 ### Fixed
