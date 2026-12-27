@@ -7,6 +7,7 @@ import com.example.model.ArchitectMessage
 import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
+import com.example.model.AuditAiFixDraft
 import com.example.model.BlueprintEntryPlan
 import com.example.model.CanonProfile
 import com.example.model.CanonSuggestion

@@ -377,11 +377,13 @@ fun ReasoningThoughtViewer(
     )
 
     Column(modifier = modifier.fillMaxWidth()) {
+        val viewerBoxModifier = if (maxHeightDp != null) {
+            Modifier.fillMaxWidth().heightIn(min = 56.dp, max = maxHeightDp.dp)
+        } else {
+            Modifier.fillMaxWidth().weight(1f)
+        }
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (maxHeightDp != null) Modifier.heightIn(min = 56.dp, max = maxHeightDp.dp) else Modifier.weight(1f))
-                .background(Color(0xFF0A0D13))
+            modifier = viewerBoxModifier.background(Color(0xFF0A0D13))
         ) {
             val contentModifier = Modifier
                 .fillMaxWidth()
