@@ -53,26 +53,26 @@ internal object AuditReview {
         .put("keys", JSONArray(entry.key))
         .apply {
             if (entry.keysecondary.isNotEmpty()) put("secondary", JSONArray(entry.keysecondary))
-            if (!entry.selective) put("selective", false)
+            if (entry.selective) put("selective", true)
             if (entry.selectiveLogic != 0) put("logic", entry.selectiveLogic)
             if (entry.constant) put("constant", true)
             if (entry.disable) put("disabled", true)
             if (entry.useRegex) put("regex", true)
             if (entry.scanDepth != null) put("scanDepth", entry.scanDepth)
             if (entry.matchWholeWords != null) put("wholeWords", entry.matchWholeWords)
-            if (entry.caseSensitive != null) put("caseSensitive", entry.caseSensitive)
+            if (entry.caseSensitive) put("caseSensitive", true)
         }
         .put("position", entry.position)
         .apply {
             if (entry.depth != 4) put("depth", entry.depth)
-            if (entry.role != 0) put("role", entry.role)
+            if (entry.role.isNotBlank()) put("role", entry.role)
         }
         .put("order", entry.order)
         .apply {
             if (entry.group.isNotBlank()) put("group", entry.group)
             if (entry.groupWeight != 100) put("weight", entry.groupWeight)
             if (entry.groupOverride) put("override", true)
-            if (entry.useGroupScoring != null) put("scoring", entry.useGroupScoring)
+            if (entry.useGroupScoring) put("scoring", true)
             if (entry.useProbability && entry.probability != 100) put("probability", entry.probability)
             if (entry.sticky != 0) put("sticky", entry.sticky)
             if (entry.cooldown != 0) put("cooldown", entry.cooldown)

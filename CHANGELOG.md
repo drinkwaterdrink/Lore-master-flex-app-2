@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.37]
+
+### Fixed
+- Fixed `STEntry.role` (`String`), `caseSensitive`, `useGroupScoring`, and `selective` field checks in `AuditReview.describe()`.
+
 ## [1.0.36]
 
 ### Fixed
