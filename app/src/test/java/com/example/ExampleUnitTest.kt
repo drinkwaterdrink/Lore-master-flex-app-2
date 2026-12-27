@@ -461,8 +461,8 @@ class ExampleUnitTest {
             issues.any { it.category == IssueCategory.CIRCULAR_RECURSION }
         )
 
-        val heavyIssue = issues.firstOrNull { it.entryUid == 903 && it.category == IssueCategory.OVERSIZED_NPC }
-        assertNotNull("Heavy >500t single-trigger NPC entry should produce OVERSIZED_NPC advisory", heavyIssue)
+        val heavyIssue = issues.firstOrNull { it.entryUid == 903 && it.category == IssueCategory.HEAVY_ENTRY }
+        assertNotNull("Long entries with an NPC title tag should receive the general token-cost advisory", heavyIssue)
         assertEquals("Heavy entry advice must never destructively auto-wipe user prose", AuditFixSafety.ADVISORY, heavyIssue!!.fixSafety)
         val repairedProject = CrossRefAndAuditEngine.repairCanonIssue(testProject, heavyIssue)
         val untouchedNpc = repairedProject.lorebook.entries.first { it.uid == 903 }

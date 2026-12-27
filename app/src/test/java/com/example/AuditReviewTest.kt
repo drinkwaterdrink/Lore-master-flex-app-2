@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.ai.AuditReview
+import com.example.ai.AuditGuide
+import com.example.ai.AuditPhase
 import com.example.domain.ActivationSimulatorEngine
 import com.example.domain.CrossRefAndAuditEngine
 import com.example.model.*
@@ -48,10 +50,31 @@ class AuditReviewTest {
         val parsed = AuditReview.parse(result, scenes).single()
         assertEquals("ADVISORY_ONLY", parsed.autoFixAction)
         assertTrue(parsed.isAiDetected)
+        assertThrows(IllegalArgumentException::class.java) {
+            AuditReview.parse(result, scenes, AuditPhase.COMPARISON)
+        }
+        issue.put("category", "CONTRADICTION")
+        assertThrows(IllegalArgumentException::class.java) { AuditReview.parse(result, scenes) }
+        issue.put("category", "BROAD_KEY")
         issue.put("quote", "fabricated")
         assertThrows(IllegalArgumentException::class.java) { AuditReview.parse(result, scenes) }
         issue.put("entryUid", 8000)
         assertThrows(IllegalStateException::class.java) { AuditReview.parse(result, scenes) }
+    }
+
+    @Test fun phaseGuidanceSelectsRelevantTopicsAndRuntime() {
+        val entryGuide = AuditGuide.forPhase(AuditRuntimeProfile.LUMIVERSE, AuditPhase.ENTRY_REVIEW)
+        assertTrue(entryGuide.contains("exclude_greeting"))
+        assertTrue(entryGuide.contains("A scene with dialogue"))
+        assertFalse(entryGuide.contains("WRITING:"))
+
+        val comparisonGuide = AuditGuide.forPhase(AuditRuntimeProfile.LUMIVERSE, AuditPhase.COMPARISON)
+        assertTrue(comparisonGuide.contains("evidence from both entries"))
+        assertFalse(comparisonGuide.contains("ORGANIZATION:"))
+
+        val adviceGuide = AuditGuide.forPhase(AuditRuntimeProfile.SILLYTAVERN, AuditPhase.FINDING_ADVICE)
+        assertTrue(adviceGuide.contains("WRITING:"))
+        assertFalse(adviceGuide.contains("exclude_greeting"))
     }
 
     @Test fun greetingExclusionOnlyAffectsTheGreetingScan() {

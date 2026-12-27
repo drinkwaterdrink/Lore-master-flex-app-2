@@ -1,6 +1,8 @@
-# Writing and testing world books • Audit guide 1.0
+# Writing and testing world books • Audit guide 1.1
 
-The in-app reviewer uses the compact runtime guide in [AuditReview.kt](../app/src/main/java/com/example/ai/AuditReview.kt). This companion gives authors examples and test procedures. The host, its version and the active prompt configuration determine actual behavior.
+The in-app reviewer uses the compact knowledge topics in [AuditReview.kt](../app/src/main/java/com/example/ai/AuditReview.kt). Entry review receives evidence, organization, activation and target-runtime guidance. Cross-batch canon comparisons use the evidence guidance. Ask AI also receives writing guidance. Prompt Studio's AI Auditor slot supplies shared reviewer preferences across these requests. This companion gives authors examples and test procedures. The host, its version and the active prompt configuration determine actual behavior.
+
+Imported books can use a different taxonomy or omit categories entirely. Use an entry's primary purpose to distinguish a cast profile from a scene involving the cast. A scene that happens in an identifiable location can still belong under a scene path if its main job is to advance a sequence. Treat folders and title tags as author hints. A label change should leave the content, trigger keys, placement and inclusion group intact.
 
 ## Start with the moment of use
 

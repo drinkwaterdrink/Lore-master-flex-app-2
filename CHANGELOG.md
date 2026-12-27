@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.14]
+
+### Fixed
+- Stage Prompts opens in a separate Android dialog, keeping the Forge screen and navigation behind it.
+- Token-cost findings use a neutral label even when an imported title has an NPC tag.
+
+### Changed
+- Deep Audit uses phase-specific instructions and focused runtime knowledge for entry review, canon comparisons, and Ask AI. Tag advice uses the entry body and existing folder as context.
+
 ## [1.0.13]
 
 ### Fixed

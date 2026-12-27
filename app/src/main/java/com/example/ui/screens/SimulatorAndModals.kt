@@ -2072,27 +2072,15 @@ fun ArchitectPromptStudioModal(
     var studioBannerFeedback by remember { mutableStateOf<String?>(null) }
     var activeSectionTab by remember(initialSectionTab) { mutableIntStateOf(initialSectionTab) } // 0 = Persona, 1 = System Rules, 2 = Prefill, 3 = Display & Quick Prompts, 4 = Stage Prompts
 
-    BackHandler {
-        onDismiss()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.82f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(
             color = palette.bgCanvas,
             shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, palette.borderStrong),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().padding(8.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -2106,12 +2094,7 @@ fun ArchitectPromptStudioModal(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "ARCHITECT SETTINGS & CUSTOMIZATION",
-                                style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.ExtraBold),
-                                color = palette.accentCopper
-                            )
-                            Text(
-                                text = "Persona, Stage Prompts, Quick Prompts & Display",
+                                text = "Prompt Studio",
                                 style = InstrumentTypeScale.SectionHeader,
                                 color = palette.textPrimary
                             )
@@ -2950,7 +2933,7 @@ fun ArchitectPromptStudioModal(
                                     color = palette.accentSage
                                 )
                                 Text(
-                                    text = "Each stage of the Forge and Audit pipeline uses its own dedicated system prompt. Select any stage below to inspect, customize, or reset its instructions.",
+                                    text = "Select a stage to edit its instructions. Deep Audit adds guidance for the selected runtime and the current review phase.",
                                     style = InstrumentTypeScale.CaptionLabel,
                                     color = palette.textSecondary
                                 )

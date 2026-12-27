@@ -761,8 +761,6 @@ object CrossRefAndAuditEngine {
 
             // Heavy single-trigger entry (> 500 tokens) — strictly ADVISORY, never wipes prose!
             if (tokenEstimate > 500) {
-                val explicitCharacter = entry.comment.trimStart().substringBefore("]").lowercase() in
-                    setOf("[npc", "[character", "[char") && "]" in entry.comment
                 val budget = project.lorebook.tokenBudget
                 val share = if (budget > 0) {
                     java.lang.String.format(java.util.Locale.ROOT, "%.1f%% of the %,d-token book budget", tokenEstimate * 100.0 / budget, budget)
@@ -771,7 +769,7 @@ object CrossRefAndAuditEngine {
                 issues.add(
                     CanonIssue(
                         severity = IssueSeverity.MINOR,
-                        category = if (explicitCharacter) IssueCategory.OVERSIZED_NPC else IssueCategory.HEAVY_ENTRY,
+                        category = IssueCategory.HEAVY_ENTRY,
                         targetTitle = title,
                         entryUid = entry.uid,
                         description = "$mode · about $tokenEstimate tokens when included ($share). Actual cost depends on the host and tokenizer.",

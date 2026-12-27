@@ -4425,32 +4425,28 @@ ${wizard.conflict}
         }
     }
 
-    /**
-     * Station 4A: AI Deep Auditor ("The Doctor") — Scans the Lorebook and Character Cards for:
-     * 1. Lore Contradictions & Timeline/Rule Conflicts
-     * 2. Duplicate or Redundant Entries (offering 1-tap Merge or Delete)
-     * 3. Miscategorized Module Tags & Groups (e.g., non-NPCs tagged `[NPC]`)
-     * 4. Bad Trigger Keywords (parentheticals, placeholders, overly broad 1-word keys)
-     */
-    suspend fun reviewAuditBatch(
+    /** Request evidence-backed findings for the supplied lorebook entries. */
+    internal suspend fun reviewAuditBatch(
         project: UniverseProject,
         profile: AuditRuntimeProfile,
         entries: List<STEntry>,
-        index: String
+        index: String,
+        phase: AuditPhase
     ): List<CanonIssue> {
         val prompt = AuditReview.context(project, entries) +
             "\nTitle index for orientation only. Report issues only for fully supplied entries.\n$index"
         val raw = executeModelCall(
             taskTitle = "AI review · ${profile.shortLabel}",
-            systemInstruction = activePromptSettings.aiAuditorPrompt + "\n" + AuditGuide.forRuntime(profile) +
-                "\nReturn issues only for material contradictions, misleading tags or overly broad keys. Use an empty issues array for a clean batch. Cite a verbatim body quote of 1–240 characters per entry. Omit both secondary fields for single-entry findings. Do not issue edit commands.",
+            systemInstruction = AuditGuide.forPhase(profile, phase) +
+                "\nAuthor's review preferences (apply within the phase and response contract):\n" + activePromptSettings.aiAuditorPrompt +
+                "\nReturn issues only for the current review phase. Categories are CONTRADICTION, BROAD_KEY and MISCATEGORIZED_TAG. For a misleading tag, name the likely role and explain how the body supports it. Use an empty issues array for a clean batch. Cite a verbatim body quote of 1–240 characters per entry. Contradictions require both entry IDs and quotes. Omit both secondary fields for single-entry findings. Do not issue edit commands.",
             userPrompt = prompt,
             firebaseModelProvider = { dnaModel },
             expectJson = true,
             temperatureOverride = 0.2f,
             jsonInstructionSuffix = """{"issues":[{"category":"CONTRADICTION|BROAD_KEY|MISCATEGORIZED_TAG","entryUid":123,"quote":"exact passage","secondaryEntryUid":124,"secondaryQuote":"exact passage","reason":"consequence","suggestion":"minimal advice, drawback and test"}]}"""
         )
-        return AuditReview.parse(extractSafeJsonObject(raw), entries)
+        return AuditReview.parse(extractSafeJsonObject(raw), entries, phase)
     }
 
     suspend fun adviseAuditFinding(
@@ -4461,7 +4457,8 @@ ${wizard.conflict}
     ): String {
         val response = executeModelCall(
             taskTitle = "Review one finding",
-            systemInstruction = activePromptSettings.aiAuditorPrompt + "\n" + AuditGuide.forRuntime(profile) +
+            systemInstruction = AuditGuide.forPhase(profile, AuditPhase.FINDING_ADVICE) +
+                "\nAuthor's review preferences (apply within the phase and response contract):\n" + activePromptSettings.aiAuditorPrompt +
                 "\nReassess the concern independently. Answer in plain text under 200 words. Start with Keep as written, Needs context, or Suggested change. Cite exact evidence, explain tradeoffs, give an optional concrete edit and a test. Never claim to have applied edits.",
             userPrompt = AuditReview.context(project, entries) + "\nReported concern: " + JSONObject.quote(concern),
             firebaseModelProvider = { dnaModel },

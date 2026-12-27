@@ -13,6 +13,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiReasoningTelemetry
 import com.example.ai.AuditReview
+import com.example.ai.AuditPhase
 import com.example.ai.GeminiLoreService
 import com.example.ai.isFirebaseAvailable
 import com.example.data.ExportValidationReport
@@ -3063,9 +3064,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 for ((number, batch) in batches.withIndex()) {
                     if (previous != null && number !in previous.failedBatches) continue
                     if (!isCurrent()) return@launch
-                    _uiState.update { it.copy(busyStepLabel = (if (number < primary.size) "Review entries" else "Compare related entries") + " · batch ${number + 1} of ${batches.size}") }
+                    val entryReview = number < primary.size
+                    val phase = if (entryReview) AuditPhase.ENTRY_REVIEW else AuditPhase.COMPARISON
+                    val label = if (entryReview) "Review entries · ${number + 1} of ${primary.size}"
+                        else "Compare related entries · ${number - primary.size + 1} of ${comparisons.size}"
+                    _uiState.update { it.copy(busyStepLabel = label) }
                     try {
-                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batch, index))
+                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batch, index, phase))
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
