@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.56]
+
+### Fixed
+- Added missing `OutlinedButton` import in `VaultScreen.kt` for the `Try Guided Sample: Lantern Harbor` button introduced in `v1.0.55`.
+
 ## [1.0.55]
 
 ### Added
