@@ -27,11 +27,15 @@ import com.example.model.SpeculativeMode
 import com.example.model.StoryPillar
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
+import com.example.model.OverviewPillarProposal
+import com.example.model.OverviewSourceCitation
 import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.TableReadDraft
 import com.example.model.TableReadQuestion
 import com.example.model.UniverseProject
+import com.example.model.WorldOverviewDraft
+import com.example.model.WorldOverviewExtractor
 import com.example.model.WorldDnaAnalysis
 import com.example.model.WorldDnaEntity
 import com.example.model.CreationWizardConfig
@@ -5480,6 +5484,88 @@ ${wizard.conflict}
             jsonInstructionSuffix = """{"suggestions":{"WORLD_RULES":"...","LOCATIONS":"...","FACTIONS":"...","SCENE_HOOKS":"...","PILLARS":"- ...","STARTER_ENTRIES":"- ...","TONE_AND_AVOID":"..."},"followUpQuestion":"optional question"}"""
         )
         return parseLorebookTableReadAiJson(extractSafeJsonObject(raw))
+    }
+
+    internal fun parseWorldOverviewAiJson(
+        project: UniverseProject,
+        json: JSONObject,
+        localFallback: WorldOverviewDraft
+    ): WorldOverviewDraft {
+        val entryByUid = project.lorebook.entries.associateBy { it.uid }
+        val premise = json.optString("premise").trim().ifBlank { localFallback.premise }
+        val tone = json.optString("tone").trim().ifBlank { localFallback.tone }
+        val hardRules = json.optString("hardRules").trim().ifBlank { localFallback.hardRules }
+
+        val pillarsArr = json.optJSONArray("pillars")
+        val aiPillars = if (pillarsArr != null) {
+            (0 until pillarsArr.length()).mapNotNull { idx ->
+                val obj = pillarsArr.optJSONObject(idx) ?: return@mapNotNull null
+                val title = obj.optString("title").trim()
+                val content = obj.optString("content").trim()
+                if (title.isEmpty() || content.isEmpty()) return@mapNotNull null
+                val moduleName = obj.optString("module").trim().uppercase()
+                val module = runCatching { ForgeModule.valueOf(moduleName) }.getOrDefault(ForgeModule.FOUNDATION)
+                val sourceUidsArr = obj.optJSONArray("sourceUids")
+                val citations = if (sourceUidsArr != null) {
+                    (0 until sourceUidsArr.length()).mapNotNull { i ->
+                        val uid = sourceUidsArr.optInt(i, Int.MIN_VALUE)
+                        val entry = entryByUid[uid] ?: return@mapNotNull null
+                        OverviewSourceCitation(
+                            entryUid = entry.uid,
+                            entryTitle = entry.comment.ifBlank { "Entry #${entry.uid}" },
+                            quote = WorldOverviewExtractor.firstQuote(entry)
+                        )
+                    }.distinctBy { it.entryUid }
+                } else emptyList()
+                OverviewPillarProposal(
+                    id = "overview_ai_${project.id}_$idx",
+                    title = title,
+                    content = content,
+                    targetModule = module,
+                    citations = citations
+                )
+            }
+        } else emptyList()
+
+        val questionsArr = json.optJSONArray("unresolvedQuestions")
+        val aiQuestions = if (questionsArr != null) {
+            (0 until questionsArr.length()).mapNotNull { idx ->
+                questionsArr.optString(idx).trim().takeIf { it.isNotBlank() }
+            }
+        } else emptyList()
+
+        return localFallback.copy(
+            sourceLabel = "AI-Reconciled Overview",
+            premise = premise,
+            tone = tone,
+            hardRules = hardRules,
+            pillars = aiPillars.ifEmpty { localFallback.pillars },
+            unresolvedQuestions = (aiQuestions + localFallback.unresolvedQuestions).distinct()
+        )
+    }
+
+    suspend fun reconcileWorldOverview(
+        project: UniverseProject,
+        localDraft: WorldOverviewDraft
+    ): WorldOverviewDraft {
+        val eligible = project.lorebook.entries
+            .filter { !it.disable && !it.isSectionDivider() && it.content.isNotBlank() }
+            .take(40)
+        val digest = eligible.joinToString("\n") { entry ->
+            "#${entry.uid} | ${entry.comment.ifBlank { "Entry #${entry.uid}" }} | ${WorldOverviewExtractor.firstQuote(entry, 220)}"
+        }
+        val raw = executeModelCall(
+            taskTitle = "Draft World Overview",
+            systemInstruction = "Reconcile the supplied lorebook excerpts into an editable world overview. " +
+                "Ground every claim in the supplied entries and cite ONLY real numeric entry UIDs from the input in sourceUids. " +
+                "Do not invent locked canon or rewrite author lore. Highlight gaps or contradictions in unresolvedQuestions.",
+            userPrompt = "World: ${project.name} (${project.genre})\nEntries (${eligible.size} sampled of ${localDraft.totalEntryCount}):\n$digest",
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.3f,
+            jsonInstructionSuffix = """{"premise":"...","tone":"...","hardRules":"...","pillars":[{"title":"...","content":"...","module":"FOUNDATION|FACTIONS|LOCATIONS|CHARACTERS|DYNAMICS","sourceUids":[101]}],"unresolvedQuestions":["..."]}"""
+        )
+        return parseWorldOverviewAiJson(project, extractSafeJsonObject(raw), localDraft)
     }
 }
 

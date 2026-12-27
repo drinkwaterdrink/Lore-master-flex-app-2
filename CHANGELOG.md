@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.29]
+
+### Added
+- Workbench → **Draft World Overview** extracts editable premise, tone, hard rules, cited Story Pillars (with entry UIDs and verbatim quotes), and unresolved questions directly from existing/imported lorebooks — with optional AI reconciliation, per-item approval checkboxes, strict preservation of locked canon and entries, durable `World Overview` review receipts, and optional one-tap handoff to Forge.
+
 ## [1.0.28]
 
 ### Added

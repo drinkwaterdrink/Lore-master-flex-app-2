@@ -6,7 +6,8 @@ enum class ReviewOrigin(val label: String) {
     ARCHITECT("World Architect"),
     TABLE_READ("Table Read"),
     AUDIT("Audit"),
-    ORGANIZATION("Organization")
+    ORGANIZATION("Organization"),
+    OVERVIEW("World Overview")
 }
 
 enum class ReviewOutcome(val label: String) {

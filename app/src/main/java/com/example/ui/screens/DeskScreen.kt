@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -33,7 +35,9 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.ProjectReviewBase
 import com.example.ui.components.InstrumentActionButton
 import com.example.ui.components.InstrumentSurfaceCard
 import com.example.ui.theme.InstrumentTypeScale
@@ -650,6 +655,245 @@ fun DeskScreen(
                 }
             }
         }
+
+        if (entries.isNotEmpty()) {
+            item {
+                PrototypeSectionCut(label = "WORLD OVERVIEW")
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(palette.surface1)
+                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(13.dp))
+                        .clickable { viewModel.buildLocalWorldOverview() }
+                        .padding(15.dp)
+                        .testTag("desk_world_overview_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.accentSageSoft)
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "DRAFT OVERVIEW",
+                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                                color = palette.accentSage
+                            )
+                        }
+                        Text(
+                            text = "${entries.size} ENTRIES",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                            color = palette.textMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Draft World Overview from this book",
+                        style = InstrumentTypeScale.SectionTitle.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp
+                        ),
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Extract cited premise, rules, Story Pillars, and open questions before expanding in Forge.",
+                        style = InstrumentTypeScale.CaptionLabel.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                        color = palette.textSecondary
+                    )
+                }
+            }
+        }
+    }
+
+    val overviewDraft = uiState.worldOverviewDraft
+    if (overviewDraft != null) {
+        var editPremise by remember(overviewDraft) { mutableStateOf(overviewDraft.premise) }
+        var editTone by remember(overviewDraft) { mutableStateOf(overviewDraft.tone) }
+        var editRules by remember(overviewDraft) { mutableStateOf(overviewDraft.hardRules) }
+        var approval by remember(overviewDraft) { mutableStateOf(overviewDraft.defaultApproval()) }
+        var applying by remember { mutableStateOf(false) }
+
+        val editedDraft = overviewDraft.copy(
+            premise = editPremise,
+            tone = editTone,
+            hardRules = editRules
+        )
+
+        AlertDialog(
+            onDismissRequest = { if (!applying) viewModel.dismissWorldOverviewDraft() },
+            containerColor = palette.surface1,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text("Draft World Overview") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Reviewed ${overviewDraft.reviewedEntryCount}/${overviewDraft.totalEntryCount} entries · ${overviewDraft.sourceLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (uiState.isDraftingWorldOverview) {
+                            TextButton(onClick = viewModel::cancelWorldOverviewAi) {
+                                Text("Stop AI")
+                            }
+                        } else {
+                            TextButton(
+                                enabled = !applying,
+                                onClick = viewModel::reconcileWorldOverviewWithAi
+                            ) {
+                                Text("Enhance with AI")
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = approval.includePremise,
+                            onCheckedChange = { approval = approval.copy(includePremise = it) }
+                        )
+                        OutlinedTextField(
+                            value = editPremise,
+                            onValueChange = { editPremise = it },
+                            label = { Text("Premise") },
+                            minLines = 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = approval.includeTone,
+                            onCheckedChange = { approval = approval.copy(includeTone = it) }
+                        )
+                        OutlinedTextField(
+                            value = editTone,
+                            onValueChange = { editTone = it },
+                            label = { Text("Tone") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Checkbox(
+                            checked = approval.includeHardRules,
+                            onCheckedChange = { approval = approval.copy(includeHardRules = it) }
+                        )
+                        OutlinedTextField(
+                            value = editRules,
+                            onValueChange = { editRules = it },
+                            label = { Text("Hard rules") },
+                            minLines = 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (overviewDraft.pillars.isNotEmpty()) {
+                        Text(
+                            "Story Pillars (${approval.approvedPillarIds.size}/${overviewDraft.pillars.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.textPrimary
+                        )
+                        overviewDraft.pillars.forEach { pillar ->
+                            val checked = pillar.id in approval.approvedPillarIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (checked) approval.approvedPillarIds - pillar.id else approval.approvedPillarIds + pillar.id
+                                        approval = approval.copy(approvedPillarIds = next)
+                                    }
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        val next = if (isChecked) approval.approvedPillarIds + pillar.id else approval.approvedPillarIds - pillar.id
+                                        approval = approval.copy(approvedPillarIds = next)
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pillar.title, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+                                    Text(pillar.content.take(140), style = MaterialTheme.typography.bodySmall)
+                                    if (pillar.citations.isNotEmpty()) {
+                                        Text(
+                                            "Sources: ${pillar.citations.joinToString { "#${it.entryUid}" }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accentSage
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (overviewDraft.unresolvedQuestions.isNotEmpty()) {
+                        Text(
+                            "Unresolved questions (never promoted to locked canon)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.textPrimary
+                        )
+                        overviewDraft.unresolvedQuestions.forEach { q ->
+                            Text("• $q", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    if (overviewDraft.baseRevision != activeProject.revision) {
+                        Text(
+                            "This world changed since analysis. Rebuild overview before applying.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accentCopper
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = !applying && overviewDraft.baseRevision == activeProject.revision,
+                        onClick = {
+                            applying = true
+                            viewModel.applyWorldOverviewDraft(
+                                base = ProjectReviewBase(overviewDraft.worldId, overviewDraft.baseRevision),
+                                draft = editedDraft,
+                                approval = approval,
+                                openForgeAfter = false
+                            ) { applying = false }
+                        }
+                    ) { Text("Apply") }
+                    TextButton(
+                        enabled = !applying && overviewDraft.baseRevision == activeProject.revision,
+                        onClick = {
+                            applying = true
+                            viewModel.applyWorldOverviewDraft(
+                                base = ProjectReviewBase(overviewDraft.worldId, overviewDraft.baseRevision),
+                                draft = editedDraft,
+                                approval = approval,
+                                openForgeAfter = true
+                            ) { applying = false }
+                        }
+                    ) { Text("Apply & Forge") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !applying, onClick = viewModel::dismissWorldOverviewDraft) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     // Edit Project Metadata Modal (P07)

@@ -85,6 +85,9 @@ import com.example.model.ActivationTestRunResult
 import com.example.model.PromptAssemblyTrace
 import com.example.model.SavedActivationTestCase
 import com.example.model.UniverseProject
+import com.example.model.WorldOverviewApproval
+import com.example.model.WorldOverviewDraft
+import com.example.model.WorldOverviewExtractor
 import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
@@ -273,7 +276,10 @@ data class LoreMasterUiState(
     val simulatorSeed: Long = 0L,
     val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
     val activationTestResults: Map<String, ActivationTestRunResult> = emptyMap(),
-    val inspectedPromptTrace: PromptAssemblyTrace? = null
+    val inspectedPromptTrace: PromptAssemblyTrace? = null,
+    // Draft World Overview
+    val worldOverviewDraft: WorldOverviewDraft? = null,
+    val isDraftingWorldOverview: Boolean = false
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -322,6 +328,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var reviewReceiptsJob: Job? = null
     private var tableReadAiJob: Job? = null
     private var lorebookTableReadAiJob: Job? = null
+    private var worldOverviewAiJob: Job? = null
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
     private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
@@ -2058,13 +2065,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun observeReviewReceiptsForWorld(worldId: String?) {
         reviewReceiptsJob?.cancel()
+        worldOverviewAiJob?.cancel()
+        worldOverviewAiJob = null
         if (worldId == null) {
             _uiState.update {
                 it.copy(
                     reviewReceipts = emptyList(),
                     savedActivationTests = emptyList(),
                     activationTestResults = emptyMap(),
-                    inspectedPromptTrace = null
+                    inspectedPromptTrace = null,
+                    worldOverviewDraft = null,
+                    isDraftingWorldOverview = false
                 )
             }
             return
@@ -2076,7 +2087,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 savedActivationTests = storedTests,
                 activationTestResults = emptyMap(),
-                inspectedPromptTrace = null
+                inspectedPromptTrace = null,
+                worldOverviewDraft = null,
+                isDraftingWorldOverview = false
             )
         }
         reviewReceiptsJob = viewModelScope.launch {
@@ -3841,6 +3854,132 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closePromptInspector() {
         _uiState.update { it.copy(inspectedPromptTrace = null) }
+    }
+
+    // --- Draft World Overview ---
+    fun buildLocalWorldOverview() {
+        val active = _uiState.value.activeProject ?: return
+        worldOverviewAiJob?.cancel()
+        viewModelScope.launch {
+            val draft = withContext(Dispatchers.Default) {
+                WorldOverviewExtractor.buildLocalOverview(active)
+            }
+            _uiState.update { current ->
+                if (current.activeProject?.id != active.id) current
+                else current.copy(worldOverviewDraft = draft, isDraftingWorldOverview = false)
+            }
+        }
+    }
+
+    fun reconcileWorldOverviewWithAi() {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val localDraft = state.worldOverviewDraft ?: return
+        worldOverviewAiJob?.cancel()
+        _uiState.update { it.copy(isDraftingWorldOverview = true, errorBannerMessage = null) }
+        worldOverviewAiJob = viewModelScope.launch {
+            try {
+                val reconciled = withContext(Dispatchers.IO) {
+                    GeminiLoreService.reconcileWorldOverview(active, localDraft)
+                }
+                _uiState.update { current ->
+                    if (current.activeProject?.id != active.id) current
+                    else current.copy(worldOverviewDraft = reconciled, isDraftingWorldOverview = false)
+                }
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(isDraftingWorldOverview = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isDraftingWorldOverview = false,
+                        errorBannerMessage = error.localizedMessage ?: "AI overview failed. Local draft is still available."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelWorldOverviewAi() {
+        worldOverviewAiJob?.cancel()
+        worldOverviewAiJob = null
+        _uiState.update { it.copy(isDraftingWorldOverview = false) }
+    }
+
+    fun dismissWorldOverviewDraft() {
+        cancelWorldOverviewAi()
+        _uiState.update { it.copy(worldOverviewDraft = null) }
+    }
+
+    fun applyWorldOverviewDraft(
+        base: ProjectReviewBase,
+        draft: WorldOverviewDraft,
+        approval: WorldOverviewApproval,
+        openForgeAfter: Boolean = false,
+        onResult: (Boolean) -> Unit
+    ) {
+        val project = _uiState.value.activeProject
+        if (project == null || !base.matches(project)) {
+            if (project != null && !base.matches(project)) {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.OVERVIEW,
+                        outcome = ReviewOutcome.CONFLICT,
+                        summary = "Blocked stale World Overview apply",
+                        baseRevision = base.revision,
+                        itemCount = 1,
+                        errorDetail = "World moved to revision ${project.revision}"
+                    )
+                )
+            }
+            _uiState.update { it.copy(errorBannerMessage = "This world changed. Rebuild World Overview before applying.") }
+            onResult(false)
+            return
+        }
+
+        val candidate = base.prepare(project, listOf(approval)) { world, sel ->
+            draft.applyApprovedTo(world, sel)
+        }
+        val persisted = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: project.revision) >= project.revision
+        val save = if (candidate != null) {
+            commitProjectMutation(candidate, "Applied World Overview draft", immediatePersist = true)
+                ?: run { onResult(false); return }
+        } else if (!persisted) {
+            commitProjectMutation(project, recordUndo = false, immediatePersist = true)
+                ?: run { onResult(false); return }
+        } else null
+
+        viewModelScope.launch {
+            save?.second?.join()
+            val confirmed = if (save != null) {
+                (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            } else persisted
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = project.id,
+                    origin = ReviewOrigin.OVERVIEW,
+                    outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                    summary = if (confirmed) "Applied World Overview (${approval.approvedPillarIds.size} pillar(s))" else "Failed to confirm World Overview save",
+                    baseRevision = base.revision,
+                    resultRevision = if (confirmed) (save?.first ?: project.revision) else null,
+                    itemCount = maxOf(1, approval.approvedPillarIds.size),
+                    errorDetail = if (confirmed) null else "World Overview save could not be confirmed"
+                )
+            )
+            if (confirmed && _uiState.value.activeProject?.id == project.id) {
+                val targetScenario = (candidate ?: project).wizardState.freeformScenario
+                _uiState.update {
+                    it.copy(
+                        worldOverviewDraft = null,
+                        rawIdeaInput = if (openForgeAfter) targetScenario else it.rawIdeaInput,
+                        forgeStage = if (openForgeAfter) 0 else it.forgeStage
+                    )
+                }
+                if (openForgeAfter) setMainTab(MainWorkspaceTab.FORGE)
+            }
+            onResult(confirmed)
+        }
     }
 
     // --- Live Architect Co-Pilot & Prompt Studio ---
