@@ -2288,6 +2288,7 @@ fun LiveArchitectCoPilotDialog(
                             )
                         }
                     }
+                    }
                     DropdownMenu(
                         expanded = showSlashMenu,
                         onDismissRequest = { showSlashMenu = false }
