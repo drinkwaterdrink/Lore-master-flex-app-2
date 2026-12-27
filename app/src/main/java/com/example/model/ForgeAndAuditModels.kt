@@ -103,7 +103,8 @@ data class ConnectionProfile(
     val temperature: Float = 0.78f,
     val maxTokens: Int = 4096,
     val includeReasoning: Boolean = true,
-    val customModels: List<String> = emptyList()
+    val customModels: List<String> = emptyList(),
+    val sessionOnlyApiKey: Boolean = false
 ) {
     val provider: AiProviderType get() = providerType
     val maxOutputTokens: Int get() = maxTokens
@@ -116,8 +117,9 @@ data class ConnectionProfile(
     fun maskedKeyPreview(): String {
         val trimmed = apiKey.trim()
         if (trimmed.isEmpty()) return if (providerType == AiProviderType.BUILT_IN_GEMINI) "Managed by App" else "No Key Set"
-        if (trimmed.length <= 8) return "••••••••"
-        return "${trimmed.take(4)}••••${trimmed.takeLast(4)}"
+        val suffix = if (sessionOnlyApiKey) " (Session)" else ""
+        if (trimmed.length <= 8) return "••••••••$suffix"
+        return "${trimmed.take(4)}••••${trimmed.takeLast(4)}$suffix"
     }
 }
 

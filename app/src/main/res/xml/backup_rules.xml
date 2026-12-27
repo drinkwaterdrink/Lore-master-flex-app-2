@@ -7,4 +7,5 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="loremaster_profiles_prefs.xml"/>
+    <exclude domain="sharedpref" path="loremaster_byok_vault.xml"/>
 </full-backup-content>

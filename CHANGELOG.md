@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.52]
+
+### Added
+- **Android Keystore BYOK Credential Vault & Session-Only Keys (Roadmap Phase 1)**: Added `ByokCredentialVault` using native Android Keystore **AES-256-GCM** encryption (`loremaster_byok_vault`, excluded from both cloud backups and device-to-device transfers in `backup_rules.xml` and `data_extraction_rules.xml`). Existing plaintext keys migrate automatically on load and are only scrubbed after verifying encrypted decryption matches. Added a **Session-only key (keep in RAM only)** toggle in Connection Profiles for zero-disk-write sessions.
+- **Unit Tests**: Added `ByokCredentialVaultTest` covering encrypted persistence, session-only RAM clearing, and safe migration failure fallback.
+
+### Fixed
+- Fixed the `v1.0.51` compile error in `UniversalExporter.previewEntrySplit` (`entry.copy(content = ...)` instead of `STEntry(content = ...)` where `uid` is required).
+
 ## [1.0.51]
 
 ### Added

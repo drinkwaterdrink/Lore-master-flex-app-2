@@ -6,8 +6,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="loremaster_profiles_prefs.xml"/>
+        <exclude domain="sharedpref" path="loremaster_byok_vault.xml"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="loremaster_profiles_prefs.xml"/>
+        <exclude domain="sharedpref" path="loremaster_byok_vault.xml"/>
     </device-transfer>
 </data-extraction-rules>

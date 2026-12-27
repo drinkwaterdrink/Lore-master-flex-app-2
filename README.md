@@ -48,7 +48,7 @@ When you want AI assistance, configure one or more **Connection Profiles** under
 | **Google Gemini (Direct API Key)** | Direct REST calls to the Gemini API using your own API key—works cleanly in standalone APKs without Firebase. |
 | **Custom OpenAI-Compatible** | Point to any `/v1/chat/completions` endpoint (OpenAI, Together, Groq, DeepSeek, Ollama, LM Studio, vLLM, etc.) with custom base URL and model ID. |
 
-> **Privacy Note:** Your API keys are stored locally on your device and are transmitted **only** directly to the AI provider endpoint you configure.
+> **Privacy Note:** Saved API keys are encrypted locally on your device using **Android Keystore (AES-256-GCM)**, excluded from cloud backups and device-to-device transfers (`backup_rules.xml` & `data_extraction_rules.xml`), and transmitted **only** directly to the AI provider endpoint you configure. You can also toggle **Session-only key** to keep a key in RAM only until the app closes.
 
 ---
 

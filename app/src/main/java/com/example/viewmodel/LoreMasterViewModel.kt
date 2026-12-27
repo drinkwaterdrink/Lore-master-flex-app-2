@@ -23,6 +23,7 @@ import com.example.data.ExportValidationReport
 import com.example.data.LorebookAndCardCodec
 import com.example.data.ProjectSaveCoordinator
 import com.example.data.AssetRepository
+import com.example.data.ByokCredentialVault
 import com.example.data.ReviewReceiptRepository
 import com.example.data.UniverseDatabase
 import com.example.data.UniverseRepository
@@ -360,6 +361,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private val worldCheckpointStore = WorldCheckpointStore(File(application.filesDir, "world_checkpoints"))
     private val documentExportStore = DocumentExportStore(application.cacheDir.resolve("document-exports"))
     private val prefs = application.getSharedPreferences("loremaster_profiles_prefs", Context.MODE_PRIVATE)
+    private val credentialVault = ByokCredentialVault.createAndroid(application)
 
     private val _uiState = MutableStateFlow(LoreMasterUiState())
     val uiState: StateFlow<LoreMasterUiState> = _uiState.asStateFlow()
@@ -807,25 +809,38 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val rawJson = prefs.getString("profiles_json", null)
         val savedActiveId = prefs.getString("active_profile_id", "builtin-gemini-default") ?: "builtin-gemini-default"
         val loaded = mutableListOf<ConnectionProfile>()
+        var hadLegacyPlaintextKey = false
+        var allLegacyMigrated = true
         if (!rawJson.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(rawJson)
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "profile-$i")
                     val pType = runCatching {
                         AiProviderType.valueOf(o.optString("providerType", AiProviderType.BUILT_IN_GEMINI.name))
                     }.getOrDefault(AiProviderType.BUILT_IN_GEMINI)
+                    val sessionOnly = o.optBoolean("sessionOnlyApiKey", false)
+                    val legacyKey = o.optString("apiKey", "")
+                    if (legacyKey.isNotBlank()) {
+                        hadLegacyPlaintextKey = true
+                        if (!sessionOnly && !credentialVault.migrateLegacyPlaintextKey(id, legacyKey)) {
+                            allLegacyMigrated = false
+                        }
+                    }
+                    val resolvedKey = credentialVault.readKey(id).ifBlank { legacyKey }
                     loaded.add(
                         ConnectionProfile(
-                            id = o.optString("id", "profile-$i"),
+                            id = id,
                             name = o.optString("name", pType.label),
                             providerType = pType,
                             baseUrl = o.optString("baseUrl", pType.defaultBaseUrl),
-                            apiKey = o.optString("apiKey", ""),
+                            apiKey = resolvedKey,
                             modelId = o.optString("modelId", pType.defaultModel),
                             temperature = o.optDouble("temperature", 0.75).toFloat(),
                             maxTokens = o.optInt("maxTokens", 4096),
-                            includeReasoning = o.optBoolean("includeReasoning", true)
+                            includeReasoning = o.optBoolean("includeReasoning", true),
+                            sessionOnlyApiKey = sessionOnly
                         )
                     )
                 }
@@ -842,11 +857,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             rawActive
         }
+        if (hadLegacyPlaintextKey && allLegacyMigrated) {
+            persistConnectionProfiles(finalProfiles, activeProf.id)
+        }
         GeminiLoreService.activeProfile = activeProf
         _uiState.update {
             it.copy(
                 connectionProfiles = finalProfiles,
-                activeProfileId = activeProf.id
+                activeProfileId = activeProf.id,
+                errorBannerMessage = if (hadLegacyPlaintextKey && !allLegacyMigrated) {
+                    "Android Keystore could not encrypt one or more saved keys — existing key kept recoverable for this session."
+                } else it.errorBannerMessage
             )
         }
     }
@@ -854,17 +875,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private fun persistConnectionProfiles(profiles: List<ConnectionProfile>, activeId: String) {
         val arr = JSONArray()
         profiles.forEach { p ->
+            val savedOk = credentialVault.saveKey(p.id, p.apiKey, p.sessionOnlyApiKey)
+            val fallbackLegacy = if (!savedOk && !p.sessionOnlyApiKey) p.apiKey else ""
             arr.put(
                 JSONObject().apply {
                     put("id", p.id)
                     put("name", p.name)
                     put("providerType", p.providerType.name)
                     put("baseUrl", p.baseUrl)
-                    put("apiKey", p.apiKey)
+                    put("apiKey", fallbackLegacy)
                     put("modelId", p.modelId)
                     put("temperature", p.temperature.toDouble())
                     put("maxTokens", p.maxTokens)
                     put("includeReasoning", p.includeReasoning)
+                    put("sessionOnlyApiKey", p.sessionOnlyApiKey)
                 }
             )
         }
@@ -919,6 +943,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         val remaining = _uiState.value.connectionProfiles.filterNot { it.id == profileId }
             .ifEmpty { defaultConnectionProfiles() }
+        credentialVault.deleteKey(profileId)
         val nextActive = remaining.first()
         GeminiLoreService.activeProfile = nextActive
         persistConnectionProfiles(remaining, nextActive.id)

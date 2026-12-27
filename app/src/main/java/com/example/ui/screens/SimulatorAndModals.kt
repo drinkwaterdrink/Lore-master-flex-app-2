@@ -5217,6 +5217,32 @@ fun ConnectionProfilesModal(
                                         Text(if (showApiKey) "Hide" else "Show")
                                     }
                                 }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            editingProfile = editingProfile.copy(sessionOnlyApiKey = !editingProfile.sessionOnlyApiKey)
+                                        }
+                                        .padding(top = 2.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = editingProfile.sessionOnlyApiKey,
+                                        onCheckedChange = { editingProfile = editingProfile.copy(sessionOnlyApiKey = it) }
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Session-only key (keep in RAM only)",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Saved keys use Android Keystore AES-256-GCM encryption and are excluded from backups.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
 
                             // Model ID Input (with BringIntoView so soft keyboard never hides what user is typing)

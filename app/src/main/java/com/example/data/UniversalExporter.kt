@@ -291,8 +291,8 @@ object UniversalExporter {
         val part2Body = units.drop(idx).joinToString(sep).trim()
         if (part1Body.isBlank() || part2Body.isBlank()) return null
 
-        val part1Tokens = STEntry(content = part1Body).estimateTokens()
-        val part2Tokens = STEntry(content = part2Body).estimateTokens()
+        val part1Tokens = entry.copy(content = part1Body).estimateTokens()
+        val part2Tokens = entry.copy(content = part2Body).estimateTokens()
         val originalTokens = entry.estimateTokens()
         val note = if (preserveActivationRules) {
             "Preserves all triggers, selective logic, recursion guards, and placement. Both parts trigger on the same keys (${part1Tokens}t + ${part2Tokens}t); edit Part 2 keys if you want separate activation."
