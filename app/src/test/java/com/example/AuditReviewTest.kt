@@ -100,4 +100,21 @@ class AuditReviewTest {
         assertEquals(3, customObj.getInt("sticky"))
         assertEquals("deck", customObj.getString("group"))
     }
+
+    @Test fun parseAuditAiFixJsonHandlesStructuredEditAndPlainFallback() {
+        val entry = scenes.first().copy(key = listOf("old phrase", "citadel"), content = "Old intro text.")
+        val json = """{"verdict":"SUGGESTED_CHANGE","explanation":"Trim fluff.","revisedContent":"Tight text.","revisedKeys":["citadel"]}"""
+        val draft = com.example.ai.GeminiLoreService.parseAuditAiFixJson(entry, json, "Thought trace")
+        assertEquals("SUGGESTED_CHANGE", draft.verdict)
+        assertEquals("Trim fluff.", draft.explanation)
+        assertEquals("Tight text.", draft.revisedContent)
+        assertEquals(listOf("citadel"), draft.revisedKeys)
+        assertEquals("Thought trace", draft.reasoningText)
+
+        val fallback = com.example.ai.GeminiLoreService.parseAuditAiFixJson(entry, "Keep as written. Looks balanced.", "")
+        assertEquals("ADVICE", fallback.verdict)
+        assertNull(fallback.revisedContent)
+        assertNull(fallback.revisedKeys)
+        assertTrue(fallback.explanation.contains("Keep as written"))
+    }
 }

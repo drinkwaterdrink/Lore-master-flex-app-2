@@ -32,7 +32,9 @@ import com.example.domain.ActivationSimulatorEngine
 import com.example.domain.CrossRefAndAuditEngine
 import java.util.UUID
 import com.example.model.CustomForgeModule
+import com.example.model.AiPhaseStep
 import com.example.model.AiProviderType
+import com.example.model.AiTaskProgress
 import com.example.model.ArchitectActionType
 import com.example.model.ArchitectContextBuilder
 import com.example.model.ArchitectContextPreview
@@ -42,6 +44,7 @@ import com.example.model.ArchitectPersonaPreset
 import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
+import com.example.model.AuditAiFixDraft
 import com.example.model.AuditBookHealthSummary
 import com.example.model.AuditFixSafety
 import com.example.model.AuditOptions
@@ -51,6 +54,7 @@ import com.example.model.CanonIssue
 import com.example.model.CanonProfile
 import com.example.model.CardConceptType
 import com.example.model.CharacterCardV2
+import com.example.model.CustomQuickPrompt
 import com.example.model.DEFAULT_AI_AUDITOR_SYSTEM_PROMPT
 import com.example.model.DEFAULT_ARCHITECT_SYSTEM_INSTRUCTIONS
 import com.example.model.DEFAULT_BATCH_FORGER_SYSTEM_PROMPT
@@ -238,6 +242,8 @@ data class LoreMasterUiState(
     val selectedNanoGptFilter: NanoGptModelFilter = NanoGptModelFilter.SUBSCRIPTION_ONLY,
     val modelFetchStatusMessage: String? = null,
     val reasoningTelemetry: AiReasoningTelemetry = AiReasoningTelemetry(),
+    val aiTaskProgress: AiTaskProgress? = null,
+    val isFullReasoningConsoleOpen: Boolean = false,
     val isBusy: Boolean = false,
     val busyStepLabel: String = "",
     val statusBannerMessage: String? = null,
@@ -280,7 +286,7 @@ data class LoreMasterUiState(
     val architectMessages: List<ArchitectMessage> = listOf(
         ArchitectMessage(
             isUser = false,
-            text = "I am your Live World Architect. I have full visibility and diff-card control over your **Story Pillars**, **Premise & Locked Canon**, **AI Forge Config & Blueprints**, **Lorebook V2 Entries & Probability/Inclusion Group Mechanics**, **CHARX / CCV3 Character Cards**, and **Keyword / Recursion Audits**.\n\nAsk me to brainstorm story-specific pillars, design weighted event decks, expand trigger keywords, or edit any entry or card."
+            text = "Ready on your world. Ask a question, tap ✦ (or type /) for quick commands, or open ⚙ to customize prompts and text size."
         )
     ),
     // Undo / Redo availability
@@ -418,7 +424,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val savedCanonExpanderPrompt = prefs.getString("stage_prompt_canon_expander", null)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT.trimIndent()
         val savedFontSizeScale = prefs.getFloat("architect_font_size_scale", 1.08f)
-        val savedReasoningFontSizeScale = prefs.getFloat("architect_reasoning_font_size_scale", savedFontSizeScale)
+        val savedStartCollapsed = prefs.getBoolean("architect_start_reasoning_collapsed", true)
+        val savedAutoFollow = prefs.getBoolean("architect_auto_follow_reasoning", true)
+        val savedKeepAwake = prefs.getBoolean("architect_keep_screen_awake_ai", true)
+        val savedCustomQuickPrompts = deserializeCustomQuickPrompts(
+            prefs.getString("architect_custom_quick_prompts_json", null)
+        )
         val loadedPromptSettings = ArchitectPromptSettings(
             personaPreset = savedPreset,
             personaPrompt = savedPersonaPrompt,
@@ -426,7 +437,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             prefillText = savedPrefillText,
             prefillPlacement = savedPlacement,
             fontSizeScale = savedFontSizeScale,
-            reasoningFontSizeScale = savedReasoningFontSizeScale,
+            reasoningFontSizeScale = savedFontSizeScale,
+            startReasoningCollapsed = savedStartCollapsed,
+            autoFollowReasoning = savedAutoFollow,
+            keepScreenAwakeDuringAi = savedKeepAwake,
+            customQuickPrompts = savedCustomQuickPrompts,
             seedReaderPrompt = savedSeedReaderPrompt,
             blueprintArchitectPrompt = savedBlueprintArchitectPrompt,
             batchForgerPrompt = savedBatchForgerPrompt,
@@ -629,18 +644,102 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         return nextRevision to saveJob
     }
 
+    fun setFullReasoningConsoleOpen(open: Boolean) {
+        _uiState.update { it.copy(isFullReasoningConsoleOpen = open) }
+    }
+
     /**
-     * Cancels any active AI generation immediately when the user clicks the Cancel button.
+     * Cancels any active AI generation immediately when the user clicks Stop & Save / Cancel,
+     * preserving checkpoint progress when available so the user can resume later.
      */
     fun cancelActiveGeneration() {
+        val currentProgress = _uiState.value.aiTaskProgress
         activeAiJob?.cancel()
         activeAiJob = null
+        writingStudioJob?.cancel()
+        writingStudioJob = null
+        worldOverviewAiJob?.cancel()
+        worldOverviewAiJob = null
+        tableReadAiJob?.cancel()
+        tableReadAiJob = null
+        lorebookTableReadAiJob?.cancel()
+        lorebookTableReadAiJob = null
+        stopBackgroundAiTask()
         GeminiLoreService.endTelemetry()
+        val pausedProgress = currentProgress?.takeIf { it.canResume || it.taskKey == "AUDIT" || it.taskKey == "ORG" }?.copy(
+            isPaused = true,
+            canResume = true,
+            phaseSteps = currentProgress.phaseSteps.map { it.copy(active = false) }
+        )
         _uiState.update {
             it.copy(
                 isBusy = false,
+                isRunningWritingStudio = false,
+                isDraftingWorldOverview = false,
                 busyStepLabel = "",
-                statusBannerMessage = "AI generation cancelled by user."
+                aiTaskProgress = pausedProgress,
+                statusBannerMessage = if (pausedProgress != null) {
+                    "Paused & saved progress. Tap Resume anytime to continue."
+                } else {
+                    "AI generation cancelled by user."
+                }
+            )
+        }
+    }
+
+    fun resumeSavedAiCheckpoint() {
+        val progress = _uiState.value.aiTaskProgress ?: return
+        when (progress.taskKey) {
+            "AUDIT" -> runAiDeepAuditScan(retryFailed = true)
+            "ORG" -> suggestOrganization()
+            else -> _uiState.update { it.copy(aiTaskProgress = null) }
+        }
+    }
+
+    fun applyAuditAiFixDraft(draft: AuditAiFixDraft) {
+        val active = _uiState.value.activeProject ?: return
+        val entry = active.lorebook.entries.find { it.uid == draft.entryUid } ?: return
+        val updatedEntry = entry.copy(
+            content = draft.revisedContent ?: entry.content,
+            key = draft.revisedKeys ?: entry.key
+        )
+        if (updatedEntry == entry) {
+            _uiState.update { it.copy(statusBannerMessage = "No changes to apply for #${entry.uid}.") }
+            return
+        }
+        val updatedProject = active.copy(
+            lorebook = active.lorebook.copy(
+                entries = active.lorebook.entries.map { if (it.uid == entry.uid) updatedEntry else it }
+            )
+        )
+        val label = "AI Fix on #${entry.uid} ${entry.comment}"
+        val save = commitProjectMutation(updatedProject, "Applied $label (Undo available)", immediatePersist = true)
+        if (save != null) {
+            pushAuditUndoSnapshot(active, label)
+            recordCommitReceiptWhenConfirmed(
+                worldId = active.id,
+                baseRevision = active.revision,
+                save = save,
+                origin = ReviewOrigin.AUDIT,
+                summary = label,
+                targetIds = listOf(entry.uid.toString()),
+                itemCount = 1
+            )
+            val diffText = buildString {
+                if (draft.revisedKeys != null) {
+                    appendLine("Keys: ${draft.originalKeys.joinToString(", ")} → ${draft.revisedKeys.joinToString(", ")}")
+                }
+                if (draft.revisedContent != null) {
+                    appendLine("Before: ${draft.originalContent.take(180).replace("\n", " ")}")
+                    append("After: ${draft.revisedContent.take(180).replace("\n", " ")}")
+                }
+            }
+            recordAiActionInArchitectHistory(
+                projectId = active.id,
+                actionTitle = "Applied Audit AI Fix · #${entry.uid}",
+                responseSummary = draft.explanation,
+                reasoningText = draft.reasoningText,
+                diffSummary = diffText
             )
         }
     }
@@ -3678,7 +3777,26 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             startBackgroundAiTask("AI Folder Organization", "Preparing folder review…")
-            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing folder review…", errorBannerMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "Preparing folder review…",
+                    errorBannerMessage = null,
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "ORG",
+                        title = "Suggest Folders",
+                        phaseIndex = 0,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Analyze", completed = false, active = true),
+                            AiPhaseStep("Preview", completed = false, active = false)
+                        ),
+                        rangeLabel = "Preparing batches…",
+                        progressFraction = 0.05f,
+                        canResume = true
+                    )
+                )
+            }
             try {
                 val batches = withContext(Dispatchers.Default) {
                     val entries = project.lorebook.entries
@@ -3687,14 +3805,38 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         !it.isSectionDivider() && it.content.isNotBlank() && counts[it.uid] == 1
                     })
                 }
+                val totalEligible = batches.sumOf { it.size }
                 val suggestions = mutableListOf<FolderSuggestion>()
                 val reasoningTraces = mutableListOf<String>()
                 var incomplete = 0
                 var reviewed = 0
                 for ((index, batch) in batches.withIndex()) {
                     if (!isCurrent()) return@launch
-                    val stepLabel = "Suggest folders · ${index + 1} of ${batches.size}"
-                    _uiState.update { it.copy(busyStepLabel = stepLabel) }
+                    val startNum = reviewed + 1
+                    val endNum = (reviewed + batch.size).coerceAtMost(totalEligible)
+                    val stepLabel = "Entries $startNum–$endNum of $totalEligible · Batch ${index + 1}/${batches.size}"
+                    val frac = if (batches.isEmpty()) 1f else (index.toFloat() / batches.size.toFloat()).coerceIn(0.05f, 0.95f)
+                    _uiState.update {
+                        it.copy(
+                            busyStepLabel = stepLabel,
+                            aiTaskProgress = AiTaskProgress(
+                                taskKey = "ORG",
+                                title = "Suggest Folders",
+                                phaseIndex = 0,
+                                totalPhases = 2,
+                                phaseSteps = listOf(
+                                    AiPhaseStep("Analyze", completed = false, active = true),
+                                    AiPhaseStep("Preview", completed = false, active = false)
+                                ),
+                                rangeLabel = stepLabel,
+                                progressFraction = frac,
+                                completedUnits = reviewed,
+                                totalUnits = totalEligible,
+                                canResume = true,
+                                foundCountLabel = "${suggestions.size} moves"
+                            )
+                        )
+                    }
                     updateBackgroundAiTask("AI Folder Organization", stepLabel)
                     try {
                         suggestions.addAll(GeminiLoreService.suggestLorebookFolders(profile, batch))
@@ -3713,15 +3855,35 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
                 if (isCurrent()) {
-                    val review = OrganizationReview(project, suggestions.toList(), reviewed, batches.sumOf { it.size }, incomplete)
-                    _uiState.update { it.copy(organizationReview = review) }
+                    val review = OrganizationReview(project, suggestions.toList(), reviewed, totalEligible, incomplete)
+                    _uiState.update {
+                        it.copy(
+                            organizationReview = review,
+                            aiTaskProgress = AiTaskProgress(
+                                taskKey = "ORG",
+                                title = "Suggest Folders",
+                                phaseIndex = 1,
+                                totalPhases = 2,
+                                phaseSteps = listOf(
+                                    AiPhaseStep("Analyze", completed = true, active = false),
+                                    AiPhaseStep("Preview", completed = true, active = false)
+                                ),
+                                rangeLabel = "Reviewed $reviewed of $totalEligible entries",
+                                progressFraction = 1f,
+                                completedUnits = reviewed,
+                                totalUnits = totalEligible,
+                                canResume = false,
+                                foundCountLabel = "${suggestions.size} moves"
+                            )
+                        )
+                    }
                     val diffLines = suggestions.take(15).joinToString("\n") { s ->
                         "• #${s.entry.uid} ${s.entry.comment}: '${s.entry.folder.ifBlank { "(root)" }}' → '${s.folder.label}'"
                     } + if (suggestions.size > 15) "\n…and ${suggestions.size - 15} more" else ""
                     recordAiActionInArchitectHistory(
                         projectId = project.id,
                         actionTitle = "AI Suggest Organization",
-                        responseSummary = "Reviewed $reviewed of ${batches.sumOf { it.size }} entries · ${suggestions.size} folder suggestion(s)" +
+                        responseSummary = "Reviewed $reviewed of $totalEligible entries · ${suggestions.size} folder suggestion(s)" +
                             if (incomplete > 0) " ($incomplete incomplete batch(es))" else "",
                         reasoningText = reasoningTraces.joinToString("\n\n"),
                         diffSummary = diffLines
@@ -3784,33 +3946,80 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             startBackgroundAiTask("AI Deep Audit", "Preparing review…")
-            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing review…", errorBannerMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "Preparing review…",
+                    errorBannerMessage = null,
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "AUDIT",
+                        title = "AI Deep Audit",
+                        phaseIndex = 0,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Scan", completed = false, active = true),
+                            AiPhaseStep("Compare", completed = false, active = false)
+                        ),
+                        rangeLabel = "Preparing batches…",
+                        progressFraction = 0.04f,
+                        canResume = true
+                    )
+                )
+            }
+            val eligible = active.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
+            val primary = withContext(Dispatchers.Default) { AuditReview.batches(eligible) }
+            val comparisons = withContext(Dispatchers.Default) { AuditReview.comparisons(primary) }
+            val batches = primary + comparisons
+            val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
+            val failed = mutableSetOf<Int>()
+            val findings = previous?.issues.orEmpty().toMutableList()
+            val reasoningTraces = mutableListOf<String>()
+            val totalBatchCount = batches.size.coerceAtLeast(1)
+            fun isCurrent(): Boolean {
+                val current = _uiState.value
+                return current.activeProject == active && current.auditProfile == profile &&
+                    current.activeConnectionProfile == provider && !current.useMockAiMode
+            }
+            fun updateAuditProgress(phaseIdx: Int, rangeLabel: String, doneCount: Int, totalCount: Int, flagsCount: Int) {
+                val frac = if (totalCount == 0) 1f else (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0.04f, 0.99f)
+                val steps = listOf(
+                    AiPhaseStep("Scan", completed = phaseIdx > 0, active = phaseIdx == 0),
+                    AiPhaseStep("Compare", completed = false, active = phaseIdx == 1)
+                )
+                _uiState.update {
+                    it.copy(
+                        busyStepLabel = rangeLabel,
+                        aiTaskProgress = AiTaskProgress(
+                            taskKey = "AUDIT",
+                            title = "AI Deep Audit",
+                            phaseIndex = phaseIdx,
+                            totalPhases = if (comparisons.isNotEmpty()) 2 else 1,
+                            phaseSteps = if (comparisons.isNotEmpty()) steps else listOf(steps.first()),
+                            rangeLabel = rangeLabel,
+                            progressFraction = frac,
+                            completedUnits = doneCount,
+                            totalUnits = totalCount,
+                            canResume = true,
+                            foundCountLabel = "$flagsCount flags"
+                        )
+                    )
+                }
+                updateBackgroundAiTask("AI Deep Audit", rangeLabel)
+            }
+            val pendingIndices = batches.indices.filter { number ->
+                previous == null || number in previous.failedBatches
+            }
+            val completedBatches = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
             try {
-                val eligible = active.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
-                val primary = withContext(Dispatchers.Default) { AuditReview.batches(eligible) }
-                val comparisons = withContext(Dispatchers.Default) { AuditReview.comparisons(primary) }
-                val batches = primary + comparisons
-                val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
-                val failed = mutableSetOf<Int>()
-                val findings = previous?.issues.orEmpty().toMutableList()
-                val reasoningTraces = mutableListOf<String>()
-                fun isCurrent(): Boolean {
-                    val current = _uiState.value
-                    return current.activeProject == active && current.auditProfile == profile &&
-                        current.activeConnectionProfile == provider && !current.useMockAiMode
-                }
-
-                val pendingIndices = batches.indices.filter { number ->
-                    previous == null || number in previous.failedBatches
-                }
                 var fastFail = false
                 if (pendingIndices.isNotEmpty() && previous == null && pendingIndices.first() == 0) {
                     if (!isCurrent()) return@launch
-                    val label = "Review entries · 1 of ${primary.size}"
-                    _uiState.update { it.copy(busyStepLabel = label) }
-                    updateBackgroundAiTask("AI Deep Audit", label)
+                    val endIdx = batches[0].size.coerceAtMost(eligible.size)
+                    val label = "Phase 1/${if (comparisons.isNotEmpty()) 2 else 1} · Entries 1–$endIdx of ${eligible.size} · Batch 1/${primary.size}"
+                    updateAuditProgress(0, label, 0, totalBatchCount, findings.size)
                     try {
                         findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batches[0], index, AuditPhase.ENTRY_REVIEW))
+                        completedBatches.add(0)
                         GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
                             reasoningTraces.add("--- Batch 1/${batches.size} ---\n$it")
                         }
@@ -3835,15 +4044,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                     val entryReview = number < primary.size
                                     val phase = if (entryReview) AuditPhase.ENTRY_REVIEW else AuditPhase.COMPARISON
                                     val doneNow = completedCount.incrementAndGet()
+                                    val phaseCount = if (comparisons.isNotEmpty()) 2 else 1
                                     val label = if (entryReview) {
-                                        "Review entries · batch ${number + 1}/${primary.size} ($doneNow/$totalPending)"
+                                        val before = (0 until number).sumOf { primary[it].size }
+                                        val startNum = (before + 1).coerceAtMost(eligible.size)
+                                        val endNum = (before + primary[number].size).coerceAtMost(eligible.size)
+                                        "Phase 1/$phaseCount · Entries $startNum–$endNum of ${eligible.size} · Batch ${number + 1}/${primary.size}"
                                     } else {
-                                        "Compare entries · batch ${number - primary.size + 1}/${comparisons.size} ($doneNow/$totalPending)"
+                                        "Phase 2/$phaseCount · Cross-Check ${number - primary.size + 1}/${comparisons.size}"
                                     }
-                                    _uiState.update { it.copy(busyStepLabel = label) }
-                                    updateBackgroundAiTask("AI Deep Audit", label)
+                                    updateAuditProgress(if (entryReview) 0 else 1, label, doneNow, totalPending.coerceAtLeast(1), findings.size)
                                     try {
                                         val batchIssues = GeminiLoreService.reviewAuditBatch(active, profile, batches[number], index, phase)
+                                        completedBatches.add(number)
                                         val trace = GeminiLoreService.currentReasoningSnapshot()
                                         Triple(number, batchIssues, trace)
                                     } catch (cancelled: CancellationException) {
@@ -3873,8 +4086,28 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val skipped = active.lorebook.entries.size - eligible.size
                 val summary = "${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${dedupedFindings.size} AI suggestions" +
                     if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry."
-                _uiState.update { it.copy(auditReport = AuditReport(active, profile, state.activeProfileId,
-                    dedupedFindings, failed, summary)) }
+                saveAuditCheckpoint(active.id, profile, failed, summary)
+                _uiState.update {
+                    it.copy(
+                        auditReport = AuditReport(active, profile, state.activeProfileId, dedupedFindings, failed, summary),
+                        aiTaskProgress = if (failed.isEmpty()) null else AiTaskProgress(
+                            taskKey = "AUDIT",
+                            title = "AI Deep Audit",
+                            phaseIndex = 1,
+                            totalPhases = if (comparisons.isNotEmpty()) 2 else 1,
+                            phaseSteps = listOf(
+                                AiPhaseStep("Scan", completed = failed.none { it < primary.size }, active = false),
+                                AiPhaseStep("Compare", completed = failed.none { it >= primary.size }, active = false)
+                            ),
+                            rangeLabel = "$reviewed of ${eligible.size} reviewed · ${failed.size} remaining",
+                            progressFraction = if (eligible.isEmpty()) 1f else (reviewed.toFloat() / eligible.size.toFloat()).coerceIn(0f, 0.99f),
+                            isPaused = true,
+                            canResume = true,
+                            resumeLabel = "Resume (${failed.size} left)",
+                            foundCountLabel = "${dedupedFindings.size} flags"
+                        )
+                    )
+                }
 
                 val diffSummary = if (dedupedFindings.isEmpty()) {
                     "No issues flagged."
@@ -3890,6 +4123,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     reasoningText = reasoningTraces.joinToString("\n\n"),
                     diffSummary = diffSummary
                 )
+            } catch (cancelled: CancellationException) {
+                val remainingFailed = pendingIndices.filterNot { it in completedBatches }.toSet()
+                val dedupedFindings = findings.distinctBy { finding -> finding.stableDismissKey }
+                val reviewed = eligible.size - remainingFailed.filter { it < primary.size }.sumOf { batches[it].size }
+                val summary = "${provider.providerType.shortTag} · Paused at $reviewed of ${eligible.size} entries · ${dedupedFindings.size} AI suggestions saved"
+                if (remainingFailed.isNotEmpty()) {
+                    saveAuditCheckpoint(active.id, profile, remainingFailed, summary)
+                    _uiState.update {
+                        it.copy(
+                            auditReport = AuditReport(active, profile, state.activeProfileId, dedupedFindings, remainingFailed, summary)
+                        )
+                    }
+                }
+                throw cancelled
             } finally {
                 stopBackgroundAiTask()
                 if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
@@ -4542,12 +4789,65 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         prefs.edit().putString("architect_history_world_$projectId", arr.toString()).apply()
     }
 
+    private fun serializeCustomQuickPrompts(list: List<CustomQuickPrompt>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("slashCommand", item.slashCommand)
+                    put("label", item.label)
+                    put("promptTemplate", item.promptTemplate)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun deserializeCustomQuickPrompts(raw: String?): List<CustomQuickPrompt> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val cmd = obj.optString("slashCommand").trim()
+                    val template = obj.optString("promptTemplate").trim()
+                    if (cmd.isNotEmpty() && template.isNotEmpty()) {
+                        add(
+                            CustomQuickPrompt(
+                                id = obj.optString("id", UUID.randomUUID().toString()),
+                                slashCommand = if (cmd.startsWith("/")) cmd else "/$cmd",
+                                label = obj.optString("label", cmd).trim(),
+                                promptTemplate = template
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAuditCheckpoint(worldId: String, profile: AuditRuntimeProfile, failedBatches: Set<Int>, summary: String) {
+        if (failedBatches.isEmpty()) {
+            prefs.edit().remove("audit_checkpoint_$worldId").apply()
+            return
+        }
+        val obj = JSONObject().apply {
+            put("profile", profile.name)
+            put("summary", summary)
+            put("failed", JSONArray(failedBatches.sorted()))
+            put("savedAt", System.currentTimeMillis())
+        }
+        prefs.edit().putString("audit_checkpoint_$worldId", obj.toString()).apply()
+    }
+
     private fun loadWorldArchitectHistory(projectId: String): List<ArchitectMessage> {
         val raw = prefs.getString("architect_history_world_$projectId", null)
         val defaultMsg = listOf(
             ArchitectMessage(
                 isUser = false,
-                text = "I am your Live World Architect. I have full visibility and diff-card control over your **Story Pillars**, **Premise & Locked Canon**, **AI Forge Config & Blueprints**, **Lorebook V2 Entries & Probability/Inclusion Group Mechanics**, **CHARX / CCV3 Character Cards**, and **Keyword / Recursion Audits**.\n\nAsk me to brainstorm story-specific pillars, design weighted event decks, expand trigger keywords, or edit any entry or card."
+                text = "Ready on your world. Ask a question, tap ✦ (or type /) for quick commands, or open ⚙ to customize prompts and text size."
             )
         )
         if (raw.isNullOrBlank()) return defaultMsg
@@ -4666,27 +4966,32 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateArchitectPromptSettings(settings: ArchitectPromptSettings) {
-        GeminiLoreService.activePromptSettings = settings
+        val unified = settings.copy(reasoningFontSizeScale = settings.fontSizeScale)
+        GeminiLoreService.activePromptSettings = unified
         prefs.edit()
-            .putString("architect_persona_preset_v2", settings.personaPreset.name)
-            .putString("architect_persona_prompt_v2", settings.personaPrompt)
-            .putString("architect_system_instructions_v2", settings.systemPromptInstructions)
-            .putString("architect_prefill_text", settings.prefillText)
-            .putString("architect_prefill_placement", settings.prefillPlacement.name)
-            .putFloat("architect_font_size_scale", settings.fontSizeScale)
-            .putFloat("architect_reasoning_font_size_scale", settings.reasoningFontSizeScale)
-            .putString("stage_prompt_seed_reader", settings.seedReaderPrompt)
-            .putString("stage_prompt_blueprint_architect", settings.blueprintArchitectPrompt)
-            .putString("stage_prompt_batch_forger", settings.batchForgerPrompt)
-            .putString("stage_prompt_ai_auditor", settings.aiAuditorPrompt)
-            .putString("stage_prompt_canon_expander", settings.canonExpanderPrompt)
-            .putString("architect_saved_persona_templates_json", serializeSavedPromptTemplates(settings.savedPersonaTemplates))
-            .putString("architect_saved_system_templates_json", serializeSavedPromptTemplates(settings.savedSystemTemplates))
+            .putString("architect_persona_preset_v2", unified.personaPreset.name)
+            .putString("architect_persona_prompt_v2", unified.personaPrompt)
+            .putString("architect_system_instructions_v2", unified.systemPromptInstructions)
+            .putString("architect_prefill_text", unified.prefillText)
+            .putString("architect_prefill_placement", unified.prefillPlacement.name)
+            .putFloat("architect_font_size_scale", unified.fontSizeScale)
+            .putFloat("architect_reasoning_font_size_scale", unified.fontSizeScale)
+            .putBoolean("architect_start_reasoning_collapsed", unified.startReasoningCollapsed)
+            .putBoolean("architect_auto_follow_reasoning", unified.autoFollowReasoning)
+            .putBoolean("architect_keep_screen_awake_ai", unified.keepScreenAwakeDuringAi)
+            .putString("architect_custom_quick_prompts_json", serializeCustomQuickPrompts(unified.customQuickPrompts))
+            .putString("stage_prompt_seed_reader", unified.seedReaderPrompt)
+            .putString("stage_prompt_blueprint_architect", unified.blueprintArchitectPrompt)
+            .putString("stage_prompt_batch_forger", unified.batchForgerPrompt)
+            .putString("stage_prompt_ai_auditor", unified.aiAuditorPrompt)
+            .putString("stage_prompt_canon_expander", unified.canonExpanderPrompt)
+            .putString("architect_saved_persona_templates_json", serializeSavedPromptTemplates(unified.savedPersonaTemplates))
+            .putString("architect_saved_system_templates_json", serializeSavedPromptTemplates(unified.savedSystemTemplates))
             .apply()
         _uiState.update {
             it.copy(
-                architectPromptSettings = settings,
-                statusBannerMessage = "Saved Architect & Stage System Prompt settings."
+                architectPromptSettings = unified,
+                statusBannerMessage = "Saved Agent Settings."
             )
         }
     }
@@ -4711,7 +5016,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val defaultMsg = listOf(
             ArchitectMessage(
                 isUser = false,
-                text = "Architect session cleared. Ask me to design Story Pillars, lock canon, configure Inclusion Groups, audit triggers, or edit entries and cards."
+                text = "Ready on your world. Ask a question, tap ✦ (or type /) for quick commands, or open ⚙ to customize prompts and text size."
             )
         )
         prefs.edit().remove("architect_history_world_$activeProjId").apply()

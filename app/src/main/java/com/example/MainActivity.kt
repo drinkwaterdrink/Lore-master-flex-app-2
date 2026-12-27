@@ -109,10 +109,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.data.LorebookAndCardCodec
+import com.example.ui.components.DockedTelemetryBar
+import com.example.ui.components.FullReasoningConsoleDialog
 import com.example.ui.screens.ActivationSimulatorScreen
 import com.example.ui.screens.CanonAndGraphScreen
 import com.example.ui.screens.CanonExpanderScreen
@@ -525,9 +529,61 @@ fun LoreMasterFlexApp(
                                 )
                             }
                         }
+
+                        // Floating app-wide minimized reasoning & progress bar when browsing other stations
+                        val showFloatingHud = (uiState.isBusy || uiState.aiTaskProgress?.isPaused == true || uiState.aiTaskProgress?.canResume == true) &&
+                            !uiState.isArchitectOpen &&
+                            !isWorldsOpen
+                        if (showFloatingHud) {
+                            DockedTelemetryBar(
+                                telemetry = uiState.reasoningTelemetry,
+                                progress = uiState.aiTaskProgress,
+                                textScale = uiState.architectPromptSettings.fontSizeScale,
+                                defaultCollapsed = true,
+                                autoFollowDefault = uiState.architectPromptSettings.autoFollowReasoning,
+                                onOpenFullConsole = { viewModel.setFullReasoningConsoleOpen(true) },
+                                onStopOrResume = {
+                                    if (uiState.aiTaskProgress?.isPaused == true) {
+                                        viewModel.resumeSavedAiCheckpoint()
+                                    } else {
+                                        viewModel.cancelActiveGeneration()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // Keep screen awake during active AI runs when enabled in Agent Settings
+        val rootView = LocalView.current
+        DisposableEffect(uiState.isBusy, uiState.architectPromptSettings.keepScreenAwakeDuringAi) {
+            val prev = rootView.keepScreenOn
+            if (uiState.isBusy && uiState.architectPromptSettings.keepScreenAwakeDuringAi) {
+                rootView.keepScreenOn = true
+            }
+            onDispose { rootView.keepScreenOn = prev }
+        }
+
+        if (uiState.isFullReasoningConsoleOpen) {
+            FullReasoningConsoleDialog(
+                telemetry = uiState.reasoningTelemetry,
+                progress = uiState.aiTaskProgress,
+                textScale = uiState.architectPromptSettings.fontSizeScale,
+                autoFollowDefault = uiState.architectPromptSettings.autoFollowReasoning,
+                onDismiss = { viewModel.setFullReasoningConsoleOpen(false) },
+                onStopOrResume = {
+                    if (uiState.aiTaskProgress?.isPaused == true) {
+                        viewModel.resumeSavedAiCheckpoint()
+                    } else {
+                        viewModel.cancelActiveGeneration()
+                    }
+                }
+            )
         }
 
         if (uiState.isArchitectOpen || (!isWorldsOpen && uiState.activeTab == MainWorkspaceTab.ARCHITECT)) {

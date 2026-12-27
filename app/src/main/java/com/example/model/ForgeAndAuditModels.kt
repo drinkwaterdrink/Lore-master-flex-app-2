@@ -1338,6 +1338,47 @@ CRITICAL EXPANSION RULES:
    - Supply 3–6 specific, non-parenthetical 1–3 word `primaryKeys` and 2–3 `secondaryKeys` linking the new entry to existing canon entities.
 """
 
+data class CustomQuickPrompt(
+    val id: String = UUID.randomUUID().toString(),
+    val slashCommand: String,
+    val label: String,
+    val promptTemplate: String
+)
+
+data class AiPhaseStep(
+    val label: String,
+    val completed: Boolean = false,
+    val active: Boolean = false
+)
+
+data class AiTaskProgress(
+    val taskKey: String = "",
+    val title: String = "",
+    val phaseIndex: Int = 0,
+    val totalPhases: Int = 1,
+    val phaseSteps: List<AiPhaseStep> = emptyList(),
+    val rangeLabel: String = "",
+    val progressFraction: Float = 0f,
+    val completedUnits: Int = 0,
+    val totalUnits: Int = 0,
+    val isPaused: Boolean = false,
+    val canResume: Boolean = false,
+    val resumeLabel: String = "",
+    val foundCountLabel: String = ""
+)
+
+data class AuditAiFixDraft(
+    val entryUid: Int,
+    val entryTitle: String,
+    val verdict: String,
+    val explanation: String,
+    val originalContent: String,
+    val revisedContent: String?,
+    val originalKeys: List<String>,
+    val revisedKeys: List<String>?,
+    val reasoningText: String
+)
+
 data class ArchitectPromptSettings(
     val personaPreset: ArchitectPersonaPreset = ArchitectPersonaPreset.WORLDBUILDER_ENGINEER,
     val personaPrompt: String = ArchitectPersonaPreset.WORLDBUILDER_ENGINEER.defaultPersonaPrompt,
@@ -1349,6 +1390,10 @@ data class ArchitectPromptSettings(
     val fontSizeScale: Float = 1.08f,
     val reasoningFontSizeScale: Float = 1.08f,
     val showDiffExplanation: Boolean = true,
+    val startReasoningCollapsed: Boolean = true,
+    val autoFollowReasoning: Boolean = true,
+    val keepScreenAwakeDuringAi: Boolean = true,
+    val customQuickPrompts: List<CustomQuickPrompt> = emptyList(),
     val seedReaderPrompt: String = DEFAULT_SEED_READER_SYSTEM_PROMPT.trimIndent(),
     val blueprintArchitectPrompt: String = DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT.trimIndent(),
     val batchForgerPrompt: String = DEFAULT_BATCH_FORGER_SYSTEM_PROMPT.trimIndent(),

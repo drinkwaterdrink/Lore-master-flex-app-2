@@ -202,11 +202,39 @@ fun CanonAndGraphScreen(
     var greetingTest by remember(project, uiState.auditProfile) { mutableStateOf(false) }
     if (auditQuestion != null || greetingTest) {
         androidx.compose.runtime.key(project, uiState.auditProfile, uiState.activeProfileId, uiState.useMockAiMode) {
-            AuditConsultation(project, uiState.auditProfile, auditQuestion,
-                uiState.activeConnectionProfile.providerType.shortTag, uiState.useMockAiMode, uiState.isBusy) {
-                auditQuestion = null
-                greetingTest = false
-            }
+            AuditConsultation(
+                project = project,
+                profile = uiState.auditProfile,
+                question = auditQuestion,
+                provider = uiState.activeConnectionProfile.providerType.shortTag,
+                offline = uiState.useMockAiMode,
+                busy = uiState.isBusy,
+                textScale = uiState.architectPromptSettings.fontSizeScale,
+                autoFollowDefault = uiState.architectPromptSettings.autoFollowReasoning,
+                onApplyDraft = { draft ->
+                    viewModel.applyAuditAiFixDraft(draft)
+                    auditQuestion = null
+                    greetingTest = false
+                },
+                onOpenEntry = { uid ->
+                    auditQuestion = null
+                    greetingTest = false
+                    viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                    viewModel.selectEntry(uid)
+                    viewModel.openEntryFullScreenEditor(uid)
+                },
+                onChatInArchitect = { promptText ->
+                    auditQuestion = null
+                    greetingTest = false
+                    viewModel.setArchitectOpen(true)
+                    viewModel.sendArchitectPrompt(promptText)
+                },
+                close = {
+                    auditQuestion = null
+                    greetingTest = false
+                }
+            )
         }
     }
     val recursionAlerts = uiState.recursionAlerts
@@ -402,16 +430,16 @@ fun CanonAndGraphScreen(
                 onDismissIssue = viewModel::dismissAuditIssue,
                 onClearDismissed = viewModel::clearDismissedAuditIssues,
                 onOpenEntryInCodex = { uid ->
-                    viewModel.selectEntry(uid)
-                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
-                    viewModel.openEntryFullScreenEditor(uid)
                     viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                    viewModel.selectEntry(uid)
+                    viewModel.openEntryFullScreenEditor(uid)
                 },
                 onOpenCardInCodex = { cardId ->
-                    viewModel.selectCharacterCard(cardId)
-                    viewModel.setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
-                    viewModel.openCardFullScreenEditor(cardId)
                     viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
+                    viewModel.selectCharacterCard(cardId)
+                    viewModel.openCardFullScreenEditor(cardId)
                 },
                 onOpenReviewDialog = { dialogState ->
                     activeReviewDialog = dialogState
@@ -429,10 +457,10 @@ fun CanonAndGraphScreen(
                 recursionAlerts = recursionAlerts,
                 onTogglePreventRecursion = viewModel::toggleEntryPreventRecursion,
                 onInspectEntry = { uid ->
-                    viewModel.selectEntry(uid)
-                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
-                    viewModel.openEntryFullScreenEditor(uid)
                     viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                    viewModel.selectEntry(uid)
+                    viewModel.openEntryFullScreenEditor(uid)
                 },
                 onInspectCard = { cardId ->
                     viewModel.selectCharacterCard(cardId)
@@ -652,15 +680,15 @@ fun CanonAndGraphScreen(
             onOpenInCodex = {
                 activeReviewDialog = null
                 if (reviewState.entryUidToOpen != null) {
-                    viewModel.selectEntry(reviewState.entryUidToOpen)
+                    viewModel.setMainTab(MainWorkspaceTab.STUDIO)
                     viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                    viewModel.selectEntry(reviewState.entryUidToOpen)
                     viewModel.openEntryFullScreenEditor(reviewState.entryUidToOpen)
-                    viewModel.setMainTab(MainWorkspaceTab.STUDIO)
                 } else if (reviewState.cardIdToOpen != null) {
-                    viewModel.selectCharacterCard(reviewState.cardIdToOpen)
-                    viewModel.setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
-                    viewModel.openCardFullScreenEditor(reviewState.cardIdToOpen)
                     viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
+                    viewModel.selectCharacterCard(reviewState.cardIdToOpen)
+                    viewModel.openCardFullScreenEditor(reviewState.cardIdToOpen)
                 }
             },
             onConfirmApply = {

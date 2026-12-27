@@ -82,5 +82,9 @@ class ArchitectContextTest {
     fun reasoningFontSizeMatchesAgentTextSizeByDefault() {
         val defaults = ArchitectPromptSettings()
         assertTrue(kotlin.math.abs(defaults.reasoningFontSizeScale - defaults.fontSizeScale) < 0.001f)
+        assertTrue(defaults.startReasoningCollapsed)
+        assertTrue(defaults.autoFollowReasoning)
+        assertTrue(defaults.keepScreenAwakeDuringAi)
+        assertTrue(defaults.customQuickPrompts.isEmpty())
     }
 }

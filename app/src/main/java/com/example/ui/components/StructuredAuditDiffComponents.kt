@@ -1354,14 +1354,18 @@ private fun CleanAuditIssueCard(
                             ) {
                                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
-                                Text("Open in Codex", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = row.entryUidToOpen?.let { "Open #$it" } ?: "Open in Codex",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                             }
                         }
                     }
                 }
 
                 if (row.fixSafety == AuditFixSafety.ADVISORY && row.entryUidToOpen != null) {
-                    TextButton(onClick = onAskAudit) { Text("Ask AI") }
+                    TextButton(onClick = onAskAudit) { Text("Draft AI Fix") }
                 }
                 if (row.fixSafety != AuditFixSafety.ADVISORY) {
                     TextButton(onClick = { showInlinePreview = !showInlinePreview }) {

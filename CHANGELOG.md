@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.39]
+
+### Added
+- **Precision Instrument HUD Redesign (Direction B)**:
+  - Default-collapsed 2-line **DockedTelemetryBar** attached above World Architect chat AND floating above the bottom station bar when browsing other stations — showing phase, entry range, `%`, tokens, `tok/s`, elapsed time, chunk heartbeat pulse, `[⤢]` Full Reasoning Console icon, and `[■]/[▶]` Stop & Save / Resume buttons.
+  - **MultiPhaseProgressBar**: Dynamically renders any number of phases with glowing milestone nodes, spring-animated segments, and a flowing sheen shimmer while streaming.
+  - **Spiced-Up Reasoning Console** (`FullReasoningConsoleDialog` + inline `ReasoningThoughtViewer`): Structured thought cards with `#UID` highlighting and live blinking cursor, **`Cards` / `Raw` toggle**, free manual scrolling that automatically pauses auto-follow with a **`↓ Latest`** pill, soft fade masks, and animated checkmark Copy with haptics.
+  - **Persistent Audit Checkpoints**: Stopping early saves progress on disk per world so you can resume right from the remaining batches later.
+  - **Header `Scope ▾` Pill & Tucked `✦` / `/` Quick Commands**: Moved `World / Entry / Card / Picked` + *View exact context* into a clean header dropdown pill, and tucked built-in + custom `/commands` behind the `✦` button inside the composer.
+  - **Unified Agent Settings**: Consolidated into one **Agent & Reasoning Text Size** slider (`85%–145%`), plus toggles for *Start reasoning collapsed*, *Auto-follow live stream*, *Keep screen awake during AI*, and a **Custom Quick Commands** builder.
+  - **Draft AI Fix Workflow**: Upgraded Audit's `Ask AI` modal to **Draft AI Fix** with verdict badge, token delta (`before → after tok`), Before → After diff preview, structured reasoning viewer, **`Apply AI Fix`** (with Undo & Review Receipt), **`Open #UID`**, and **`Ask Architect`**.
+
+### Fixed
+- Fixed **Open in Codex** from Audit/Trace jumping to the top of the list instead of opening the exact entry (`setMainTab` now runs before `openEntryFullScreenEditor` / `openCardFullScreenEditor`).
+- Shortened the World Architect opening message to a crisp 2-line greeting with zero raw markdown asterisks.
+
 ## [1.0.38]
 
 ### Fixed

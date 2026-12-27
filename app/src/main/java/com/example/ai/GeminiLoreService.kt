@@ -4505,6 +4505,74 @@ ${wizard.conflict}
         return extractThinkBlocksAndClean(response).trim().also { require(it.isNotBlank()) }
     }
 
+    internal fun parseAuditAiFixJson(
+        entry: STEntry,
+        rawText: String,
+        reasoningText: String
+    ): AuditAiFixDraft {
+        val cleaned = extractThinkBlocksAndClean(rawText).trim()
+        val parsed = runCatching { extractSafeJsonObject(cleaned) }.getOrNull()
+        if (parsed != null && (parsed.has("verdict") || parsed.has("explanation") || parsed.has("revisedContent") || parsed.has("revisedKeys"))) {
+            val verdict = parsed.optString("verdict", "SUGGESTED_CHANGE").trim().ifBlank { "SUGGESTED_CHANGE" }
+            val explanation = parsed.optString("explanation").trim().ifBlank { cleaned }
+            val revisedContent = if (parsed.has("revisedContent") && !parsed.isNull("revisedContent")) {
+                parsed.optString("revisedContent").trim().takeIf { it.isNotBlank() && it != entry.content.trim() }
+            } else null
+            val revisedKeys = if (parsed.has("revisedKeys") && !parsed.isNull("revisedKeys")) {
+                val arr = parsed.optJSONArray("revisedKeys")
+                if (arr != null) {
+                    val list = (0 until arr.length()).mapNotNull { i ->
+                        arr.optString(i).trim().takeIf { it.isNotBlank() }
+                    }.distinct()
+                    if (list.isNotEmpty() && list != entry.key) list else null
+                } else null
+            } else null
+            return AuditAiFixDraft(
+                entryUid = entry.uid,
+                entryTitle = entry.comment.ifBlank { "Entry #${entry.uid}" },
+                verdict = verdict,
+                explanation = explanation,
+                originalContent = entry.content,
+                revisedContent = revisedContent,
+                originalKeys = entry.key,
+                revisedKeys = revisedKeys,
+                reasoningText = reasoningText.trim()
+            )
+        }
+        return AuditAiFixDraft(
+            entryUid = entry.uid,
+            entryTitle = entry.comment.ifBlank { "Entry #${entry.uid}" },
+            verdict = "ADVICE",
+            explanation = cleaned,
+            originalContent = entry.content,
+            revisedContent = null,
+            originalKeys = entry.key,
+            revisedKeys = null,
+            reasoningText = reasoningText.trim()
+        )
+    }
+
+    suspend fun draftAuditFix(
+        project: UniverseProject,
+        profile: AuditRuntimeProfile,
+        entry: STEntry,
+        concern: String
+    ): AuditAiFixDraft {
+        val response = executeModelCall(
+            taskTitle = "Draft AI Fix · #${entry.uid}",
+            systemInstruction = AuditGuide.forPhase(profile, AuditPhase.FINDING_ADVICE) +
+                "\nAuthor's review preferences:\n" + activePromptSettings.aiAuditorPrompt +
+                "\nEvaluate the concern independently and propose a minimal, safe edit ONLY if helpful. Preserve macros ({{...}}), <wi-exclude> tags, and established canon verbatim. Never invent new lore.",
+            userPrompt = AuditReview.context(project, listOf(entry)) + "\nReported concern: " + JSONObject.quote(concern),
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.25f,
+            jsonInstructionSuffix = """{"verdict":"KEEP_AS_IS|SUGGESTED_CHANGE|NEEDS_CONTEXT","explanation":"concise 1-3 sentence reasoning","revisedContent":null,"revisedKeys":null}"""
+        )
+        val reasoning = currentReasoningSnapshot()
+        return parseAuditAiFixJson(entry, response, reasoning)
+    }
+
     /**
      * Deterministic deep audit checks:
      * 1. Non-persons clearly miscategorized with `[NPC]` title prefix (updates title/header only — NEVER writes to `entry.group`!).

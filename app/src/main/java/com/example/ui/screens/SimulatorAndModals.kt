@@ -118,6 +118,7 @@ import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
 import com.example.model.ArchitectProposal
 import com.example.model.ConnectionProfile
+import com.example.model.CustomQuickPrompt
 import com.example.model.DeltaUpdateType
 import com.example.model.NanoGptModelFilter
 import com.example.model.PromptAssemblyTrace
@@ -129,6 +130,7 @@ import com.example.viewmodel.StudioSubMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.ui.components.ArcaneSectionCard
+import com.example.ui.components.DockedTelemetryBar
 import com.example.ui.components.EntityTypeBadge
 import com.example.ui.components.InstrumentSectionHeader
 import com.example.ui.components.InstrumentSurfaceCard
@@ -1727,244 +1729,117 @@ fun LiveArchitectCoPilotDialog(
                         .background(palette.borderStrong)
                 )
 
+                var showScopeMenu by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArchitectContextScope.entries.forEach { scope ->
-                        val label = if (scope == ArchitectContextScope.SELECTED_ENTRIES) {
-                            "Selected (${uiState.multiSelectedEntryUids.size})"
-                        } else {
-                            scope.label
+                    Box {
+                        Surface(
+                            color = palette.copperSoft,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, palette.copperPrimary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .clickable { showScopeMenu = true }
+                                .testTag("architect_scope_pill")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.architectScope == ArchitectContextScope.SELECTED_ENTRIES) {
+                                        "Picked (${uiState.multiSelectedEntryUids.size})"
+                                    } else {
+                                        uiState.architectScope.label
+                                    },
+                                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                    color = palette.copperPrimary
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDropDown,
+                                    contentDescription = "Choose scope",
+                                    tint = palette.copperPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
-                        FilterChip(
-                            selected = uiState.architectScope == scope,
-                            onClick = { viewModel.setArchitectScope(scope) },
-                            label = { Text(label) }
-                        )
-                    }
-                    TextButton(onClick = { showContextPreviewDialog = true }) {
-                        Text("View context")
-                    }
-                    TextButton(onClick = {
-                        if (inputPrompt.isNotBlank()) {
-                            val q = inputPrompt
-                            inputPrompt = ""
-                            viewModel.askArchitectWhy(q)
-                        } else {
-                            inputPrompt = "Why would ${activeCard?.name ?: "this character"} act this way here? Quote evidence, separate canon from inference, and offer competing interpretations."
+                        DropdownMenu(
+                            expanded = showScopeMenu,
+                            onDismissRequest = { showScopeMenu = false }
+                        ) {
+                            ArchitectContextScope.entries.forEach { scope ->
+                                val itemLabel = when (scope) {
+                                    ArchitectContextScope.SELECTED_ENTRIES -> "Picked (${uiState.multiSelectedEntryUids.size})"
+                                    ArchitectContextScope.CURRENT_ENTRY -> "Entry${activeEntry?.let { " · #${it.uid}" }.orEmpty()}"
+                                    ArchitectContextScope.CURRENT_CARD -> "Card${activeCard?.let { " · ${it.name.take(16)}" }.orEmpty()}"
+                                    else -> scope.label
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = itemLabel,
+                                            fontWeight = if (uiState.architectScope == scope) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (uiState.architectScope == scope) palette.copperPrimary else palette.textPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.setArchitectScope(scope)
+                                        showScopeMenu = false
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "View exact context…",
+                                        color = palette.eucalyptusNote,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    showScopeMenu = false
+                                    showContextPreviewDialog = true
+                                }
+                            )
                         }
-                    }) {
-                        Text("Ask why")
                     }
+                    Text(
+                        text = "Tap ✦ or type / for commands",
+                        style = InstrumentTypeScale.CaptionLabel.copy(fontSize = 11.sp),
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Live Animated Thinking / Processing Banner inside the Chat Screen
+                // Default-collapsed 2-line precision telemetry HUD bar with inline thought cards & Full Console
                 val clipboardManager = LocalClipboardManager.current
-                val reasoningTextSize = (14f * uiState.architectPromptSettings.reasoningFontSizeScale).sp
+                val reasoningTextSize = (14f * uiState.architectPromptSettings.fontSizeScale).sp
                 val reasoningLineHeight = (reasoningTextSize.value * 1.45f).sp
-                if (uiState.isBusy || telemetry.thinkingStreamText.isNotBlank()) {
-                    var isLiveReasoningTall by remember { mutableStateOf(false) }
-                    val liveReasoningScroll = rememberScrollState()
-                    val busyTransition = rememberInfiniteTransition(label = "architect_chat_busy")
-                    val waveDot1 by busyTransition.animateFloat(
-                        initialValue = 0.35f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(520, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "wave_dot_1"
-                    )
-                    val waveDot2 by busyTransition.animateFloat(
-                        initialValue = 0.35f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(520, delayMillis = 160, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "wave_dot_2"
-                    )
-                    val waveDot3 by busyTransition.animateFloat(
-                        initialValue = 0.35f,
-                        targetValue = 1.0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(520, delayMillis = 320, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "wave_dot_3"
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Surface(
-                        color = palette.bgWell,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.isBusy) palette.copperPrimary.copy(alpha = 0.75f) else palette.borderHairline
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("architect_live_reasoning_box")
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { showLiveReasoningExpanded = !showLiveReasoningExpanded }
-                                ) {
-                                    if (uiState.isBusy) {
-                                        // 3-node animated waveform indicator while processing/generating
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            listOf(waveDot1, waveDot2, waveDot3).forEach { scale ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(4.dp)
-                                                        .height((6f + 10f * scale).dp)
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(palette.copperPrimary.copy(alpha = scale))
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(palette.eucalyptusNote)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    val elapsedSec = "%.1fs".format(elapsedDeciseconds / 10.0)
-                                    Text(
-                                        text = if (uiState.isBusy) {
-                                            "ARCHITECT THINKING ($elapsedSec) • ${telemetry.stageLabel.ifBlank { uiState.busyStepLabel }}"
-                                        } else {
-                                            "LAST REASONING TRACE (${telemetry.modelName})"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                        color = if (uiState.isBusy) palette.copperPrimary else palette.eucalyptusNote,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (showLiveReasoningExpanded && telemetry.thinkingStreamText.isNotBlank()) {
-                                        var liveCopied by remember { mutableStateOf(false) }
-                                        LaunchedEffect(liveCopied) {
-                                            if (liveCopied) {
-                                                delay(1500)
-                                                liveCopied = false
-                                            }
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier
-                                                .clickable {
-                                                    clipboardManager.setText(AnnotatedString(telemetry.thinkingStreamText))
-                                                    liveCopied = true
-                                                }
-                                                .testTag("copy_live_reasoning_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (liveCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                                contentDescription = "Copy Reasoning",
-                                                tint = if (liveCopied) palette.eucalyptusNote else palette.copperPrimary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = if (liveCopied) "Copied" else "Copy",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (liveCopied) palette.eucalyptusNote else palette.copperPrimary
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isLiveReasoningTall) "Compact" else "⤢ Tall",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.copperPrimary,
-                                            modifier = Modifier.clickable { isLiveReasoningTall = !isLiveReasoningTall }
-                                        )
-                                    }
-                                    Text(
-                                        text = if (showLiveReasoningExpanded) "▾ Hide Stream" else "▸ Live Stream",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier.clickable { showLiveReasoningExpanded = !showLiveReasoningExpanded }
-                                    )
-                                    if (uiState.isBusy) {
-                                        Surface(
-                                            color = RoseError.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = BorderStroke(1.dp, RoseError.copy(alpha = 0.65f)),
-                                            modifier = Modifier
-                                                .clickable(onClick = viewModel::cancelActiveGeneration)
-                                                .testTag("architect_banner_stop_button")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.StopCircle,
-                                                    contentDescription = "Stop Generation",
-                                                    tint = RoseError,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Text(
-                                                    text = "STOP",
-                                                    style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.ExtraBold),
-                                                    color = RoseError
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                if (uiState.isBusy || telemetry.thinkingStreamText.isNotBlank() || uiState.aiTaskProgress?.isPaused == true) {
+                    DockedTelemetryBar(
+                        telemetry = telemetry,
+                        progress = uiState.aiTaskProgress,
+                        textScale = uiState.architectPromptSettings.fontSizeScale,
+                        defaultCollapsed = uiState.architectPromptSettings.startReasoningCollapsed,
+                        autoFollowDefault = uiState.architectPromptSettings.autoFollowReasoning,
+                        onOpenFullConsole = { viewModel.setFullReasoningConsoleOpen(true) },
+                        onStopOrResume = {
+                            if (uiState.aiTaskProgress?.isPaused == true) {
+                                viewModel.resumeSavedAiCheckpoint()
+                            } else {
+                                viewModel.cancelActiveGeneration()
                             }
-                            if (showLiveReasoningExpanded && telemetry.thinkingStreamText.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp, max = if (isLiveReasoningTall) 240.dp else 110.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(palette.bgElevated.copy(alpha = 0.6f))
-                                        .verticalScroll(liveReasoningScroll)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = telemetry.thinkingStreamText,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = reasoningTextSize,
-                                            lineHeight = reasoningLineHeight
-                                        ),
-                                        color = palette.textSecondary
-                                    )
-                                }
-                            }
-                        }
-                    }
+                        },
+                        modifier = Modifier.testTag("architect_live_reasoning_box")
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2312,31 +2187,64 @@ fun LiveArchitectCoPilotDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Prompt Composer Row (with proper bottom safe padding and instant Stop / Send toggle)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                ) {
-                    val composerFontSize = (13.5f * uiState.architectPromptSettings.fontSizeScale).sp
-                    OutlinedTextField(
-                        value = inputPrompt,
-                        onValueChange = { inputPrompt = it },
-                        placeholder = {
-                            Text(
-                                "Ask to add Story Pillars, build Inclusion Groups, edit entries/cards...",
-                                style = InstrumentTypeScale.CaptionLabel.copy(fontSize = composerFontSize)
-                            )
-                        },
-                        textStyle = InstrumentTypeScale.BodyStandard.copy(fontSize = composerFontSize),
-                        minLines = 1,
-                        maxLines = 3,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("architect_prompt_input")
+                // Prompt Composer Row with tucked ✦ quick commands + "/" slash trigger
+                var showSlashMenu by remember { mutableStateOf(false) }
+                val builtinCommands = remember(activeCard?.name) {
+                    listOf(
+                        Triple("/why", "Quote canon & compare motives", "Why would ${activeCard?.name ?: "this character"} act this way here? Quote evidence, separate canon from inference, and offer competing interpretations."),
+                        Triple("/tighten", "Trim token bloat safely", "Tighten the active entry without losing any canon facts or triggers: "),
+                        Triple("/gaps", "Find missing factions or rules", "Find missing rival factions, rules, or locations in this world."),
+                        Triple("/audit", "Turn flags into diff cards", "Summarize the latest audit suggestions and draft reversible fixes."),
+                        Triple("/folders", "Organize lorebook folders", "Suggest clean folders for my lorebook entries.")
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                val allSlashCommands = remember(builtinCommands, uiState.architectPromptSettings.customQuickPrompts) {
+                    builtinCommands + uiState.architectPromptSettings.customQuickPrompts.map {
+                        Triple(it.slashCommand, it.label, it.promptTemplate)
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                    ) {
+                        val composerFontSize = (13.5f * uiState.architectPromptSettings.fontSizeScale).sp
+                        OutlinedTextField(
+                            value = inputPrompt,
+                            onValueChange = {
+                                inputPrompt = it
+                                showSlashMenu = it.startsWith("/")
+                            },
+                            leadingIcon = {
+                                IconButton(
+                                    onClick = { showSlashMenu = !showSlashMenu },
+                                    modifier = Modifier.testTag("architect_quick_commands_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "Quick commands",
+                                        tint = if (showSlashMenu) palette.accentSage else palette.copperPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            },
+                            placeholder = {
+                                Text(
+                                    "Ask anything or type / ...",
+                                    style = InstrumentTypeScale.CaptionLabel.copy(fontSize = composerFontSize)
+                                )
+                            },
+                            textStyle = InstrumentTypeScale.BodyStandard.copy(fontSize = composerFontSize),
+                            minLines = 1,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("architect_prompt_input")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                     if (uiState.isBusy) {
                         Button(
                             onClick = viewModel::cancelActiveGeneration,
@@ -2377,6 +2285,41 @@ fun LiveArchitectCoPilotDialog(
                                 Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Send",
                                 tint = Color(0xFF1A110C)
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showSlashMenu,
+                        onDismissRequest = { showSlashMenu = false }
+                    ) {
+                        val query = inputPrompt.trim().lowercase()
+                        val filtered = if (query.startsWith("/") && query.length > 1) {
+                            allSlashCommands.filter {
+                                it.first.lowercase().contains(query) || it.second.lowercase().contains(query)
+                            }.ifEmpty { allSlashCommands }
+                        } else allSlashCommands
+                        filtered.forEach { (cmd, desc, template) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            cmd,
+                                            style = InstrumentTypeScale.MonoBadge.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.accentSage
+                                        )
+                                        Text(
+                                            desc,
+                                            style = InstrumentTypeScale.CaptionLabel,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    inputPrompt = template
+                                    showSlashMenu = false
+                                }
                             )
                         }
                     }
@@ -2542,7 +2485,13 @@ fun ArchitectPromptStudioModal(
     var savedPersonaTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedPersonaTemplates) }
     var savedSystemTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedSystemTemplates) }
     var fontSizeScale by remember(currentSettings) { mutableStateOf(currentSettings.fontSizeScale) }
-    var reasoningFontSizeScale by remember(currentSettings) { mutableStateOf(currentSettings.reasoningFontSizeScale) }
+    var startReasoningCollapsed by remember(currentSettings) { mutableStateOf(currentSettings.startReasoningCollapsed) }
+    var autoFollowReasoning by remember(currentSettings) { mutableStateOf(currentSettings.autoFollowReasoning) }
+    var keepScreenAwakeDuringAi by remember(currentSettings) { mutableStateOf(currentSettings.keepScreenAwakeDuringAi) }
+    var customQuickPrompts by remember(currentSettings) { mutableStateOf(currentSettings.customQuickPrompts) }
+    var newSlashCmd by remember { mutableStateOf("") }
+    var newSlashLabel by remember { mutableStateOf("") }
+    var newSlashPrompt by remember { mutableStateOf("") }
     var showDiffExplanation by remember(currentSettings) { mutableStateOf(currentSettings.showDiffExplanation) }
     var seedReaderPromptText by remember(currentSettings) { mutableStateOf(currentSettings.seedReaderPrompt) }
     var blueprintArchitectPromptText by remember(currentSettings) { mutableStateOf(currentSettings.blueprintArchitectPrompt) }
@@ -2598,7 +2547,9 @@ fun ArchitectPromptStudioModal(
                                     prefillText = defaults.prefillText
                                     prefillPlacement = defaults.prefillPlacement
                                     fontSizeScale = defaults.fontSizeScale
-                                    reasoningFontSizeScale = defaults.reasoningFontSizeScale
+                                    startReasoningCollapsed = defaults.startReasoningCollapsed
+                                    autoFollowReasoning = defaults.autoFollowReasoning
+                                    keepScreenAwakeDuringAi = defaults.keepScreenAwakeDuringAi
                                     showDiffExplanation = defaults.showDiffExplanation
                                     seedReaderPromptText = defaults.seedReaderPrompt
                                     blueprintArchitectPromptText = defaults.blueprintArchitectPrompt
@@ -3278,37 +3229,37 @@ fun ArchitectPromptStudioModal(
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
-                                val reasoningPercent = (reasoningFontSizeScale * 100).toInt()
+                                val unifiedPercent = (fontSizeScale * 100).toInt()
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "REASONING TEXT SIZE",
+                                        text = "UNIFIED AGENT & REASONING TEXT SIZE",
                                         style = InstrumentTypeScale.MonoBadge,
                                         color = palette.accentCopper
                                     )
                                     Text(
-                                        text = "$reasoningPercent%",
+                                        text = "$unifiedPercent%",
                                         style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
                                         color = palette.accentCopper
                                     )
                                 }
                                 Text(
-                                    text = "Matches regular agent text by default (108%). Drag to resize reasoning traces.",
+                                    text = "One slider adjusts both regular chat messages and reasoning traces together.",
                                     style = InstrumentTypeScale.CaptionLabel,
                                     color = palette.textSecondary
                                 )
                                 Slider(
-                                    value = reasoningFontSizeScale,
-                                    onValueChange = { reasoningFontSizeScale = it },
-                                    valueRange = 0.8f..1.6f,
+                                    value = fontSizeScale,
+                                    onValueChange = { fontSizeScale = it },
+                                    valueRange = 0.85f..1.45f,
                                     colors = SliderDefaults.colors(
                                         thumbColor = palette.accentCopper,
                                         activeTrackColor = palette.accentCopper
                                     ),
-                                    modifier = Modifier.testTag("reasoning_font_size_slider")
+                                    modifier = Modifier.testTag("unified_agent_font_size_slider")
                                 )
                                 Surface(
                                     color = palette.bgWell,
@@ -3317,15 +3268,127 @@ fun ArchitectPromptStudioModal(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Preview: Reasoning trace text at $reasoningPercent%",
+                                        text = "Preview: Agent & reasoning text at $unifiedPercent%",
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = (14f * reasoningFontSizeScale).sp,
-                                            lineHeight = (14f * reasoningFontSizeScale * 1.45f).sp
+                                            fontSize = (14f * fontSizeScale).sp,
+                                            lineHeight = (14f * fontSizeScale * 1.45f).sp
                                         ),
                                         color = palette.textSecondary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Text(
+                                    text = "REASONING & BACKGROUND BEHAVIOR",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentSage
+                                )
+                                Surface(
+                                    color = palette.surface1,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Start reasoning collapsed", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = palette.textPrimary)
+                                                Text("Keep the 2-line telemetry bar compact until tapped.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                            }
+                                            Switch(checked = startReasoningCollapsed, onCheckedChange = { startReasoningCollapsed = it })
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Auto-follow live stream", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = palette.textPrimary)
+                                                Text("Pauses automatically whenever you scroll upward.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                            }
+                                            Switch(checked = autoFollowReasoning, onCheckedChange = { autoFollowReasoning = it })
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Keep screen awake during AI", style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold), color = palette.textPrimary)
+                                                Text("Prevents screen dimming during long audits or Forge runs.", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                            }
+                                            Switch(checked = keepScreenAwakeDuringAi, onCheckedChange = { keepScreenAwakeDuringAi = it })
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Text(
+                                    text = "CUSTOM QUICK COMMANDS (✦ / MENU)",
+                                    style = InstrumentTypeScale.MonoBadge,
+                                    color = palette.accentCopper
+                                )
+                                Surface(
+                                    color = palette.surface1,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedTextField(
+                                            value = newSlashCmd,
+                                            onValueChange = { newSlashCmd = it },
+                                            placeholder = { Text("/voice", style = InstrumentTypeScale.CaptionLabel) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = newSlashLabel,
+                                            onValueChange = { newSlashLabel = it },
+                                            placeholder = { Text("Short label (e.g. Voice check)", style = InstrumentTypeScale.CaptionLabel) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = newSlashPrompt,
+                                            onValueChange = { newSlashPrompt = it },
+                                            placeholder = { Text("Prompt text inserted when selected", style = InstrumentTypeScale.CaptionLabel) },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val slug = newSlashCmd.trim().let { if (it.startsWith("/")) it else "/$it" }
+                                                if (slug.length > 1 && newSlashPrompt.isNotBlank()) {
+                                                    customQuickPrompts = customQuickPrompts + CustomQuickPrompt(
+                                                        slashCommand = slug,
+                                                        label = newSlashLabel.trim().ifBlank { slug },
+                                                        promptTemplate = newSlashPrompt.trim()
+                                                    )
+                                                    newSlashCmd = ""
+                                                    newSlashLabel = ""
+                                                    newSlashPrompt = ""
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentSage, contentColor = palette.inkPrimary),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("+ Add Command to ✦ / Menu", fontWeight = FontWeight.Bold)
+                                        }
+                                        customQuickPrompts.forEach { cmd ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(cmd.slashCommand, style = InstrumentTypeScale.MonoBadge, color = palette.accentSage)
+                                                    Text(cmd.label, style = InstrumentTypeScale.CaptionLabel, color = palette.textSecondary)
+                                                }
+                                                IconButton(onClick = { customQuickPrompts = customQuickPrompts.filterNot { it.id == cmd.id } }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete command", tint = RoseError, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -3407,7 +3470,11 @@ fun ArchitectPromptStudioModal(
                                                             savedPersonaTemplates = savedPersonaTemplates,
                                                             savedSystemTemplates = savedSystemTemplates,
                                                             fontSizeScale = fontSizeScale,
-                                                            reasoningFontSizeScale = reasoningFontSizeScale,
+                                                            reasoningFontSizeScale = fontSizeScale,
+                                                            startReasoningCollapsed = startReasoningCollapsed,
+                                                            autoFollowReasoning = autoFollowReasoning,
+                                                            keepScreenAwakeDuringAi = keepScreenAwakeDuringAi,
+                                                            customQuickPrompts = customQuickPrompts,
                                                             showDiffExplanation = showDiffExplanation,
                                                             seedReaderPrompt = seedReaderPromptText,
                                                             blueprintArchitectPrompt = blueprintArchitectPromptText,
@@ -3619,7 +3686,11 @@ fun ArchitectPromptStudioModal(
                                         savedPersonaTemplates = savedPersonaTemplates,
                                         savedSystemTemplates = savedSystemTemplates,
                                         fontSizeScale = fontSizeScale,
-                                        reasoningFontSizeScale = reasoningFontSizeScale,
+                                        reasoningFontSizeScale = fontSizeScale,
+                                        startReasoningCollapsed = startReasoningCollapsed,
+                                        autoFollowReasoning = autoFollowReasoning,
+                                        keepScreenAwakeDuringAi = keepScreenAwakeDuringAi,
+                                        customQuickPrompts = customQuickPrompts,
                                         showDiffExplanation = showDiffExplanation,
                                         seedReaderPrompt = seedReaderPromptText,
                                         blueprintArchitectPrompt = blueprintArchitectPromptText,
