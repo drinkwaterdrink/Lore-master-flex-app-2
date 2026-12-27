@@ -1387,8 +1387,13 @@ data class ArchitectMessage(
     val text: String,
     val reasoningText: String = "",
     val timestamp: Long = System.currentTimeMillis(),
-    val proposals: List<ArchitectProposal> = emptyList()
-)
+    val proposals: List<ArchitectProposal> = emptyList(),
+    val proposalProjectId: String? = null,
+    val proposalRevision: Long? = null
+) {
+    fun matchesProposalBase(project: UniverseProject): Boolean =
+        proposalProjectId == project.id && proposalRevision == project.revision
+}
 
 /**
  * Feature 3: "Chat History to Delta Lorebook" Updater diff proposal.

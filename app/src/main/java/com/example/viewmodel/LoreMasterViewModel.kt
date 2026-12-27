@@ -105,6 +105,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -3552,10 +3553,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 useMockMode = isMockMode,
                 promptSettings = promptSettings
             )
+            ensureActive()
             res.fold(
                 onSuccess = { replyMsg ->
                     _uiState.update {
-                        val updated = it.architectMessages + replyMsg
+                        if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
+                        val updated = it.architectMessages + replyMsg.copy(
+                            proposalProjectId = activeProjId,
+                            proposalRevision = active.revision
+                        )
                         saveWorldArchitectHistory(activeProjId, updated)
                         it.copy(
                             isBusy = false,
@@ -3574,8 +3580,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             useMockMode = true,
                             promptSettings = promptSettings
                         ).getOrNull()
+                        ensureActive()
                         _uiState.update {
-                            val updated = if (fallback != null) it.architectMessages + fallback else it.architectMessages
+                            if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
+                            val updated = if (fallback != null) {
+                                it.architectMessages + fallback.copy(
+                                    proposalProjectId = activeProjId,
+                                    proposalRevision = active.revision
+                                )
+                            } else it.architectMessages
                             saveWorldArchitectHistory(activeProjId, updated)
                             it.copy(
                                 isBusy = false,
@@ -3591,6 +3604,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             reasoningText = "Provider call failed in Live AI mode; preserved user prompt without substituting synthetic mock output."
                         )
                         _uiState.update {
+                            if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
                             val updated = it.architectMessages + errorReply
                             saveWorldArchitectHistory(activeProjId, updated)
                             it.copy(
@@ -3658,14 +3672,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         pending.forEach { proposal ->
             applyArchitectProposal(messageId, proposal)
         }
+        if (_uiState.value.activeProject?.revision == preBatchProject.revision) return
         // Collapse intermediate undo states from the batch into a single atomic pre-batch snapshot
         while (undoStack.size > preUndoSize) {
             undoStack.removeLast()
         }
         undoStack.addLast(preBatchProject)
-        _uiState.update {
-            it.copy(statusBannerMessage = "Applied all ${pending.size} Architect proposals (1-click Undo ready)!")
-        }
     }
 
     fun rejectAllArchitectProposals(messageId: String) {
@@ -3758,17 +3770,21 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun applyArchitectProposal(messageId: String, proposal: ArchitectProposal) {
         val active = _uiState.value.activeProject ?: return
+        val message = _uiState.value.architectMessages.find { it.id == messageId } ?: return
+        val pending = message.proposals.find { it.id == proposal.id } ?: return
+        if (pending.isApplied || pending.isRejected || pending.actionType != proposal.actionType) return
+        if (!message.matchesProposalBase(active)) {
+            _uiState.update {
+                it.copy(errorBannerMessage = "This world has changed since the proposal was prepared. Ask Architect to generate a fresh proposal.")
+            }
+            return
+        }
         when (proposal.actionType) {
             ArchitectActionType.UPDATE_ENTRY -> {
                 val existingEntry = active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
-                val baseEntry = existingEntry ?: proposal.proposedEntry
-                if (baseEntry != null) {
-                    val updated = applyEntryFieldUpdatesToEntry(baseEntry, proposal.entryFieldUpdates)
-                    val newList = if (existingEntry != null) {
-                        active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
-                    } else {
-                        active.lorebook.entries + updated
-                    }
+                if (existingEntry != null) {
+                    val updated = applyEntryFieldUpdatesToEntry(existingEntry, proposal.entryFieldUpdates)
+                    val newList = active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
                     commitProjectMutation(
                         active.copy(lorebook = active.lorebook.copy(entries = newList)),
                         "Architect updated entry '${updated.comment}'",
@@ -3807,12 +3823,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             ArchitectActionType.UPDATE_CHARACTER_CARD -> {
-                // Fail-closed target resolution (F-05): Resolve explicit target ID if provided
-                val targetCard: CharacterCardV2? = if (!proposal.targetCardId.isNullOrBlank()) {
-                    active.characterCards.find { it.id == proposal.targetCardId }
-                } else {
-                    proposal.proposedCard ?: _uiState.value.activeCard ?: active.characterCards.firstOrNull()
-                }
+                val cardId = proposal.targetCardId ?: proposal.proposedCard?.id
+                val targetCard = active.characterCards.find { it.id == cardId }
                 if (targetCard != null) {
                     var mutatedCard: CharacterCardV2 = targetCard
                     fun parseCsv(raw: String): List<String> =
@@ -3904,10 +3916,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             ArchitectActionType.ADD_ALTERNATE_GREETINGS -> {
-                val targetCard = proposal.proposedCard
-                    ?: active.characterCards.find { it.id == proposal.targetCardId }
-                    ?: _uiState.value.activeCard
-                    ?: active.characterCards.firstOrNull()
+                val cardId = proposal.targetCardId ?: proposal.proposedCard?.id
+                val targetCard = active.characterCards.find { it.id == cardId }
                 if (targetCard != null) {
                     val mergedGreetings = if (proposal.newAlternateGreetings.isNotEmpty()) {
                         (targetCard.alternateGreetings + proposal.newAlternateGreetings).distinct()
@@ -3929,10 +3939,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             ArchitectActionType.REPLACE_ALTERNATE_GREETINGS -> {
-                val targetCard = proposal.proposedCard
-                    ?: active.characterCards.find { it.id == proposal.targetCardId }
-                    ?: _uiState.value.activeCard
-                    ?: active.characterCards.firstOrNull()
+                val cardId = proposal.targetCardId ?: proposal.proposedCard?.id
+                val targetCard = active.characterCards.find { it.id == cardId }
                 if (targetCard != null) {
                     val nextGreetings = proposal.newAlternateGreetings.ifEmpty {
                         proposal.proposedCard?.alternateGreetings ?: targetCard.alternateGreetings
@@ -4219,7 +4227,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
             ArchitectActionType.EXPAND_ENTRY_KEYWORDS -> {
                 val targetEntry = active.lorebook.entries.find { it.uid == proposal.targetEntryUid }
-                    ?: _uiState.value.activeEntry
                 if (targetEntry != null && proposal.keywordAdditions.isNotEmpty()) {
                     val mergedKeys = (targetEntry.key + proposal.keywordAdditions)
                         .map { it.trim() }
@@ -4239,9 +4246,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         _uiState.update { state ->
+            val updatedProject = state.activeProject
+            if (updatedProject?.id != active.id || updatedProject.revision == active.revision) {
+                return@update state.copy(errorBannerMessage = "Architect could not apply this proposal. Review the target and generate a fresh proposal.")
+            }
             val updatedMsgs = state.architectMessages.map { msg ->
                 if (msg.id == messageId) {
                     msg.copy(
+                        proposalRevision = updatedProject.revision,
                         proposals = msg.proposals.map { p ->
                             if (p.id == proposal.id) p.copy(isApplied = true, isRejected = false) else p
                         }

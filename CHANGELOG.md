@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.18]
+
+### Fixed
+- World Architect proposals check the originating world and revision before applying. Late replies cannot populate a different world's conversation, and updates require an existing entry or card.
+- Architect no longer reports a proposal as applied when no project update occurred.
+
 ## [1.0.17]
 
 ### Changed
