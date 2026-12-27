@@ -26,6 +26,9 @@ import com.example.data.AssetRepository
 import com.example.data.ReviewReceiptRepository
 import com.example.data.UniverseDatabase
 import com.example.data.UniverseRepository
+import com.example.data.WorldCheckpointStore
+import com.example.model.WorldCheckpoint
+import java.io.File
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.example.domain.ActivationSimulatorEngine
@@ -299,6 +302,7 @@ data class LoreMasterUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val reviewReceipts: List<ProjectReviewReceipt> = emptyList(),
+    val worldCheckpoints: List<WorldCheckpoint> = emptyList(),
     // Test Lab saved regression tests & Prompt Inspector
     val simulatorSeed: Long = 0L,
     val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
@@ -353,6 +357,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope
     )
     private val assetRepository = AssetRepository(application)
+    private val worldCheckpointStore = WorldCheckpointStore(File(application.filesDir, "world_checkpoints"))
     private val documentExportStore = DocumentExportStore(application.cacheDir.resolve("document-exports"))
     private val prefs = application.getSharedPreferences("loremaster_profiles_prefs", Context.MODE_PRIVATE)
 
@@ -1747,6 +1752,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 if (!saveCoordinator.deleteProject(projectId)) return@launch
                 reviewReceiptRepository.deleteForWorld(projectId)
+                withContext(Dispatchers.IO) { worldCheckpointStore.deleteAllForWorld(projectId) }
                 prefs.edit().remove("saved_activation_tests_$projectId").apply()
                 prefs.edit().remove("saved_codex_searches_$projectId").apply()
                 undoStack.removeAll { it.id == projectId }
@@ -2307,6 +2313,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     reviewReceipts = emptyList(),
+                    worldCheckpoints = emptyList(),
                     savedActivationTests = emptyList(),
                     activationTestResults = emptyMap(),
                     inspectedPromptTrace = null,
@@ -2344,6 +2351,178 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { state ->
                     if (state.activeProject?.id == worldId) state.copy(reviewReceipts = receipts) else state
                 }
+            }
+        }
+        refreshWorldCheckpoints(worldId)
+    }
+
+    private fun refreshWorldCheckpoints(worldId: String?) {
+        if (worldId == null) {
+            _uiState.update { it.copy(worldCheckpoints = emptyList()) }
+            return
+        }
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { worldCheckpointStore.listForWorld(worldId) }
+            _uiState.update { state ->
+                if (state.activeProject?.id == worldId) state.copy(worldCheckpoints = loaded) else state
+            }
+        }
+    }
+
+    fun createManualWorldCheckpoint(label: String = "") {
+        val active = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            val resolvedLabel = label.trim().ifBlank { "Snapshot · rev ${active.revision}" }
+            val snapshotJson = withContext(Dispatchers.Default) {
+                LorebookAndCardCodec.serializeProject(active)
+            }
+            val cp = WorldCheckpoint(
+                worldId = active.id,
+                label = resolvedLabel,
+                origin = "MANUAL",
+                revision = active.revision,
+                entryCount = active.lorebook.entries.size,
+                cardCount = active.characterCards.size,
+                timelineCount = active.timelineEvents.size,
+                snapshotJson = snapshotJson
+            )
+            val updated = withContext(Dispatchers.IO) {
+                worldCheckpointStore.saveCheckpoint(cp)
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id == active.id) {
+                    state.copy(
+                        worldCheckpoints = updated,
+                        statusBannerMessage = "Saved checkpoint '$resolvedLabel'"
+                    )
+                } else state
+            }
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.CHECKPOINT,
+                    outcome = ReviewOutcome.APPLIED,
+                    summary = "Saved checkpoint '$resolvedLabel' (rev ${active.revision})",
+                    targetIds = listOf(cp.id),
+                    baseRevision = active.revision,
+                    resultRevision = active.revision,
+                    itemCount = 1
+                )
+            )
+        }
+    }
+
+    fun restoreWorldCheckpointAsRevision(checkpointId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val cp = _uiState.value.worldCheckpoints.find { it.id == checkpointId } ?: return
+        viewModelScope.launch {
+            val safetyJson = withContext(Dispatchers.Default) {
+                LorebookAndCardCodec.serializeProject(active)
+            }
+            val safetyCp = WorldCheckpoint(
+                worldId = active.id,
+                label = "Auto before restore (${cp.label.take(28)})",
+                origin = "AUTO_BEFORE_RESTORE",
+                revision = active.revision,
+                entryCount = active.lorebook.entries.size,
+                cardCount = active.characterCards.size,
+                timelineCount = active.timelineEvents.size,
+                snapshotJson = safetyJson
+            )
+            val updatedList = withContext(Dispatchers.IO) {
+                worldCheckpointStore.saveCheckpoint(safetyCp)
+            }
+            val restored = withContext(Dispatchers.Default) {
+                runCatching { LorebookAndCardCodec.deserializeProject(cp.snapshotJson) }.getOrNull()
+            }
+            if (restored == null) {
+                _uiState.update { it.copy(errorBannerMessage = "Could not parse saved checkpoint snapshot.") }
+                return@launch
+            }
+            val baseRev = active.revision
+            val nextProject = restored.copy(
+                id = active.id,
+                revision = active.revision,
+                updatedAt = System.currentTimeMillis()
+            )
+            commitProjectMutation(
+                nextProject,
+                "Restored '${cp.label}' (auto-saved current state first)",
+                immediatePersist = true
+            )
+            _uiState.update { state ->
+                if (state.activeProject?.id == active.id) state.copy(worldCheckpoints = updatedList) else state
+            }
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.CHECKPOINT,
+                    outcome = ReviewOutcome.APPLIED,
+                    summary = "Restored checkpoint '${cp.label}' (from rev ${cp.revision})",
+                    targetIds = listOf(cp.id),
+                    baseRevision = baseRev,
+                    resultRevision = baseRev + 1,
+                    itemCount = 1
+                )
+            )
+        }
+    }
+
+    fun restoreWorldCheckpointAsCopy(checkpointId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val cp = _uiState.value.worldCheckpoints.find { it.id == checkpointId } ?: return
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.Default) {
+                runCatching { LorebookAndCardCodec.deserializeProject(cp.snapshotJson) }.getOrNull()
+            }
+            if (restored == null) {
+                _uiState.update { it.copy(errorBannerMessage = "Could not parse saved checkpoint snapshot.") }
+                return@launch
+            }
+            val copyName = "${restored.name} (Restored Copy)"
+            val copiedProject = restored.copy(
+                id = "universe-${java.util.UUID.randomUUID().toString().take(8)}",
+                name = copyName,
+                revision = 1L,
+                updatedAt = System.currentTimeMillis(),
+                lorebook = restored.lorebook.copy(name = copyName)
+            )
+            commitProjectMutation(
+                copiedProject,
+                toastMessage = "Created '$copyName' from checkpoint '${cp.label}'",
+                recordUndo = false,
+                immediatePersist = true
+            )
+            _uiState.update {
+                it.copy(
+                    activeProjectId = copiedProject.id,
+                    selectedEntryUid = copiedProject.lorebook.entries.firstOrNull()?.uid,
+                    selectedCardId = copiedProject.characterCards.firstOrNull()?.id
+                )
+            }
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.CHECKPOINT,
+                    outcome = ReviewOutcome.APPLIED,
+                    summary = "Restored checkpoint '${cp.label}' as copy '$copyName'",
+                    targetIds = listOf(cp.id, copiedProject.id),
+                    baseRevision = active.revision,
+                    resultRevision = active.revision,
+                    itemCount = 1
+                )
+            )
+        }
+    }
+
+    fun deleteWorldCheckpoint(checkpointId: String) {
+        val active = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                worldCheckpointStore.deleteCheckpoint(active.id, checkpointId)
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id == active.id) state.copy(worldCheckpoints = updated) else state
             }
         }
     }
@@ -3435,7 +3614,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun runBatchForgeAll() {
+    fun runBatchForgeAll(onlyPendingOrFailed: Boolean = false) {
         val active = _uiState.value.activeProject ?: return
         val bp = active.activeBlueprint ?: return
         val plans = bp.plannedEntries
@@ -3443,11 +3622,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(forgeProgressFraction = 1f, forgeStage = 3) }
             return
         }
+        val targetPlans = if (onlyPendingOrFailed) {
+            plans.filter { !it.isForged || !it.lastError.isNullOrBlank() }
+        } else {
+            plans
+        }
+        if (targetPlans.isEmpty()) {
+            _uiState.update { it.copy(statusBannerMessage = "All blueprint entries are already forged.") }
+            return
+        }
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            val chunkSize = if (plans.size > 30) 8 else 4
-            val chunks = plans.chunked(chunkSize)
+            val chunkSize = if (targetPlans.size > 30) 8 else 4
+            val chunks = targetPlans.chunked(chunkSize)
             val phaseCount = chunks.size.coerceIn(1, 4)
             fun forgeSteps(activeIdx: Int): List<AiPhaseStep> =
                 (0 until phaseCount).map { idx ->
@@ -3457,7 +3645,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         active = idx == activeIdx
                     )
                 }
-            startBackgroundAiTask("AI Batch Forge", "Forging ${plans.size} entries…")
+            val forgedMap = LinkedHashMap<String, BlueprintEntryPlan>(plans.size).apply {
+                plans.forEach { put(it.id, it) }
+            }
+            var failedCount = 0
+            startBackgroundAiTask("AI Batch Forge", "Forging ${targetPlans.size} entries…")
             _uiState.update {
                 it.copy(
                     isBusy = true,
@@ -3477,7 +3669,6 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
             try {
-                val forgedAll = mutableListOf<BlueprintEntryPlan>()
                 for ((index, chunk) in chunks.withIndex()) {
                     val activePhaseIdx = ((index * phaseCount) / chunks.size.coerceAtLeast(1)).coerceIn(0, phaseCount - 1)
                     val frac = (index.toFloat() / chunks.size.toFloat()).coerceIn(0.08f, 0.95f)
@@ -3505,31 +3696,135 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         chunk,
                         _uiState.value.useMockAiMode
                     )
-                    val items = batchResult.getOrElse { err ->
-                        if (err is CancellationException) return@launch
-                        chunk
-                    }
-                    forgedAll.addAll(items)
+                    batchResult.fold(
+                        onSuccess = { items ->
+                            items.forEach { item ->
+                                forgedMap[item.id] = item.copy(isForged = true, lastError = null)
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) return@launch
+                            failedCount += chunk.size
+                            val errMsg = err.localizedMessage ?: "Forge request failed"
+                            chunk.forEach { item ->
+                                forgedMap[item.id] = item.copy(lastError = errMsg)
+                            }
+                        }
+                    )
+                    val latestActive = _uiState.value.activeProject?.takeIf { it.id == active.id } ?: active
+                    val latestBp = latestActive.activeBlueprint ?: bp
+                    commitProjectMutation(
+                        latestActive.copy(activeBlueprint = latestBp.copy(plannedEntries = forgedMap.values.toList())),
+                        recordUndo = false,
+                        immediatePersist = true
+                    )
                 }
 
-                val updatedBp = bp.copy(plannedEntries = forgedAll)
-                commitProjectMutation(
-                    active.copy(activeBlueprint = updatedBp),
-                    "Forged all ${forgedAll.size} entries! Ready for Canon Audit & Compile.",
-                    immediatePersist = true
-                )
+                val summaryMsg = if (failedCount == 0) {
+                    "Forged ${targetPlans.size} entries! Ready for Canon Audit & Compile."
+                } else {
+                    "Forged ${targetPlans.size - failedCount}/${targetPlans.size} entries · $failedCount failed (tap Retry to rerun only failed items)."
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         aiTaskProgress = null,
-                        forgeProgressFraction = 1f,
-                        forgeStage = 3
+                        forgeProgressFraction = if (failedCount == 0) 1f else 0.9f,
+                        forgeStage = if (failedCount == 0) 3 else 2,
+                        statusBannerMessage = summaryMsg
                     )
                 }
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = active.id,
+                        origin = ReviewOrigin.FORGE,
+                        outcome = if (failedCount == 0) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                        summary = summaryMsg,
+                        targetIds = targetPlans.map { it.id },
+                        baseRevision = active.revision,
+                        resultRevision = _uiState.value.activeProject?.revision,
+                        itemCount = targetPlans.size
+                    )
+                )
             } finally {
                 stopBackgroundAiTask()
                 if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
                     _uiState.update { it.copy(isBusy = false, aiTaskProgress = null) }
+                }
+            }
+        }
+    }
+
+    fun forgeSingleBlueprintEntry(planId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val bp = active.activeBlueprint ?: return
+        val plan = bp.plannedEntries.find { it.id == planId } ?: return
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Forge Entry", plan.title)
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = "Forging ${plan.title}…",
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "FORGE_SINGLE",
+                        title = "Forge: ${plan.title}",
+                        phaseIndex = 1,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Prep", completed = true, active = false),
+                            AiPhaseStep("Forge", completed = false, active = true)
+                        ),
+                        rangeLabel = "Single entry retry",
+                        progressFraction = 0.6f
+                    )
+                )
+            }
+            try {
+                val res = GeminiLoreService.forgeBlueprintBatch(
+                    active,
+                    listOf(plan),
+                    _uiState.value.useMockAiMode
+                )
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
+                val latestActive = _uiState.value.activeProject?.takeIf { it.id == active.id } ?: return@launch
+                val latestBp = latestActive.activeBlueprint ?: return@launch
+                res.fold(
+                    onSuccess = { items ->
+                        val updated = items.firstOrNull()?.copy(isForged = true, lastError = null)
+                            ?: plan.copy(isForged = true, lastError = null)
+                        val updatedList = latestBp.plannedEntries.map { if (it.id == planId) updated else it }
+                        commitProjectMutation(
+                            latestActive.copy(activeBlueprint = latestBp.copy(plannedEntries = updatedList)),
+                            toastMessage = "Forged '${plan.title}'!",
+                            recordUndo = false,
+                            immediatePersist = true
+                        )
+                        recordAiActionInArchitectHistory(
+                            projectId = active.id,
+                            actionTitle = "Forge Single Entry · ${plan.title}",
+                            responseSummary = "Forged successfully (${updated.forgedContent.length} chars).",
+                            reasoningText = reasoning
+                        )
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) return@fold
+                        val msg = err.localizedMessage ?: "Forge request failed"
+                        val updatedList = latestBp.plannedEntries.map {
+                            if (it.id == planId) it.copy(lastError = msg) else it
+                        }
+                        commitProjectMutation(
+                            latestActive.copy(activeBlueprint = latestBp.copy(plannedEntries = updatedList)),
+                            recordUndo = false,
+                            immediatePersist = true
+                        )
+                        _uiState.update { it.copy(errorBannerMessage = "Failed to forge '${plan.title}': $msg") }
+                    }
+                )
+            } finally {
+                stopBackgroundAiTask()
+                if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
+                    _uiState.update { it.copy(isBusy = false, busyStepLabel = "", aiTaskProgress = null) }
                 }
             }
         }

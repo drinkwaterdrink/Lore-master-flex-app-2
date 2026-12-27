@@ -309,7 +309,10 @@ fun ForgeWizardScreen(
             2 -> ForgeStageThreeBatchForge(
                 blueprint = project.activeBlueprint,
                 progressFraction = uiState.forgeProgressFraction,
-                onForgeAllBatches = viewModel::runBatchForgeAll,
+                isBusy = uiState.isBusy,
+                onForgeAllBatches = { viewModel.runBatchForgeAll(onlyPendingOrFailed = false) },
+                onRetryFailedBatches = { viewModel.runBatchForgeAll(onlyPendingOrFailed = true) },
+                onForgeSingleEntry = viewModel::forgeSingleBlueprintEntry,
                 onUpdateDraftContent = viewModel::updateBlueprintDraftContent,
                 onUpdatePrimaryCard = viewModel::updateBlueprintPrimaryCard,
                 onGenerateBlueprintFirst = viewModel::generateForgeBlueprint,
@@ -2837,7 +2840,10 @@ private fun ForgeStageTwoConfigAndBlueprint(
 private fun ForgeStageThreeBatchForge(
     blueprint: ForgeBlueprint?,
     progressFraction: Float,
+    isBusy: Boolean = false,
     onForgeAllBatches: () -> Unit,
+    onRetryFailedBatches: () -> Unit = {},
+    onForgeSingleEntry: (String) -> Unit = {},
     onUpdateDraftContent: (String, String) -> Unit,
     onUpdatePrimaryCard: (CharacterCardV2) -> Unit,
     onGenerateBlueprintFirst: () -> Unit,
@@ -2878,6 +2884,7 @@ private fun ForgeStageThreeBatchForge(
     }
 
     val forgedCount = blueprint.plannedEntries.count { it.isForged || it.forgedContent.isNotBlank() }
+    val pendingOrFailedCount = blueprint.plannedEntries.count { !it.isForged || !it.lastError.isNullOrBlank() }
     val readyToProceed = forgedCount > 0 || blueprint.plannedPrimaryCard != null
 
     // Primary Concept Card Editor when generating a Character Card or Card + Attached Lorebook
@@ -2996,6 +3003,7 @@ private fun ForgeStageThreeBatchForge(
             if (blueprint.plannedEntries.isNotEmpty()) {
                 Button(
                     onClick = onForgeAllBatches,
+                    enabled = !isBusy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = c.copperPrimary,
                         contentColor = Color(0xFF17120E)
@@ -3008,6 +3016,17 @@ private fun ForgeStageThreeBatchForge(
                     Icon(Icons.Default.Build, contentDescription = "Forge All")
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Forge All ${blueprint.plannedEntries.size} Entries", fontWeight = FontWeight.Bold)
+                }
+            }
+            if (forgedCount > 0 && pendingOrFailedCount > 0) {
+                OutlinedButton(
+                    onClick = onRetryFailedBatches,
+                    enabled = !isBusy,
+                    border = BorderStroke(1.dp, c.amberWarn),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("forge_retry_pending_button")
+                ) {
+                    Text("Retry $pendingOrFailedCount Left", color = c.amberWarn, fontWeight = FontWeight.Bold)
                 }
             }
             if (readyToProceed) {
@@ -3034,7 +3053,11 @@ private fun ForgeStageThreeBatchForge(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (plan.isForged) c.eucalyptusReady.copy(alpha = 0.6f) else c.borderStroke
+                        when {
+                            !plan.lastError.isNullOrBlank() -> c.crimsonAlert.copy(alpha = 0.7f)
+                            plan.isForged -> c.eucalyptusReady.copy(alpha = 0.6f)
+                            else -> c.borderStroke
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3057,6 +3080,32 @@ private fun ForgeStageThreeBatchForge(
                             }
                             if (plan.isCharacterCardCandidate) {
                                 StateSemanticsBadge(label = "NPC LORE", kind = StateSemanticsKind.SELECTIVE)
+                            }
+                            TextButton(
+                                onClick = { onForgeSingleEntry(plan.id) },
+                                enabled = !isBusy
+                            ) {
+                                Text(
+                                    text = if (!plan.lastError.isNullOrBlank() || plan.isForged) "Retry" else "Forge",
+                                    color = if (!plan.lastError.isNullOrBlank()) c.crimsonAlert else c.copperPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (!plan.lastError.isNullOrBlank()) {
+                            Surface(
+                                color = c.dangerSoft,
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Last error: ${plan.lastError}",
+                                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                                    color = c.crimsonAlert,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
 

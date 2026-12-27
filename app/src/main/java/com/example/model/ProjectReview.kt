@@ -9,7 +9,9 @@ enum class ReviewOrigin(val label: String) {
     ORGANIZATION("Organization"),
     OVERVIEW("World Overview"),
     WRITING_STUDIO("Writing Studio"),
-    TIMELINE("Canon Timeline")
+    TIMELINE("Canon Timeline"),
+    FORGE("AI Forge"),
+    CHECKPOINT("World History")
 }
 
 enum class ReviewOutcome(val label: String) {

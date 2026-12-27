@@ -678,7 +678,8 @@ data class BlueprintEntryPlan(
     val briefDirective: String,
     val isCharacterCardCandidate: Boolean = false,
     val forgedContent: String = "",
-    val isForged: Boolean = false
+    val isForged: Boolean = false,
+    val lastError: String? = null
 )
 
 data class ForgeBlueprint(

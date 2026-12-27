@@ -1722,6 +1722,7 @@ object LorebookAndCardCodec {
                         put("isCharacterCardCandidate", p.isCharacterCardCandidate)
                         put("forgedContent", p.forgedContent)
                         put("isForged", p.isForged)
+                        if (!p.lastError.isNullOrBlank()) put("lastError", p.lastError)
                     })
                 }
                 put("plannedEntries", plansArr)
@@ -2145,7 +2146,8 @@ object LorebookAndCardCodec {
                             briefDirective = po.optString("briefDirective"),
                             isCharacterCardCandidate = po.optBoolean("isCharacterCardCandidate", false),
                             forgedContent = po.optString("forgedContent", ""),
-                            isForged = po.optBoolean("isForged", false)
+                            isForged = po.optBoolean("isForged", false),
+                            lastError = po.optString("lastError", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }

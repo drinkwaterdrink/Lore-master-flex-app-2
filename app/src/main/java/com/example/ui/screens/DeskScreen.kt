@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ProjectReviewBase
 import com.example.ui.components.InstrumentActionButton
 import com.example.ui.components.InstrumentSurfaceCard
+import com.example.ui.components.WorldHistoryDialog
 import com.example.ui.theme.InstrumentTypeScale
 import com.example.ui.theme.LoreMasterThemeTokens
 import com.example.viewmodel.LoreMasterUiState
@@ -100,6 +101,7 @@ fun DeskScreen(
     val issueCountFormatted = issues.size.toString().padStart(2, '0')
 
     var showEditMetaModal by remember { mutableStateOf(false) }
+    var showWorldHistoryDialog by remember { mutableStateOf(false) }
 
     val billboardShape = RoundedCornerShape(
         topStart = 12.dp,
@@ -712,6 +714,85 @@ fun DeskScreen(
                 }
             }
         }
+
+        // 7. `WORLD HISTORY` Durable Checkpoints Card
+        item {
+            PrototypeSectionCut(label = "WORLD HISTORY")
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(palette.surface1)
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(13.dp))
+                    .clickable { showWorldHistoryDialog = true }
+                    .padding(15.dp)
+                    .testTag("desk_world_history_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accentBrassSoft)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "CHECKPOINTS",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                            color = palette.accentBrass
+                        )
+                    }
+                    Text(
+                        text = "${uiState.worldCheckpoints.size} SAVED",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = uiState.worldCheckpoints.firstOrNull()?.label ?: "Save snapshots & restore revisions",
+                    style = InstrumentTypeScale.SectionTitle.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp
+                    ),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Compare changes since any saved checkpoint, restore a revision, or fork as a copy.",
+                    style = InstrumentTypeScale.CaptionLabel.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    color = palette.textSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { viewModel.createManualWorldCheckpoint() }) {
+                        Text("Save Snapshot", color = palette.accentCopper, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { showWorldHistoryDialog = true }) {
+                        Text("Browse History →", color = palette.textPrimary)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showWorldHistoryDialog) {
+        WorldHistoryDialog(
+            currentProject = activeProject,
+            checkpoints = uiState.worldCheckpoints,
+            onDismiss = { showWorldHistoryDialog = false },
+            onCreateCheckpoint = { label -> viewModel.createManualWorldCheckpoint(label) },
+            onRestoreRevision = { id -> viewModel.restoreWorldCheckpointAsRevision(id) },
+            onRestoreAsCopy = { id -> viewModel.restoreWorldCheckpointAsCopy(id) },
+            onDeleteCheckpoint = { id -> viewModel.deleteWorldCheckpoint(id) }
+        )
     }
 
     val overviewDraft = uiState.worldOverviewDraft

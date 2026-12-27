@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.50]
+
+### Added
+- **Durable World Checkpoints & History Restore (Roadmap Phase 3)**: Added an atomic per-world `WorldCheckpointStore` (retention capped at 15 snapshots), `WorldCheckpointDiff` comparison engine, and a **`WORLD HISTORY`** card on **Workbench** opening `WorldHistoryDialog`. Save labeled snapshots anytime, inspect added/removed/modified entry diffs, **Restore Revision** (automatically saves a safety checkpoint first so Undo/rollback is always safe), **Restore as Copy** (creates a fresh independent world), or delete old snapshots. Deleting a world removes its checkpoint file cleanly.
+- **AI Forge Item-Level Retry & Partial Persistence (Roadmap Phase 5)**: Added `lastError` persistence on `BlueprintEntryPlan`, immediate chunk-by-chunk saving during Batch Forge so partial progress is never lost on failure/cancel, a **`Retry N Left`** batch action, and individual **`Forge` / `Retry`** buttons + error banners on every Forge blueprint entry card.
+- **Review Receipts**: Added `ReviewOrigin.FORGE` and `ReviewOrigin.CHECKPOINT` receipts for durable audit trails.
+- **Unit Tests**: Added `WorldCheckpointAndForgeRetryTest` covering checkpoint diffs, atomic per-world storage/pruning/isolation, and `BlueprintEntryPlan.lastError` codec round-trips.
+
 ## [1.0.49]
 
 ### Fixed
