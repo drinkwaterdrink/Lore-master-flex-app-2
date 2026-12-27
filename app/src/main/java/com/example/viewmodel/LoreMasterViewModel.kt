@@ -496,13 +496,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         immediatePersist: Boolean = false
     ) {
         lastLocalMutationEpochMs = System.currentTimeMillis()
-        val nextRevision = mutated.revision + 1L
+        val previousRevision = _uiState.value.projects.firstOrNull { it.id == mutated.id }?.revision
+        val nextRevision = maxOf(previousRevision ?: 0L, mutated.revision) + 1L
         val versionedProject = mutated.copy(
             updatedAt = System.currentTimeMillis(),
             revision = nextRevision
         )
         val currentActive = _uiState.value.activeProject
-        if (recordUndo && currentActive != null) {
+        if (recordUndo && currentActive?.id == mutated.id) {
             if (undoStack.size >= 12) undoStack.removeFirst()
             undoStack.addLast(currentActive)
             redoStack.clear()

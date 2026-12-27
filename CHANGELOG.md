@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.9]
+
+### Fixed
+- Saves for the same world write in order and report Saved only for the revision that reached the database.
+- Undo and redo assign increasing revisions. Emergency checkpoints use atomic writes.
+- Room no longer falls back to deleting all tables when an upgrade lacks a migration.
+
 ## [1.0.8]
 
 ### Fixed

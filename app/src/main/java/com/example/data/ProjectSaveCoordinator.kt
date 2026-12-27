@@ -1,9 +1,11 @@
 package com.example.data
 
 import android.content.Context
+import android.util.AtomicFile
 import com.example.model.UniverseProject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -12,6 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -43,7 +48,7 @@ class ProjectSaveCoordinator(
     private val scope: CoroutineScope
 ) {
     private val projectJobs = ConcurrentHashMap<String, Job>()
-    private val pendingRevisions = ConcurrentHashMap<String, Long>()
+    private val projectWriteLocks = ConcurrentHashMap<String, Mutex>()
 
     private val _saveStates = MutableStateFlow<Map<String, ProjectSaveState>>(emptyMap())
     val saveStates: StateFlow<Map<String, ProjectSaveState>> = _saveStates.asStateFlow()
@@ -51,11 +56,9 @@ class ProjectSaveCoordinator(
     fun scheduleSave(
         project: UniverseProject,
         revision: Long,
-        immediate: Boolean = false,
-        onDurableAcknowledged: ((Long) -> Unit)? = null
+        immediate: Boolean = false
     ) {
         val projectId = project.id
-        pendingRevisions[projectId] = revision
 
         _saveStates.update { current ->
             val existing = current[projectId]
@@ -72,74 +75,76 @@ class ProjectSaveCoordinator(
         // Cancel previous pending save for THIS specific project only!
         projectJobs[projectId]?.cancel()
 
-        val job = scope.launch(Dispatchers.IO) {
+        val writeLock = projectWriteLocks.getOrPut(projectId) { Mutex() }
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                if (!immediate) {
-                    delay(260L)
-                }
-
-                // Serialize once on Dispatchers.IO for both emergency checkpoint and Room write
+                if (!immediate) delay(260L)
                 val updatedProject = project.copy(
                     updatedAt = System.currentTimeMillis(),
                     lorebook = project.lorebook.copy(name = project.name, description = project.description)
                 )
                 val serialized = LorebookAndCardCodec.serializeProject(updatedProject)
 
-                val cacheDir = context.cacheDir
-                val perProjectFile = File(cacheDir, "emergency_universe_${projectId}.json")
-                runCatching {
-                    perProjectFile.writeText(serialized)
-                }
+                writeLock.withLock {
+                    ensureActive()
+                    if (_saveStates.value[projectId]?.localRevision != revision) return@withLock
 
-                // Check if a newer revision was enqueued while serializing
-                val targetRevision = pendingRevisions[projectId] ?: revision
-                repository.saveProject(updatedProject, preSerializedPayload = serialized)
+                    val checkpoint = AtomicFile(File(context.cacheDir, "emergency_universe_${projectId}.json"))
+                    // A failed checkpoint must not prevent Room from saving the world.
+                    // AtomicFile retains the previous checkpoint if replacement fails.
+                    val checkpointError = runCatching {
+                        val output = checkpoint.startWrite()
+                        try {
+                            output.write(serialized.toByteArray(Charsets.UTF_8))
+                            checkpoint.finishWrite(output)
+                        } catch (error: Exception) {
+                            checkpoint.failWrite(output)
+                            throw error
+                        }
+                    }.exceptionOrNull()
 
-                // Once durably acknowledged in Room for the latest revision, remove the transient crash checkpoint
-                if (pendingRevisions[projectId] == targetRevision) {
-                    runCatching {
-                        if (perProjectFile.exists()) perProjectFile.delete()
-                        val legacyActiveFile = File(cacheDir, "emergency_active_universe.json")
-                        if (legacyActiveFile.exists()) legacyActiveFile.delete()
+                    try {
+                        repository.saveProject(updatedProject, preSerializedPayload = serialized)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        checkpointError?.let(error::addSuppressed)
+                        throw error
+                    }
+
+                    if (_saveStates.value[projectId]?.localRevision == revision) checkpoint.delete()
+                    _saveStates.update { current ->
+                        val state = current[projectId] ?: return@update current
+                        if (state.localRevision == revision) {
+                            current + (projectId to state.copy(
+                                durableRevision = revision,
+                                status = SaveStatus.SAVED,
+                                lastError = null
+                            ))
+                        } else {
+                            current + (projectId to state.copy(
+                                durableRevision = maxOf(state.durableRevision, revision)
+                            ))
+                        }
                     }
                 }
-
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 _saveStates.update { current ->
-                    val existing = current[projectId] ?: ProjectSaveState(
-                        projectId = projectId,
-                        localRevision = revision,
-                        durableRevision = targetRevision,
-                        status = SaveStatus.SAVED
-                    )
-                    current + (projectId to existing.copy(
-                        durableRevision = targetRevision,
-                        status = SaveStatus.SAVED,
-                        lastError = null
-                    ))
-                }
-                onDurableAcknowledged?.invoke(targetRevision)
-            } catch (ce: CancellationException) {
-                // Coalesced by newer revision of same project; do not mark failed
-                throw ce
-            } catch (t: Throwable) {
-                _saveStates.update { current ->
-                    val existing = current[projectId] ?: ProjectSaveState(
-                        projectId = projectId,
-                        localRevision = revision,
-                        durableRevision = 0L,
-                        status = SaveStatus.FAILED
-                    )
-                    current + (projectId to existing.copy(
+                    val state = current[projectId] ?: return@update current
+                    if (state.localRevision != revision) return@update current
+                    current + (projectId to state.copy(
                         status = SaveStatus.FAILED,
-                        lastError = t.localizedMessage ?: "Unknown persistence error"
+                        lastError = error.localizedMessage ?: "Unknown persistence error"
                     ))
                 }
-            } finally {
-                projectJobs.remove(projectId)
             }
         }
 
         projectJobs[projectId] = job
+        job.invokeOnCompletion { projectJobs.remove(projectId, job) }
+        job.start()
     }
 
     fun getProjectStatus(projectId: String): SaveStatus {

@@ -62,7 +62,7 @@ abstract class UniverseDatabase : RoomDatabase() {
                     context.applicationContext,
                     UniverseDatabase::class.java,
                     "loremaster_flex_universe.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { INSTANCE = it }
+                ).build().also { INSTANCE = it }
             }
         }
     }
