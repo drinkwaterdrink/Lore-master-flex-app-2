@@ -109,6 +109,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import com.example.data.ExportValidationReport
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
+import com.example.model.ArchitectContextScope
 import com.example.model.ArchitectPersonaPreset
 import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
@@ -1504,6 +1505,7 @@ fun LiveArchitectCoPilotDialog(
     var showLiveReasoningExpanded by remember { mutableStateOf(false) }
     var showPromptStudioModal by remember { mutableStateOf(false) }
     var showReviewHistoryDialog by remember { mutableStateOf(false) }
+    var showContextPreviewDialog by remember { mutableStateOf(false) }
 
     val activeProject = uiState.activeProject
     val activeCard = uiState.activeCard
@@ -1721,6 +1723,42 @@ fun LiveArchitectCoPilotDialog(
                         .height(1.dp)
                         .background(palette.borderStrong)
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArchitectContextScope.entries.forEach { scope ->
+                        val label = if (scope == ArchitectContextScope.SELECTED_ENTRIES) {
+                            "Selected (${uiState.multiSelectedEntryUids.size})"
+                        } else {
+                            scope.label
+                        }
+                        FilterChip(
+                            selected = uiState.architectScope == scope,
+                            onClick = { viewModel.setArchitectScope(scope) },
+                            label = { Text(label) }
+                        )
+                    }
+                    TextButton(onClick = { showContextPreviewDialog = true }) {
+                        Text("View context")
+                    }
+                    TextButton(onClick = {
+                        if (inputPrompt.isNotBlank()) {
+                            val q = inputPrompt
+                            inputPrompt = ""
+                            viewModel.askArchitectWhy(q)
+                        } else {
+                            inputPrompt = "Why would ${activeCard?.name ?: "this character"} act this way here? Quote evidence, separate canon from inference, and offer competing interpretations."
+                        }
+                    }) {
+                        Text("Ask why")
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -2355,6 +2393,47 @@ fun LiveArchitectCoPilotDialog(
                 },
                 confirmButton = {
                     TextButton(onClick = { showReviewHistoryDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
+
+        if (showContextPreviewDialog) {
+            val preview = viewModel.buildArchitectContextPreview()
+            AlertDialog(
+                onDismissRequest = { showContextPreviewDialog = false },
+                title = { Text("Context preview") },
+                text = {
+                    if (preview == null) {
+                        Text("No active world selected.")
+                    } else {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Provider: ${preview.providerLabel}", style = MaterialTheme.typography.labelLarge)
+                            Text("Model: ${preview.modelId}", style = MaterialTheme.typography.bodySmall)
+                            Text("Host: ${preview.hostLabel}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Scope: ${preview.scope.label} · Est. ~${preview.estimatedTokens} tokens",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text("Included:", style = MaterialTheme.typography.labelLarge)
+                            preview.includedItems.forEach { item ->
+                                Text("• $item", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(preview.omittedNote, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            Text(
+                                "Credentials and API keys are never included in prompts or context previews.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentSage
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showContextPreviewDialog = false }) {
                         Text("Close")
                     }
                 }

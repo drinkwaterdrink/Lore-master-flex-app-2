@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.30]
+
+### Added
+- World Architect now includes a **Scope picker** (`World index`, `Current entry`, `Current card`, `Selected`), a credential-free **View context** preview (provider, model, sanitized host, mode, estimated tokens, included/omitted items), and an **Ask why** action for quoted-evidence scene/character analysis separating canon from inference.
+
 ## [1.0.29]
 
 ### Added

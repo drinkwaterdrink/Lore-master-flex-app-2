@@ -34,6 +34,9 @@ import java.util.UUID
 import com.example.model.CustomForgeModule
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
+import com.example.model.ArchitectContextBuilder
+import com.example.model.ArchitectContextPreview
+import com.example.model.ArchitectContextScope
 import com.example.model.ArchitectMessage
 import com.example.model.ArchitectPersonaPreset
 import com.example.model.ArchitectPrefillPlacement
@@ -279,7 +282,9 @@ data class LoreMasterUiState(
     val inspectedPromptTrace: PromptAssemblyTrace? = null,
     // Draft World Overview
     val worldOverviewDraft: WorldOverviewDraft? = null,
-    val isDraftingWorldOverview: Boolean = false
+    val isDraftingWorldOverview: Boolean = false,
+    // World Architect Scope & Context Preview
+    val architectScope: ArchitectContextScope = ArchitectContextScope.WORLD_INDEX
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -3854,6 +3859,34 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closePromptInspector() {
         _uiState.update { it.copy(inspectedPromptTrace = null) }
+    }
+
+    fun setArchitectScope(scope: ArchitectContextScope) {
+        _uiState.update { it.copy(architectScope = scope) }
+    }
+
+    fun buildArchitectContextPreview(): ArchitectContextPreview? {
+        val state = _uiState.value
+        val active = state.activeProject ?: return null
+        return ArchitectContextBuilder.buildPreview(
+            project = active,
+            scope = state.architectScope,
+            activeEntry = state.activeEntry,
+            activeCard = state.activeCard,
+            selectedEntryUids = state.multiSelectedEntryUids,
+            profile = state.activeConnectionProfile,
+            useMockAiMode = state.useMockAiMode
+        )
+    }
+
+    fun askArchitectWhy(question: String) {
+        val state = _uiState.value
+        val prompt = ArchitectContextBuilder.buildAskWhyPrompt(
+            question = question,
+            activeCard = state.activeCard,
+            activeEntry = state.activeEntry
+        )
+        sendArchitectPrompt(prompt)
     }
 
     // --- Draft World Overview ---
