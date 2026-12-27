@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.10]
+
+### Fixed
+- Recovery waits for each database save before retiring its checkpoint. Failed restores remain available to retry.
+- Deleting a world blocks queued edits and records the deletion in Room so an old checkpoint cannot restore it after a restart.
+
 ## [1.0.9]
 
 ### Fixed

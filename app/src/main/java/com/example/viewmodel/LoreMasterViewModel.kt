@@ -272,6 +272,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private val _uiState = MutableStateFlow(LoreMasterUiState())
     val uiState: StateFlow<LoreMasterUiState> = _uiState.asStateFlow()
 
+    private var recoveryJob: Job? = null
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
     private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
@@ -494,7 +495,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         toastMessage: String? = null,
         recordUndo: Boolean = true,
         immediatePersist: Boolean = false
-    ) {
+    ): Pair<Long, Job>? {
+        if (saveCoordinator.isBlocked(mutated.id)) return null
         lastLocalMutationEpochMs = System.currentTimeMillis()
         val previousRevision = _uiState.value.projects.firstOrNull { it.id == mutated.id }?.revision
         val nextRevision = maxOf(previousRevision ?: 0L, mutated.revision) + 1L
@@ -527,14 +529,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         // 2. Coordinated background Room write + Multi-World Emergency Cache (F-15)
-        saveCoordinator.scheduleSave(
+        val saveJob = saveCoordinator.scheduleSave(
             project = versionedProject,
             revision = nextRevision,
             immediate = immediatePersist
-        )
+        ) ?: return null
 
         // 3. Debounced Cross-Ref, Canon Audit, Recursion & Simulation refresh on background dispatcher
         scheduleBackgroundAnalysis(versionedProject, delayMs = 450L, force = true)
+        return nextRevision to saveJob
     }
 
     /**
@@ -921,39 +924,46 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun recoverEmergencyBackup() {
-        val snapshots = saveCoordinator.loadPendingEmergencySnapshots()
-        if (snapshots.isEmpty()) {
-            _uiState.update { it.copy(hasEmergencyBackup = false) }
-            return
-        }
-        runCatching {
-            snapshots.forEach { restored ->
-                commitProjectMutation(
-                    restored,
-                    toastMessage = null,
-                    immediatePersist = true
-                )
-            }
-            saveCoordinator.clearAllEmergencySnapshots()
-            val primary = snapshots.first()
-            _uiState.update {
-                it.copy(
-                    activeProjectId = primary.id,
-                    hasEmergencyBackup = false,
-                    statusBannerMessage = if (snapshots.size == 1) {
-                        "Recovered snapshot for '${primary.name}' from emergency cache"
-                    } else {
-                        "Recovered ${snapshots.size} world snapshots from emergency cache"
+        if (recoveryJob?.isActive == true) return
+        recoveryJob = viewModelScope.launch {
+            try {
+                val snapshots = saveCoordinator.loadPendingEmergencySnapshots()
+                var recoveredCount = 0
+                snapshots.forEach { snapshot ->
+                    val (revision, saveJob) = commitProjectMutation(
+                        snapshot,
+                        recordUndo = false,
+                        immediatePersist = true
+                    ) ?: return@forEach
+                    saveJob.join()
+                    val durableRevision = saveCoordinator.saveStates.value[snapshot.id]?.durableRevision ?: 0L
+                    if (durableRevision >= revision && !saveCoordinator.isBlocked(snapshot.id)) {
+                        saveCoordinator.retireRecoveredSnapshot(snapshot)
+                        recoveredCount++
                     }
-                )
+                }
+                val remaining = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
+                _uiState.update {
+                    it.copy(
+                        hasEmergencyBackup = remaining,
+                        statusBannerMessage = if (recoveredCount > 0) {
+                            "Recovered $recoveredCount world snapshot(s)"
+                        } else null,
+                        errorBannerMessage = if (remaining) {
+                            "Some snapshots are still available. Review save errors and try Restore again."
+                        } else null
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorBannerMessage = "Could not recover world snapshots: ${error.localizedMessage}") }
             }
-        }.onFailure {
-            _uiState.update { it.copy(errorBannerMessage = "Emergency backup could not be parsed.") }
         }
     }
 
     fun dismissEmergencyBackup() {
-        saveCoordinator.clearAllEmergencySnapshots()
+        if (recoveryJob?.isActive == true) return
         _uiState.update { it.copy(hasEmergencyBackup = false) }
     }
 
@@ -1496,13 +1506,38 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun deleteProject(projectId: String) {
-        if (_uiState.value.projects.size <= 1) {
+        val projects = _uiState.value.projects
+        if (projects.none { it.id == projectId } || saveCoordinator.isBlocked(projectId)) return
+        if (projects.count { !saveCoordinator.isBlocked(it.id) } <= 1) {
             _uiState.update { it.copy(errorBannerMessage = "Cannot delete the last remaining universe.") }
             return
         }
+
         viewModelScope.launch {
-            repository.deleteProject(projectId)
-            _uiState.update { it.copy(statusBannerMessage = "Deleted universe project") }
+            try {
+                if (!saveCoordinator.deleteProject(projectId)) return@launch
+                undoStack.removeAll { it.id == projectId }
+                redoStack.removeAll { it.id == projectId }
+                val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
+                _uiState.update {
+                    it.copy(
+                        hasEmergencyBackup = it.hasEmergencyBackup && hasBackup,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        statusBannerMessage = "Deleted universe project"
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A delete failure may have cancelled a pending save. Requeue the
+                // current draft when the world is still available for editing.
+                val draft = _uiState.value.projects.firstOrNull { it.id == projectId }
+                if (draft != null && !saveCoordinator.isBlocked(projectId)) {
+                    commitProjectMutation(draft, recordUndo = false, immediatePersist = true)
+                }
+                _uiState.update { it.copy(errorBannerMessage = "Could not finish deleting the world: ${error.localizedMessage}") }
+            }
         }
     }
 

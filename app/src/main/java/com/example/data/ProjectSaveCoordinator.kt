@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -47,6 +48,7 @@ class ProjectSaveCoordinator(
     private val repository: UniverseRepository,
     private val scope: CoroutineScope
 ) {
+    private val blockedProjects = ConcurrentHashMap.newKeySet<String>()
     private val projectJobs = ConcurrentHashMap<String, Job>()
     private val projectWriteLocks = ConcurrentHashMap<String, Mutex>()
 
@@ -57,8 +59,9 @@ class ProjectSaveCoordinator(
         project: UniverseProject,
         revision: Long,
         immediate: Boolean = false
-    ) {
+    ): Job? {
         val projectId = project.id
+        if (isBlocked(projectId)) return null
 
         _saveStates.update { current ->
             val existing = current[projectId]
@@ -87,7 +90,7 @@ class ProjectSaveCoordinator(
 
                 writeLock.withLock {
                     ensureActive()
-                    if (_saveStates.value[projectId]?.localRevision != revision) return@withLock
+                    if (isBlocked(projectId) || _saveStates.value[projectId]?.localRevision != revision) return@withLock
 
                     val checkpoint = AtomicFile(File(context.cacheDir, "emergency_universe_${projectId}.json"))
                     // A failed checkpoint must not prevent Room from saving the world.
@@ -145,6 +148,33 @@ class ProjectSaveCoordinator(
         projectJobs[projectId] = job
         job.invokeOnCompletion { projectJobs.remove(projectId, job) }
         job.start()
+        return job
+    }
+
+    fun isBlocked(projectId: String): Boolean = projectId in blockedProjects
+
+    suspend fun deleteProject(projectId: String): Boolean {
+        if (!blockedProjects.add(projectId)) return false
+        var deleted = false
+        try {
+            projectJobs[projectId]?.cancel()
+            withContext(Dispatchers.IO) {
+                projectWriteLocks.getOrPut(projectId) { Mutex() }.withLock {
+                    // Room records deletion in the same transaction as removing the world.
+                    // If cleanup is interrupted, startup will still ignore its checkpoints.
+                    repository.deleteProject(projectId)
+                    deleted = true
+                    checkpointFiles().filter { readCheckpoint(it)?.id == projectId }.forEach { it.delete() }
+                }
+            }
+            return true
+        } finally {
+            if (deleted) {
+                _saveStates.update { it - projectId }
+            } else {
+                blockedProjects.remove(projectId)
+            }
+        }
     }
 
     fun getProjectStatus(projectId: String): SaveStatus {
@@ -154,37 +184,41 @@ class ProjectSaveCoordinator(
     /**
      * Loads any unacknowledged emergency snapshots left in cacheDir after an unexpected process death.
      */
-    fun loadPendingEmergencySnapshots(): List<UniverseProject> {
-        val cacheDir = context.cacheDir
-        val files = cacheDir.listFiles { file ->
-            file.isFile &&
-                (file.name.startsWith("emergency_universe_") || file.name == "emergency_active_universe.json") &&
-                file.name.endsWith(".json") &&
-                file.length() > 32L
-        }?.toList().orEmpty()
-
+    suspend fun loadPendingEmergencySnapshots(): List<UniverseProject> = withContext(Dispatchers.IO) {
         val recoveredById = linkedMapOf<String, UniverseProject>()
-        files.sortedByDescending { it.lastModified() }.forEach { file ->
-            runCatching {
-                val proj = LorebookAndCardCodec.deserializeProject(file.readText())
-                val existing = recoveredById[proj.id]
-                if (existing == null || proj.revision > existing.revision || proj.updatedAt > existing.updatedAt) {
-                    recoveredById[proj.id] = proj
+        checkpointFiles().sortedByDescending { it.lastModified() }.forEach { file ->
+            val project = readCheckpoint(file) ?: return@forEach
+            if (isBlocked(project.id) || repository.isDeleted(project.id)) return@forEach
+            val existing = recoveredById[project.id]
+            if (existing == null || compareValuesBy(project, existing, { it.revision }, { it.updatedAt }) > 0) {
+                recoveredById[project.id] = project
+            }
+        }
+        recoveredById.values.toList()
+    }
+
+    suspend fun retireRecoveredSnapshot(snapshot: UniverseProject) = withContext(Dispatchers.IO) {
+        projectWriteLocks.getOrPut(snapshot.id) { Mutex() }.withLock {
+            // A legacy checkpoint can coexist with a per-world checkpoint. Retire only
+            // files covered by the committed restore, leaving newer snapshots intact.
+            checkpointFiles().forEach { file ->
+                val stored = readCheckpoint(file) ?: return@forEach
+                if (stored.id == snapshot.id &&
+                    compareValuesBy(stored, snapshot, { it.revision }, { it.updatedAt }) <= 0
+                ) {
+                    file.delete()
                 }
             }
         }
-        return recoveredById.values.toList()
     }
 
-    fun clearAllEmergencySnapshots() {
-        val cacheDir = context.cacheDir
-        cacheDir.listFiles { file ->
+    private fun checkpointFiles(): List<File> =
+        context.cacheDir.listFiles { file ->
             file.isFile &&
                 (file.name.startsWith("emergency_universe_") || file.name == "emergency_active_universe.json") &&
                 file.name.endsWith(".json")
-        }?.forEach { file ->
-            runCatching { file.delete() }
-        }
-    }
-}
+        }?.toList().orEmpty()
 
+    private fun readCheckpoint(file: File): UniverseProject? =
+        runCatching { LorebookAndCardCodec.deserializeProject(file.readText()) }.getOrNull()
+}

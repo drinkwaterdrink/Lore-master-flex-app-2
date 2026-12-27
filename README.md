@@ -73,7 +73,7 @@ Imports handle UTF-8 BOMs, Android Storage Access Framework (SAF) display names,
 
 ## Installing & Updating from GitHub Releases
 
-Staging-Codex pushes publish a separate **Staging** prerelease when the build checks pass. Its version comes from `version.properties`. Check **Settings → About** for the version and build number on your device. Staging requires the signing certificate used by public version 1.0.6 so an eligible installation can update in place. Android also requires an increasing build number, so switching back to an older stable APK may require waiting for a newer stable build.
+Each successful Staging-Codex push publishes a versioned **Staging** prerelease on the [GitHub Releases page](https://github.com/drinkwaterdrink/Lore-master-flex-app-2/releases). Open the newest **LoreMaster Flex Staging** entry and download the APK from **Assets**. GitHub's **Latest** badge identifies the stable channel. Its version comes from `version.properties`. Check **Settings → About** for the version and build number on your device. Staging requires the signing certificate used by public version 1.0.6 so an eligible installation can update in place. Android also requires an increasing build number, so switching back to an older stable APK may require waiting for a newer stable build.
 
 
 ### Quick Install on Android (Android 7.0 / API 24+)
