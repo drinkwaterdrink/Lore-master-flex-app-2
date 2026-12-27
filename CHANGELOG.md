@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.42]
+
+### Fixed
+- Tightened CI diagnostic grep pattern in `.github/workflows/staging-apk.yml` so real Kotlin/lint/test errors are not crowded out by `> Task` lines.
+
 ## [1.0.41]
 
 ### Fixed
