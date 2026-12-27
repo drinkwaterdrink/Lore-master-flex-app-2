@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -90,6 +92,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.UniversalExporter
 import com.example.model.LoreKeywordValidator
 import com.example.model.CrossRefMention
 import com.example.model.DreamWeaverBook
@@ -223,7 +228,9 @@ fun StudioScreen(
                 onCancelWritingPass = viewModel::cancelWritingStudioPass,
                 onApplyWritingEdit = { viewModel.applyPendingWritingStudioEdit() },
                 onDismissWritingEdit = viewModel::dismissWritingStudioEdit,
-                onAutoSplitOversized = { viewModel.autoSplitOversizedEntry(activeEntry.uid) },
+                onAutoSplitOversized = { splitIndex, p1, p2, preserve ->
+                    viewModel.autoSplitOversizedEntry(activeEntry.uid, splitIndex, p1, p2, preserve)
+                },
                 onGenerateBlindSpotSynonyms = { viewModel.generateBlindSpotSynonymsForEntry(activeEntry.uid) },
                 onAddBlindSpotKey = { kw -> viewModel.addBlindSpotKeywordToEntry(activeEntry.uid, kw) },
                 onAutoContextualize = { viewModel.autoContextualizeSingleEntry(activeEntry.uid) },
@@ -2351,7 +2358,7 @@ private fun FullScreenEntryDetailEditor(
     onCancelWritingPass: () -> Unit = {},
     onApplyWritingEdit: () -> Unit = {},
     onDismissWritingEdit: () -> Unit = {},
-    onAutoSplitOversized: () -> Unit = {},
+    onAutoSplitOversized: (Int, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onGenerateBlindSpotSynonyms: () -> Unit = {},
     onAddBlindSpotKey: (String) -> Unit = {},
     onAutoContextualize: () -> Unit = {},
@@ -2363,6 +2370,7 @@ private fun FullScreenEntryDetailEditor(
     var editorSubTab by remember { mutableIntStateOf(0) }
     var showTemplateInsertMenu by remember { mutableStateOf(false) }
     var showConfirmDeleteDialog by remember { mutableStateOf(false) }
+    var showSplitPreviewDialog by remember { mutableStateOf(false) }
 
     val wordCount = remember(entry.content) {
         entry.content.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
@@ -3743,7 +3751,7 @@ private fun FullScreenEntryDetailEditor(
                             Text("3-Part NPC Split", style = InstrumentTypeScale.CaptionLabel, color = palette.accentCopper)
                         }
                         OutlinedButton(
-                            onClick = onAutoSplitOversized,
+                            onClick = { showSplitPreviewDialog = true },
                             border = BorderStroke(1.dp, palette.accentBrass),
                             shape = RoundedCornerShape(9.dp),
                             modifier = Modifier.weight(1f)
@@ -3762,6 +3770,17 @@ private fun FullScreenEntryDetailEditor(
                 }
             }
         }
+    }
+
+    if (showSplitPreviewDialog) {
+        EntrySplitPreviewDialog(
+            entry = entry,
+            onDismiss = { showSplitPreviewDialog = false },
+            onConfirmSplit = { splitIndex, p1, p2, preserve ->
+                showSplitPreviewDialog = false
+                onAutoSplitOversized(splitIndex, p1, p2, preserve)
+            }
+        )
     }
 
     if (showConfirmDeleteDialog) {
@@ -3842,7 +3861,6 @@ private fun FindAndReplaceModal(
         }
     )
 }
-
 @Composable
 private fun EventGroupCreatorModal(
     onDismiss: () -> Unit,
@@ -3960,4 +3978,191 @@ private fun EventGroupCreatorModal(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun EntrySplitPreviewDialog(
+    entry: STEntry,
+    onDismiss: () -> Unit,
+    onConfirmSplit: (splitIndex: Int, part1Title: String, part2Title: String, preserveRules: Boolean) -> Unit
+) {
+    val palette = LoreMasterThemeTokens.colors
+    val initialPlan = remember(entry.content) { UniversalExporter.previewEntrySplit(entry) }
+    val unitCount = initialPlan?.units?.size ?: 0
+    var splitIdx by remember(entry.uid, unitCount) { mutableIntStateOf((unitCount / 2).coerceAtLeast(1)) }
+    var preserveRules by remember(entry.uid) { mutableStateOf(true) }
+    val baseTitle = remember(entry.comment, entry.uid) { entry.comment.ifBlank { "Entry #${entry.uid}" } }
+    var part1Title by remember(entry.uid) { mutableStateOf("$baseTitle (Part 1: Overview)") }
+    var part2Title by remember(entry.uid) { mutableStateOf("$baseTitle (Part 2: Deep Chronicles)") }
+    val plan = remember(entry, splitIdx, preserveRules) {
+        UniversalExporter.previewEntrySplit(entry, splitIdx, preserveRules)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Surface(
+            color = palette.bgCanvas,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, palette.borderStrong),
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Preview Entry Split",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                if (plan == null) {
+                    Text(
+                        text = "This entry needs at least 2 paragraphs, sentences, or lines so neither split side is empty.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = onDismiss) { Text("Close") }
+                    }
+                } else {
+                    Text(
+                        text = "Splitting on ${plan.unitKind} · After #${plan.splitIndex} of ${plan.units.size} (Original ~${plan.originalTokens}t)",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                        color = palette.accentBrass
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = { splitIdx = (splitIdx - 1).coerceAtLeast(1) },
+                            enabled = splitIdx > 1
+                        ) { Text("◀ Earlier") }
+                        Spacer(modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = { splitIdx = (splitIdx + 1).coerceAtMost(plan.units.lastIndex) },
+                            enabled = splitIdx < plan.units.lastIndex
+                        ) { Text("Later ▶") }
+                    }
+                    if (plan.units.size > 2) {
+                        Slider(
+                            value = splitIdx.toFloat(),
+                            onValueChange = { splitIdx = it.toInt().coerceIn(1, plan.units.lastIndex) },
+                            valueRange = 1f..plan.units.lastIndex.toFloat(),
+                            steps = (plan.units.size - 3).coerceAtLeast(0),
+                            colors = SliderDefaults.colors(
+                                thumbColor = palette.accentCopper,
+                                activeTrackColor = palette.accentCopper
+                            )
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = part1Title,
+                        onValueChange = { part1Title = it },
+                        label = { Text("Part 1 title (~${plan.part1Tokens}t)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        color = palette.surface1,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = plan.part1Body.take(360) + if (plan.part1Body.length > 360) "…" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = part2Title,
+                        onValueChange = { part2Title = it },
+                        label = { Text("Part 2 title (~${plan.part2Tokens}t)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        color = palette.surface1,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = plan.part2Body.take(360) + if (plan.part2Body.length > 360) "…" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { preserveRules = !preserveRules }
+                    ) {
+                        Checkbox(checked = preserveRules, onCheckedChange = { preserveRules = it })
+                        Text(
+                            text = "Preserve activation rules (recommended)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary
+                        )
+                    }
+                    Surface(
+                        color = palette.accentBrassSoft,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = plan.activationImpactNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Button(
+                            onClick = { onConfirmSplit(plan.splitIndex, part1Title, part2Title, preserveRules) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentCopper,
+                                contentColor = palette.inkPrimary
+                            )
+                        ) {
+                            Text("Split into 2 Entries", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

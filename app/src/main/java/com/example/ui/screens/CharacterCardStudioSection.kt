@@ -29,11 +29,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -817,38 +822,119 @@ private fun FullScreenCharacterCardEditor(
                         color = c.textPrimary
                     )
 
+                    var editingGreetingIdx by remember(card.id) { mutableStateOf<Int?>(null) }
+                    var editingGreetingDraft by remember(card.id) { mutableStateOf("") }
+
                     card.alternateGreetings.forEachIndexed { idx, greeting ->
+                        val isEditingThis = editingGreetingIdx == idx
                         Surface(
                             color = c.bgSecondary,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, c.borderStroke),
+                            border = BorderStroke(1.dp, if (isEditingThis) c.copperPrimary else c.borderStroke),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.Top,
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(10.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
                                         text = "ALTERNATE GREETING #${idx + 1}",
                                         style = InstrumentTypeScale.KickerLabel,
                                         color = c.copperPrimary
                                     )
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val mutable = card.alternateGreetings.toMutableList()
+                                                val item = mutable.removeAt(idx)
+                                                mutable.add(idx - 1, item)
+                                                onUpdateCard(card.copy(alternateGreetings = mutable))
+                                                editingGreetingIdx = null
+                                            },
+                                            enabled = idx > 0,
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.ArrowUpward, contentDescription = "Move greeting up", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val mutable = card.alternateGreetings.toMutableList()
+                                                val item = mutable.removeAt(idx)
+                                                mutable.add(idx + 1, item)
+                                                onUpdateCard(card.copy(alternateGreetings = mutable))
+                                                editingGreetingIdx = null
+                                            },
+                                            enabled = idx < card.alternateGreetings.lastIndex,
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.ArrowDownward, contentDescription = "Move greeting down", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val oldPrimary = card.firstMes
+                                                val updatedAlts = card.alternateGreetings.toMutableList().apply {
+                                                    if (oldPrimary.isNotBlank()) this[idx] = oldPrimary else removeAt(idx)
+                                                }
+                                                onUpdateCard(card.copy(firstMes = greeting, alternateGreetings = updatedAlts))
+                                                editingGreetingIdx = null
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.SwapVert, contentDescription = "Swap with primary greeting", tint = c.copperPrimary, modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (isEditingThis) {
+                                                    val updated = card.alternateGreetings.mapIndexed { i, g ->
+                                                        if (i == idx) editingGreetingDraft.trim() else g
+                                                    }.filter { it.isNotBlank() }
+                                                    onUpdateCard(card.copy(alternateGreetings = updated))
+                                                    editingGreetingIdx = null
+                                                } else {
+                                                    editingGreetingIdx = idx
+                                                    editingGreetingDraft = greeting
+                                                }
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isEditingThis) Icons.Default.Check else Icons.Default.Edit,
+                                                contentDescription = if (isEditingThis) "Save greeting" else "Edit greeting",
+                                                tint = if (isEditingThis) c.eucalyptusReady else c.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val updated = card.alternateGreetings.filterIndexed { i, _ -> i != idx }
+                                                onUpdateCard(card.copy(alternateGreetings = updated))
+                                                editingGreetingIdx = null
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete greeting", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                if (isEditingThis) {
+                                    OutlinedTextField(
+                                        value = editingGreetingDraft,
+                                        onValueChange = { editingGreetingDraft = it },
+                                        minLines = 3,
+                                        maxLines = 8,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
                                     Text(
                                         text = greeting,
                                         style = InstrumentTypeScale.BodyCopy,
                                         color = c.textPrimary
                                     )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val updated = card.alternateGreetings.filterIndexed { i, _ -> i != idx }
-                                        onUpdateCard(card.copy(alternateGreetings = updated))
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete greeting", tint = c.crimsonAlert, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }

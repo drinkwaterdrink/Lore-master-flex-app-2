@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.51]
+
+### Added
+- **Interactive Oversized-Entry Split Preview (Roadmap Phase 2)**: Replaced blind 2x splitting with `EntrySplitPreviewDialog` and real paragraph / sentence / line boundary detection (`UniversalExporter.previewEntrySplit`). Preview both sides and their token counts, move the split boundary interactively with `◀ Earlier` / `Later ▶` or slider, edit both titles, and keep all triggers, selective logic, recursion guards, and placement intact by default. Atomic single-sentence entries safely refuse to create empty sides.
+- **Alternate Greeting Reordering, Inline Edit & Swap-to-Primary (Roadmap Phase 4)**: Added `↑` / `↓` reorder buttons, inline editing, and a **Swap with Primary (`first_mes`)** button on every alternate greeting card inside Character Card Studio so you can reorganize openings without losing existing text.
+- **Unit Tests**: Added `EntrySplitTest` covering sentence-boundary splits, atomic-entry guards, activation-rule preservation, and simulator verification.
+
 ## [1.0.50]
 
 ### Added

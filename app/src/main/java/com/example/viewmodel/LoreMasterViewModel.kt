@@ -6853,14 +6853,33 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         return false
     }
 
-    fun autoSplitOversizedEntry(uid: Int) {
+    fun autoSplitOversizedEntry(
+        uid: Int,
+        splitIndex: Int? = null,
+        part1Title: String? = null,
+        part2Title: String? = null,
+        preserveActivationRules: Boolean = true
+    ) {
         val active = _uiState.value.activeProject ?: return
         val entry = active.lorebook.entries.find { it.uid == uid } ?: return
+        if (UniversalExporter.previewEntrySplit(entry, splitIndex, preserveActivationRules) == null) {
+            _uiState.update {
+                it.copy(statusBannerMessage = "Entry needs at least 2 paragraphs, sentences, or lines to split safely.")
+            }
+            return
+        }
         val nextUid = (active.lorebook.entries.maxOfOrNull { it.uid } ?: 100) + 1
-        val splitEntries = UniversalExporter.autoSplitOversizedEntry(entry, nextUid)
+        val splitEntries = UniversalExporter.autoSplitOversizedEntry(
+            entry = entry,
+            nextAvailableUid = nextUid,
+            splitIndex = splitIndex,
+            part1Title = part1Title,
+            part2Title = part2Title,
+            preserveActivationRules = preserveActivationRules
+        )
         val remaining = active.lorebook.entries.filter { it.uid != uid }
         val updatedProject = active.copy(lorebook = active.lorebook.copy(entries = remaining + splitEntries))
-        commitProjectMutation(updatedProject, "Auto-split oversized entry '${entry.comment}' into 2 modular entries", immediatePersist = true)
+        commitProjectMutation(updatedProject, "Split '${entry.comment}' into 2 entries", immediatePersist = true)
     }
 
     // --- Toggleable Entry Naming Taxonomy & Color-Coded Entry Card UI ---

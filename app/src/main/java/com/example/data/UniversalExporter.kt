@@ -249,39 +249,120 @@ object UniversalExporter {
     }
 
     /**
-     * Splits an oversized entry (>1,500 tokens) into modular linked sub-entries along paragraph boundaries.
+     * Structured preview for splitting an oversized entry along real paragraph, sentence, or line boundaries.
      */
-    fun autoSplitOversizedEntry(entry: STEntry, nextAvailableUid: Int): List<STEntry> {
-        val cleanBody = entry.content.removePrefix("----\n").removePrefix("----").trim()
-        val paragraphs = cleanBody.split(Regex("""\n\s*\n""")).filter { it.isNotBlank() }
-        val (part1Body, part2Body) = if (paragraphs.size >= 2) {
-            val mid = paragraphs.size / 2
-            paragraphs.take(mid).joinToString("\n\n") to paragraphs.drop(mid).joinToString("\n\n")
+    data class EntrySplitPlan(
+        val unitKind: String,
+        val units: List<String>,
+        val splitIndex: Int,
+        val part1Body: String,
+        val part2Body: String,
+        val part1Tokens: Int,
+        val part2Tokens: Int,
+        val originalTokens: Int,
+        val activationImpactNote: String
+    )
+
+    fun splitUnits(content: String): Pair<String, List<String>> {
+        val cleanBody = content.removePrefix("----\n").removePrefix("----").trim()
+        if (cleanBody.isBlank()) return "lines" to emptyList()
+        val paragraphs = cleanBody.split(Regex("""\n\s*\n""")).map { it.trim() }.filter { it.isNotBlank() }
+        if (paragraphs.size >= 2) return "paragraphs" to paragraphs
+        val sentences = cleanBody.split(Regex("""(?<=[.!?]["”’)\]]?)\s+""")).map { it.trim() }.filter { it.isNotBlank() }
+        if (sentences.size >= 2) return "sentences" to sentences
+        val lines = cleanBody.lines().map { it.trim() }.filter { it.isNotBlank() }
+        return "lines" to lines
+    }
+
+    fun previewEntrySplit(
+        entry: STEntry,
+        splitIndex: Int? = null,
+        preserveActivationRules: Boolean = true
+    ): EntrySplitPlan? {
+        val (unitKind, units) = splitUnits(entry.content)
+        if (units.size < 2) return null
+        val sep = when (unitKind) {
+            "paragraphs" -> "\n\n"
+            "sentences" -> " "
+            else -> "\n"
+        }
+        val idx = (splitIndex ?: (units.size / 2)).coerceIn(1, units.lastIndex)
+        val part1Body = units.take(idx).joinToString(sep).trim()
+        val part2Body = units.drop(idx).joinToString(sep).trim()
+        if (part1Body.isBlank() || part2Body.isBlank()) return null
+
+        val part1Tokens = STEntry(content = part1Body).estimateTokens()
+        val part2Tokens = STEntry(content = part2Body).estimateTokens()
+        val originalTokens = entry.estimateTokens()
+        val note = if (preserveActivationRules) {
+            "Preserves all triggers, selective logic, recursion guards, and placement. Both parts trigger on the same keys (${part1Tokens}t + ${part2Tokens}t); edit Part 2 keys if you want separate activation."
         } else {
-            val lines = cleanBody.lines()
-            val half = (lines.size / 2).coerceAtLeast(1)
-            lines.take(half).joinToString("\n") to lines.drop(half).joinToString("\n")
+            "Adds secondary hints ('overview' / 'chronicles', 'details') and shifts Part 2 order by -5."
+        }
+        return EntrySplitPlan(
+            unitKind = unitKind,
+            units = units,
+            splitIndex = idx,
+            part1Body = part1Body,
+            part2Body = part2Body,
+            part1Tokens = part1Tokens,
+            part2Tokens = part2Tokens,
+            originalTokens = originalTokens,
+            activationImpactNote = note
+        )
+    }
+
+    /**
+     * Splits an oversized entry into two non-empty linked sub-entries along real paragraph or sentence boundaries.
+     * Preserves original activation rules by default and refuses to create empty sides.
+     */
+    fun autoSplitOversizedEntry(
+        entry: STEntry,
+        nextAvailableUid: Int,
+        splitIndex: Int? = null,
+        part1Title: String? = null,
+        part2Title: String? = null,
+        preserveActivationRules: Boolean = true
+    ): List<STEntry> {
+        val plan = previewEntrySplit(entry, splitIndex, preserveActivationRules) ?: return listOf(entry)
+        val hadDividerPrefix = entry.content.trimStart().startsWith("----")
+        val baseTitle = entry.comment.ifBlank { "Entry #${entry.uid}" }
+        val resolvedTitle1 = part1Title?.trim()?.takeIf { it.isNotBlank() } ?: "$baseTitle (Part 1: Overview)"
+        val resolvedTitle2 = part2Title?.trim()?.takeIf { it.isNotBlank() } ?: "$baseTitle (Part 2: Deep Chronicles)"
+
+        val finalBody1 = if (hadDividerPrefix) "----\n${plan.part1Body}" else plan.part1Body
+        val finalBody2 = if (preserveActivationRules) {
+            if (hadDividerPrefix) "----\n${plan.part2Body}" else plan.part2Body
+        } else {
+            val entityHeader = "[Entity: ${entry.extractCoreEntityName()} (${entry.detectCategoryTag().label})]"
+            if (plan.part2Body.contains("[Entity:", ignoreCase = true)) "----\n${plan.part2Body}"
+            else "----\n$entityHeader\n${plan.part2Body}"
         }
 
-        val baseTitle = entry.comment.ifBlank { "Entry #${entry.uid}" }
-        val entityHeader = "[Entity: ${entry.extractCoreEntityName()} (${entry.detectCategoryTag().label})]"
-        val part2WithHeader = if (part2Body.contains("[Entity:", ignoreCase = true)) {
-            "----\n$part2Body"
+        val entry1 = if (preserveActivationRules) {
+            entry.copy(comment = resolvedTitle1, content = finalBody1)
         } else {
-            "----\n$entityHeader\n$part2Body"
+            entry.copy(
+                comment = resolvedTitle1,
+                content = finalBody1,
+                keysecondary = (entry.keysecondary + listOf("overview")).distinct()
+            )
         }
-        val entry1 = entry.copy(
-            comment = "$baseTitle (Part 1: Overview)",
-            content = "----\n$part1Body",
-            keysecondary = (entry.keysecondary + listOf("overview")).distinct()
-        )
-        val entry2 = entry.copy(
-            uid = nextAvailableUid,
-            comment = "$baseTitle (Part 2: Deep Chronicles)",
-            content = part2WithHeader,
-            keysecondary = (entry.keysecondary + listOf("chronicles", "details")).distinct(),
-            order = entry.order - 5
-        )
+        val entry2 = if (preserveActivationRules) {
+            entry.copy(
+                uid = nextAvailableUid,
+                comment = resolvedTitle2,
+                content = finalBody2
+            )
+        } else {
+            entry.copy(
+                uid = nextAvailableUid,
+                comment = resolvedTitle2,
+                content = finalBody2,
+                keysecondary = (entry.keysecondary + listOf("chronicles", "details")).distinct(),
+                order = entry.order - 5
+            )
+        }
         return listOf(entry1, entry2)
     }
 }
