@@ -491,6 +491,66 @@ fun UniversalExporterModal(
                         ImportSectionCard()
                     }
 
+                    // Staged Multi-Format Export Batch
+                    Surface(
+                        color = palette.surface1,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "STAGED BATCH EXPORT",
+                                style = InstrumentTypeScale.MonoBadge,
+                                color = palette.accentCopper
+                            )
+                            OutlinedButton(
+                                onClick = { viewModel.stageMultiFormatExportBatch() },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("stage_batch_export_button")
+                            ) {
+                                Text("Stage 3-Format Bundle (Lumiverse + ST V2 + MD)", style = MaterialTheme.typography.labelMedium)
+                            }
+                            uiState.stagedBatchExports.forEach { item ->
+                                val statusColor = when (item.status) {
+                                    com.example.model.StagedExportStatus.SAVED -> palette.accentSage
+                                    com.example.model.StagedExportStatus.READY -> palette.accentCopper
+                                    com.example.model.StagedExportStatus.FAILED -> palette.semanticDanger
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${item.target.label} (${item.status.label})",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = statusColor
+                                        )
+                                        Text(
+                                            text = if (item.errorDetail.isNotBlank()) item.errorDetail else "${item.fileName} · ${item.byteSize} B",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textMuted
+                                        )
+                                    }
+                                    if (item.status == com.example.model.StagedExportStatus.FAILED) {
+                                        TextButton(onClick = { viewModel.retryStagedBatchExportItem(item.target) }) {
+                                            Text("Retry", color = palette.semanticDanger)
+                                        }
+                                    } else {
+                                        TextButton(onClick = {
+                                            viewModel.markStagedBatchExportSaved(item.target)
+                                            onSaveBytesToFile(item.payloadString.toByteArray(Charsets.UTF_8), item.fileName, item.mimeType)
+                                        }) {
+                                            Text(if (item.status == com.example.model.StagedExportStatus.SAVED) "Save Again" else "Save", color = palette.accentSage)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (uiState.exportHistory.isNotEmpty()) {
                         Surface(
                             color = palette.surface1,

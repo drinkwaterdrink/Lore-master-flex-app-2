@@ -89,6 +89,7 @@ data class CharacterCardV2(
     val systemPrompt: String = "",
     val postHistoryInstructions: String = "",
     val alternateGreetings: List<String> = emptyList(),
+    val alternateGreetingNames: List<String> = emptyList(),
     val groupOnlyGreetings: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
     val creator: String = "LoreMaster Flex",

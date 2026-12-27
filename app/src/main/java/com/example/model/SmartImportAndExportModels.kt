@@ -10,6 +10,22 @@ enum class ImportConflictStrategy(val label: String) {
     SKIP_IMPORTED("Skip")
 }
 
+enum class StagedExportStatus(val label: String) {
+    READY("Ready"),
+    SAVED("Saved"),
+    FAILED("Failed")
+}
+
+data class StagedBatchExportItem(
+    val target: UniversalExportTarget,
+    val fileName: String,
+    val mimeType: String,
+    val payloadString: String,
+    val byteSize: Int,
+    val status: StagedExportStatus = StagedExportStatus.READY,
+    val errorDetail: String = ""
+)
+
 data class SmartImportEntryConflict(
     val importedIndex: Int,
     val importedEntry: STEntry,

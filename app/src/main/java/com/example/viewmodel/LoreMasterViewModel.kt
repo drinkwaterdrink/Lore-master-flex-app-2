@@ -133,6 +133,8 @@ import com.example.model.ProposalQueueStatus
 import com.example.model.ProposalSource
 import com.example.model.QueuedProposalItem
 import com.example.model.SmartImportEngine
+import com.example.model.StagedBatchExportItem
+import com.example.model.StagedExportStatus
 import com.example.model.TimelineConflictState
 import com.example.model.TimelineEventKind
 import com.example.model.KanbanPriorityTier
@@ -314,6 +316,7 @@ data class LoreMasterUiState(
     val worldCheckpoints: List<WorldCheckpoint> = emptyList(),
     val pendingSmartImport: PendingSmartImportPreview? = null,
     val exportHistory: List<ExportHistoryRecord> = emptyList(),
+    val stagedBatchExports: List<StagedBatchExportItem> = emptyList(),
     val proposalQueue: List<QueuedProposalItem> = emptyList(),
     val pendingTimelineSuggestions: List<CanonTimelineEvent> = emptyList(),
     // Test Lab saved regression tests & Prompt Inspector
@@ -2355,6 +2358,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     worldCheckpoints = emptyList(),
                     pendingSmartImport = null,
                     exportHistory = emptyList(),
+                    stagedBatchExports = emptyList(),
                     proposalQueue = emptyList(),
                     pendingTimelineSuggestions = emptyList(),
                     savedActivationTests = emptyList(),
@@ -2386,6 +2390,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 pendingSmartImport = null,
                 exportHistory = storedExports,
+                stagedBatchExports = emptyList(),
                 proposalQueue = storedQueue,
                 pendingTimelineSuggestions = emptyList(),
                 savedActivationTests = storedTests,
@@ -7269,6 +7274,102 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         _uiState.update { it.copy(errorBannerMessage = "Prepare an export for the current world.") }
         return false
+    }
+
+    fun stageMultiFormatExportBatch(
+        targets: List<UniversalExportTarget> = listOf(
+            UniversalExportTarget.LUMIVERSE_WORLDBOOK_DTO,
+            UniversalExportTarget.SILLYTAVERN_V2_DICT,
+            UniversalExportTarget.LUMIVERSE_DATABANK_MD
+        )
+    ) {
+        val active = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            val staged = withContext(Dispatchers.Default) {
+                targets.map { target ->
+                    runCatching {
+                        val res = UniversalExporter.export(active.lorebook, target)
+                        StagedBatchExportItem(
+                            target = target,
+                            fileName = res.fileName,
+                            mimeType = res.mimeType,
+                            payloadString = res.payloadString,
+                            byteSize = res.payloadString.toByteArray(Charsets.UTF_8).size,
+                            status = StagedExportStatus.READY
+                        )
+                    }.getOrElse { err ->
+                        StagedBatchExportItem(
+                            target = target,
+                            fileName = "failed.${target.formatExtension}",
+                            mimeType = "application/octet-stream",
+                            payloadString = "",
+                            byteSize = 0,
+                            status = StagedExportStatus.FAILED,
+                            errorDetail = err.localizedMessage ?: "Export failed"
+                        )
+                    }
+                }
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id == active.id) {
+                    state.copy(
+                        stagedBatchExports = staged,
+                        statusBannerMessage = "Staged ${staged.count { it.status == StagedExportStatus.READY }}/${staged.size} export formats."
+                    )
+                } else state
+            }
+        }
+    }
+
+    fun retryStagedBatchExportItem(target: UniversalExportTarget) {
+        val active = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            val rebuilt = withContext(Dispatchers.Default) {
+                runCatching {
+                    val res = UniversalExporter.export(active.lorebook, target)
+                    StagedBatchExportItem(
+                        target = target,
+                        fileName = res.fileName,
+                        mimeType = res.mimeType,
+                        payloadString = res.payloadString,
+                        byteSize = res.payloadString.toByteArray(Charsets.UTF_8).size,
+                        status = StagedExportStatus.READY
+                    )
+                }.getOrElse { err ->
+                    StagedBatchExportItem(
+                        target = target,
+                        fileName = "failed.${target.formatExtension}",
+                        mimeType = "application/octet-stream",
+                        payloadString = "",
+                        byteSize = 0,
+                        status = StagedExportStatus.FAILED,
+                        errorDetail = err.localizedMessage ?: "Retry failed"
+                    )
+                }
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id != active.id) state
+                else state.copy(
+                    stagedBatchExports = state.stagedBatchExports.map { if (it.target == target) rebuilt else it }
+                )
+            }
+        }
+    }
+
+    fun markStagedBatchExportSaved(target: UniversalExportTarget) {
+        val item = _uiState.value.stagedBatchExports.find { it.target == target } ?: return
+        recordExportHistory(item.target.label, item.fileName, item.byteSize)
+        _uiState.update { state ->
+            state.copy(
+                stagedBatchExports = state.stagedBatchExports.map {
+                    if (it.target == target) it.copy(status = StagedExportStatus.SAVED) else it
+                }
+            )
+        }
+    }
+
+    fun clearStagedBatchExports() {
+        _uiState.update { it.copy(stagedBatchExports = emptyList()) }
     }
 
     fun autoSplitOversizedEntry(

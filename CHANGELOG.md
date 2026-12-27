@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.57]
+
+### Added
+- **Alternate Greeting Naming Labels (Roadmap Phase 4)**: Added `alternateGreetingNames` on `CharacterCardV2` with backward-compatible serialization, inline label editing in Character Card Studio, and automatic index alignment when reordering, swapping with primary, or deleting alternate greetings.
+- **Staged Multi-Format Export Batch (Roadmap Phase 2)**: Added a **`STAGED BATCH EXPORT`** section inside `UniversalExporterModal` to prepare **Lumiverse WorldBook DTO + SillyTavern V2 Dict + Markdown Databank** off the UI thread with per-item `Ready / Saved / Failed` status, byte sizes, and independent **`Save` / `Retry`** actions.
+- **Portable Backup with Optional Checkpoint History (Roadmap Phase 3)**: Added `LorebookAndCardCodec.exportPortableBackupJson(...)` plus an **"Include checkpoints in backup"** toggle and **`Copy Backup`** action inside **Workbench → World History**.
+- **Unit Tests**: Added `RoadmapFinalPolishTest` covering greeting-name alignment, explicit checkpoint inclusion/omission, and multi-target export staging.
+
 ## [1.0.56]
 
 ### Fixed

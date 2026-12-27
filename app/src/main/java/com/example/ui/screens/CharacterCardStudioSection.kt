@@ -824,9 +824,14 @@ private fun FullScreenCharacterCardEditor(
 
                     var editingGreetingIdx by remember(card.id) { mutableStateOf<Int?>(null) }
                     var editingGreetingDraft by remember(card.id) { mutableStateOf("") }
+                    var editingGreetingNameDraft by remember(card.id) { mutableStateOf("") }
+                    fun paddedNames(): MutableList<String> = MutableList(card.alternateGreetings.size) { i ->
+                        card.alternateGreetingNames.getOrNull(i).orEmpty()
+                    }
 
                     card.alternateGreetings.forEachIndexed { idx, greeting ->
                         val isEditingThis = editingGreetingIdx == idx
+                        val customName = card.alternateGreetingNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
                         Surface(
                             color = c.bgSecondary,
                             shape = RoundedCornerShape(10.dp),
@@ -843,17 +848,23 @@ private fun FullScreenCharacterCardEditor(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "ALTERNATE GREETING #${idx + 1}",
+                                        text = "ALTERNATE GREETING #${idx + 1}" + (customName?.let { " · $it" } ?: ""),
                                         style = InstrumentTypeScale.KickerLabel,
-                                        color = c.copperPrimary
+                                        color = c.copperPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             onClick = {
                                                 val mutable = card.alternateGreetings.toMutableList()
+                                                val names = paddedNames()
                                                 val item = mutable.removeAt(idx)
+                                                val n = names.removeAt(idx)
                                                 mutable.add(idx - 1, item)
-                                                onUpdateCard(card.copy(alternateGreetings = mutable))
+                                                names.add(idx - 1, n)
+                                                onUpdateCard(card.copy(alternateGreetings = mutable, alternateGreetingNames = names))
                                                 editingGreetingIdx = null
                                             },
                                             enabled = idx > 0,
@@ -864,9 +875,12 @@ private fun FullScreenCharacterCardEditor(
                                         IconButton(
                                             onClick = {
                                                 val mutable = card.alternateGreetings.toMutableList()
+                                                val names = paddedNames()
                                                 val item = mutable.removeAt(idx)
+                                                val n = names.removeAt(idx)
                                                 mutable.add(idx + 1, item)
-                                                onUpdateCard(card.copy(alternateGreetings = mutable))
+                                                names.add(idx + 1, n)
+                                                onUpdateCard(card.copy(alternateGreetings = mutable, alternateGreetingNames = names))
                                                 editingGreetingIdx = null
                                             },
                                             enabled = idx < card.alternateGreetings.lastIndex,
@@ -877,10 +891,15 @@ private fun FullScreenCharacterCardEditor(
                                         IconButton(
                                             onClick = {
                                                 val oldPrimary = card.firstMes
+                                                val names = paddedNames()
                                                 val updatedAlts = card.alternateGreetings.toMutableList().apply {
-                                                    if (oldPrimary.isNotBlank()) this[idx] = oldPrimary else removeAt(idx)
+                                                    if (oldPrimary.isNotBlank()) this[idx] = oldPrimary else {
+                                                        removeAt(idx)
+                                                        names.removeAt(idx)
+                                                    }
                                                 }
-                                                onUpdateCard(card.copy(firstMes = greeting, alternateGreetings = updatedAlts))
+                                                if (oldPrimary.isNotBlank()) names[idx] = "Previous Primary"
+                                                onUpdateCard(card.copy(firstMes = greeting, alternateGreetings = updatedAlts, alternateGreetingNames = names))
                                                 editingGreetingIdx = null
                                             },
                                             modifier = Modifier.size(28.dp)
@@ -890,14 +909,21 @@ private fun FullScreenCharacterCardEditor(
                                         IconButton(
                                             onClick = {
                                                 if (isEditingThis) {
-                                                    val updated = card.alternateGreetings.mapIndexed { i, g ->
-                                                        if (i == idx) editingGreetingDraft.trim() else g
-                                                    }.filter { it.isNotBlank() }
-                                                    onUpdateCard(card.copy(alternateGreetings = updated))
+                                                    val names = paddedNames()
+                                                    names[idx] = editingGreetingNameDraft.trim()
+                                                    val kept = card.alternateGreetings.mapIndexedNotNull { i, g ->
+                                                        val text = if (i == idx) editingGreetingDraft.trim() else g
+                                                        if (text.isBlank()) null else (text to names[i])
+                                                    }
+                                                    onUpdateCard(card.copy(
+                                                        alternateGreetings = kept.map { it.first },
+                                                        alternateGreetingNames = kept.map { it.second }
+                                                    ))
                                                     editingGreetingIdx = null
                                                 } else {
                                                     editingGreetingIdx = idx
                                                     editingGreetingDraft = greeting
+                                                    editingGreetingNameDraft = card.alternateGreetingNames.getOrNull(idx).orEmpty()
                                                 }
                                             },
                                             modifier = Modifier.size(28.dp)
@@ -911,8 +937,9 @@ private fun FullScreenCharacterCardEditor(
                                         }
                                         IconButton(
                                             onClick = {
+                                                val names = paddedNames().filterIndexed { i, _ -> i != idx }
                                                 val updated = card.alternateGreetings.filterIndexed { i, _ -> i != idx }
-                                                onUpdateCard(card.copy(alternateGreetings = updated))
+                                                onUpdateCard(card.copy(alternateGreetings = updated, alternateGreetingNames = names))
                                                 editingGreetingIdx = null
                                             },
                                             modifier = Modifier.size(28.dp)
@@ -922,6 +949,13 @@ private fun FullScreenCharacterCardEditor(
                                     }
                                 }
                                 if (isEditingThis) {
+                                    OutlinedTextField(
+                                        value = editingGreetingNameDraft,
+                                        onValueChange = { editingGreetingNameDraft = it },
+                                        label = { Text("Greeting label (optional, e.g., Harbor Dusk)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                     OutlinedTextField(
                                         value = editingGreetingDraft,
                                         onValueChange = { editingGreetingDraft = it },

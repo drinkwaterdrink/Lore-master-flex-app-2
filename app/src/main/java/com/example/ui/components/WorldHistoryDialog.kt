@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +78,9 @@ fun WorldHistoryDialog(
     val palette = LoreMasterThemeTokens.colors
     var labelInput by remember { mutableStateOf("") }
     var expandedId by remember { mutableStateOf<String?>(null) }
+    var includeCheckpointsInBackup by remember { mutableStateOf(false) }
+    var backupCopiedNotice by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()) }
 
     Dialog(
@@ -164,7 +170,49 @@ fun WorldHistoryDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                // Optional portable backup row
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { includeCheckpointsInBackup = !includeCheckpointsInBackup }
+                    ) {
+                        Checkbox(
+                            checked = includeCheckpointsInBackup,
+                            onCheckedChange = { includeCheckpointsInBackup = it }
+                        )
+                        Text(
+                            text = "Include checkpoints in backup",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val json = LorebookAndCardCodec.exportPortableBackupJson(
+                                project = currentProject,
+                                checkpoints = checkpoints,
+                                includeCheckpoints = includeCheckpointsInBackup
+                            )
+                            clipboard.setText(AnnotatedString(json))
+                            backupCopiedNotice = true
+                        },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (backupCopiedNotice) "Copied!" else "Copy Backup", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 // Checkpoint list
                 Column(

@@ -13,6 +13,7 @@ import com.example.model.CanonTimelineEvent
 import com.example.model.CardConceptType
 import com.example.model.TimelineConflictState
 import com.example.model.TimelineEventKind
+import com.example.model.WorldCheckpoint
 import com.example.model.CharacterCardV2
 import com.example.model.CharxAssetDescriptor
 import com.example.model.CharxExpressionAsset
@@ -1497,6 +1498,7 @@ object LorebookAndCardCodec {
                 put("systemPrompt", card.systemPrompt)
                 put("postHistoryInstructions", card.postHistoryInstructions)
                 put("alternateGreetings", JSONArray(card.alternateGreetings))
+                if (card.alternateGreetingNames.isNotEmpty()) put("alternateGreetingNames", JSONArray(card.alternateGreetingNames))
                 put("groupOnlyGreetings", JSONArray(card.groupOnlyGreetings))
                 put("tags", JSONArray(card.tags))
                 put("creator", card.creator)
@@ -1796,6 +1798,9 @@ object LorebookAndCardCodec {
                     systemPrompt = c.optString("systemPrompt"),
                     postHistoryInstructions = c.optString("postHistoryInstructions"),
                     alternateGreetings = jsonArrStrings(c.optJSONArray("alternateGreetings")),
+                    alternateGreetingNames = c.optJSONArray("alternateGreetingNames")?.let { arr ->
+                        (0 until arr.length()).map { arr.optString(it, "") }
+                    } ?: emptyList(),
                     groupOnlyGreetings = jsonArrStrings(c.optJSONArray("groupOnlyGreetings")),
                     tags = jsonArrStrings(c.optJSONArray("tags")),
                     creator = c.optString("creator", "LoreMaster Flex"),
@@ -2247,5 +2252,41 @@ object LorebookAndCardCodec {
             activeBlueprint = activeBlueprint,
             timelineEvents = timelineEvents
         )
+    }
+
+    /**
+     * Wraps a serialized world into a portable JSON backup envelope with explicit opt-in
+     * for including or omitting durable World History checkpoints.
+     */
+    fun exportPortableBackupJson(
+        project: UniverseProject,
+        checkpoints: List<WorldCheckpoint> = emptyList(),
+        includeCheckpoints: Boolean = false
+    ): String {
+        val root = JSONObject()
+            .put("format", "loremaster_portable_backup_v1")
+            .put("exportedAt", System.currentTimeMillis())
+            .put("includesCheckpoints", includeCheckpoints)
+            .put("project", JSONObject(serializeProject(project)))
+        if (includeCheckpoints) {
+            val arr = JSONArray()
+            checkpoints.forEach { cp ->
+                arr.put(
+                    JSONObject()
+                        .put("id", cp.id)
+                        .put("worldId", cp.worldId)
+                        .put("label", cp.label)
+                        .put("origin", cp.origin)
+                        .put("revision", cp.revision)
+                        .put("entryCount", cp.entryCount)
+                        .put("cardCount", cp.cardCount)
+                        .put("timelineCount", cp.timelineCount)
+                        .put("createdAt", cp.createdAt)
+                        .put("snapshotJson", cp.snapshotJson)
+                )
+            }
+            root.put("checkpoints", arr)
+        }
+        return root.toString(2)
     }
 }
