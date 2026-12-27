@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.22]
+
+### Fixed
+- Fixed `ForgeConfig.enabledModules` set type in Lorebook Table Read → Forge handoff so the build compiles cleanly and publishes Lorebook Table Read + Audit/Organization review receipts from 1.0.21.
+
 ## [1.0.21]
 
 ### Added

@@ -2173,7 +2173,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val mergedPillars = world.wizardState.storyPillars + brief.pillars.filter {
                 it.id !in existingById && it.title.lowercase() !in existingByTitle
             }
-            val enabledModules = (world.forgeConfig.enabledModules + mergedPillars.map { it.targetModule }).distinct()
+            val enabledModules = (world.forgeConfig.enabledModules + mergedPillars.map { it.targetModule }).toSet()
             world.copy(
                 wizardState = world.wizardState.copy(
                     freeformScenario = brief.premiseSummary,
