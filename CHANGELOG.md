@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.36]
+
+### Fixed
+- Added explicit `<Application>` type argument to `getApplication<Application>()` calls for `AiBackgroundService` in `LoreMasterViewModel`.
+
 ## [1.0.35]
 
 ### Fixed

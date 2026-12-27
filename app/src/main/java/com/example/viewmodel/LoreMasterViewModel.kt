@@ -4480,15 +4480,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun startBackgroundAiTask(title: String, detail: String = "") {
-        AiBackgroundService.start(getApplication(), title, detail)
+        AiBackgroundService.start(getApplication<Application>(), title, detail)
     }
 
     private fun updateBackgroundAiTask(title: String, detail: String = "") {
-        AiBackgroundService.update(getApplication(), title, detail)
+        AiBackgroundService.update(getApplication<Application>(), title, detail)
     }
 
     private fun stopBackgroundAiTask() {
-        AiBackgroundService.stop(getApplication())
+        AiBackgroundService.stop(getApplication<Application>())
     }
 
     private fun recordAiActionInArchitectHistory(
