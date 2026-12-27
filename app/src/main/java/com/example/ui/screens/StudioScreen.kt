@@ -105,6 +105,8 @@ import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.SelectiveLogicType
 import com.example.model.SmartCollectionKind
+import com.example.model.WritingSelectionEdit
+import com.example.model.WritingStudioPass
 import com.example.ui.components.EntityTypeBadge
 import com.example.ui.components.InstrumentSectionHeader
 import com.example.ui.components.InstrumentSurfaceCard
@@ -213,6 +215,14 @@ fun StudioScreen(
                     viewModel.setMainTab(MainWorkspaceTab.CANON_GRAPH)
                 },
                 onSplitNpc = { viewModel.splitNpcEntry(activeEntry.uid) },
+                pendingWritingEdit = uiState.pendingWritingEdit,
+                isRunningWritingStudio = uiState.isRunningWritingStudio,
+                onRunWritingPass = { pass, customInstruction ->
+                    viewModel.requestWritingStudioPass(activeEntry.uid, pass, customInstruction)
+                },
+                onCancelWritingPass = viewModel::cancelWritingStudioPass,
+                onApplyWritingEdit = { viewModel.applyPendingWritingStudioEdit() },
+                onDismissWritingEdit = viewModel::dismissWritingStudioEdit,
                 onAutoSplitOversized = { viewModel.autoSplitOversizedEntry(activeEntry.uid) },
                 onGenerateBlindSpotSynonyms = { viewModel.generateBlindSpotSynonymsForEntry(activeEntry.uid) },
                 onAddBlindSpotKey = { kw -> viewModel.addBlindSpotKeywordToEntry(activeEntry.uid, kw) },
@@ -2335,6 +2345,12 @@ private fun FullScreenEntryDetailEditor(
     onOpenLinkedEntry: (Int) -> Unit,
     onOpenTraceStation: () -> Unit,
     onSplitNpc: () -> Unit = {},
+    pendingWritingEdit: WritingSelectionEdit? = null,
+    isRunningWritingStudio: Boolean = false,
+    onRunWritingPass: (WritingStudioPass, String) -> Unit = { _, _ -> },
+    onCancelWritingPass: () -> Unit = {},
+    onApplyWritingEdit: () -> Unit = {},
+    onDismissWritingEdit: () -> Unit = {},
     onAutoSplitOversized: () -> Unit = {},
     onGenerateBlindSpotSynonyms: () -> Unit = {},
     onAddBlindSpotKey: (String) -> Unit = {},
@@ -2643,33 +2659,148 @@ private fun FullScreenEntryDetailEditor(
                                     style = InstrumentTypeScale.MonoBadge,
                                     color = Color(0xFF8C766C)
                                 )
-                                Box {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    var showWritingStudioDialog by remember(entry.uid) { mutableStateOf(false) }
+                                    var selectedPass by remember(entry.uid) { mutableStateOf(WritingStudioPass.CLARITY) }
+                                    var customPassInstruction by remember(entry.uid) { mutableStateOf("") }
                                     Surface(
-                                        color = palette.paperMuted,
+                                        color = palette.accentCopperSoft,
                                         shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(1.dp, palette.paperBorder),
-                                        modifier = Modifier.clickable { showTemplateInsertMenu = true }
+                                        border = BorderStroke(1.dp, palette.accentCopper.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .clickable { showWritingStudioDialog = true }
+                                            .testTag("entry_writing_studio_button")
                                     ) {
                                         Text(
-                                            text = "TEMPLATES ▾",
+                                            text = "WRITING STUDIO",
                                             style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
-                                            color = palette.inkSecondary,
+                                            color = palette.accentCopper,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
-                                    DropdownMenu(
-                                        expanded = showTemplateInsertMenu,
-                                        onDismissRequest = { showTemplateInsertMenu = false }
-                                    ) {
-                                        EntryTemplateType.entries.forEach { tpl ->
-                                            DropdownMenuItem(
-                                                text = { Text("${tpl.label} Template") },
-                                                onClick = {
-                                                    showTemplateInsertMenu = false
-                                                    val combined = if (entry.content.isBlank()) tpl.bracketTemplate else "${entry.content}\n${tpl.bracketTemplate}"
-                                                    onUpdateEntry(entry.copy(content = combined))
+                                    if (showWritingStudioDialog) {
+                                        val entryEdit = pendingWritingEdit?.takeIf { it.entryUid == entry.uid }
+                                        AlertDialog(
+                                            onDismissRequest = {
+                                                if (!isRunningWritingStudio) {
+                                                    showWritingStudioDialog = false
                                                 }
+                                            },
+                                            title = { Text("Writing Studio") },
+                                            text = {
+                                                Column(
+                                                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        "Run a safe prose pass on this entry. Macros like {{char}} and <wi-exclude> are checked automatically.",
+                                                        style = MaterialTheme.typography.bodySmall
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        WritingStudioPass.entries.forEach { pass ->
+                                                            FilterChip(
+                                                                selected = selectedPass == pass,
+                                                                onClick = { selectedPass = pass },
+                                                                label = { Text(pass.label) }
+                                                            )
+                                                        }
+                                                    }
+                                                    if (selectedPass == WritingStudioPass.CUSTOM) {
+                                                        OutlinedTextField(
+                                                            value = customPassInstruction,
+                                                            onValueChange = { customPassInstruction = it },
+                                                            label = { Text("Custom editing instruction") },
+                                                            minLines = 2,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        if (isRunningWritingStudio) {
+                                                            TextButton(onClick = onCancelWritingPass) {
+                                                                Text("Stop")
+                                                            }
+                                                        } else {
+                                                            TextButton(
+                                                                onClick = { onRunWritingPass(selectedPass, customPassInstruction) }
+                                                            ) {
+                                                                Text("Run ${selectedPass.label}")
+                                                            }
+                                                        }
+                                                    }
+                                                    if (entryEdit != null) {
+                                                        Text(
+                                                            "Summary: ${entryEdit.changeSummary}",
+                                                            style = MaterialTheme.typography.labelLarge
+                                                        )
+                                                        if (!entryEdit.preservedMacros) {
+                                                            Text(
+                                                                "Warning: missing protected token(s): ${entryEdit.missingMacros.joinToString(", ")}",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.error
+                                                            )
+                                                        }
+                                                        Text("Before:", style = MaterialTheme.typography.labelSmall)
+                                                        Text(entryEdit.originalText.take(300), style = MaterialTheme.typography.bodySmall)
+                                                        Text("After:", style = MaterialTheme.typography.labelSmall)
+                                                        Text(entryEdit.proposedText.take(400), style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                }
+                                            },
+                                            confirmButton = {
+                                                val entryEdit = pendingWritingEdit?.takeIf { it.entryUid == entry.uid }
+                                                if (entryEdit != null) {
+                                                    TextButton(onClick = {
+                                                        onApplyWritingEdit()
+                                                        showWritingStudioDialog = false
+                                                    }) {
+                                                        Text("Apply Edit")
+                                                    }
+                                                }
+                                            },
+                                            dismissButton = {
+                                                TextButton(
+                                                    enabled = !isRunningWritingStudio,
+                                                    onClick = {
+                                                        onDismissWritingEdit()
+                                                        showWritingStudioDialog = false
+                                                    }
+                                                ) {
+                                                    Text("Close")
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Box {
+                                        Surface(
+                                            color = palette.paperMuted,
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, palette.paperBorder),
+                                            modifier = Modifier.clickable { showTemplateInsertMenu = true }
+                                        ) {
+                                            Text(
+                                                text = "TEMPLATES ▾",
+                                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                                                color = palette.inkSecondary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showTemplateInsertMenu,
+                                            onDismissRequest = { showTemplateInsertMenu = false }
+                                        ) {
+                                            EntryTemplateType.entries.forEach { tpl ->
+                                                DropdownMenuItem(
+                                                    text = { Text("${tpl.label} Template") },
+                                                    onClick = {
+                                                        showTemplateInsertMenu = false
+                                                        val combined = if (entry.content.isBlank()) tpl.bracketTemplate else "${entry.content}\n${tpl.bracketTemplate}"
+                                                        onUpdateEntry(entry.copy(content = combined))
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }

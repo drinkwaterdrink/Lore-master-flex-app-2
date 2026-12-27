@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.32]
+
+### Added
+- Lorebook entry editor now includes **Writing Studio** (`Proofread`, `Clarity`, `Shorten`, `Expand`, `Custom` passes) with automatic `{{...}}` macro and `<wi-exclude>` tag protection, strict range + original-text conflict checks before applying, and durable `Writing Studio` review receipts.
+
 ## [1.0.31]
 
 ### Added

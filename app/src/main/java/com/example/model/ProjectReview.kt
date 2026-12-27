@@ -7,7 +7,8 @@ enum class ReviewOrigin(val label: String) {
     TABLE_READ("Table Read"),
     AUDIT("Audit"),
     ORGANIZATION("Organization"),
-    OVERVIEW("World Overview")
+    OVERVIEW("World Overview"),
+    WRITING_STUDIO("Writing Studio")
 }
 
 enum class ReviewOutcome(val label: String) {

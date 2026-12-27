@@ -93,6 +93,9 @@ import com.example.model.UniverseProject
 import com.example.model.WorldOverviewApproval
 import com.example.model.WorldOverviewDraft
 import com.example.model.WorldOverviewExtractor
+import com.example.model.WritingSelectionEdit
+import com.example.model.WritingStudioEngine
+import com.example.model.WritingStudioPass
 import com.example.model.LorebookTableReadApproval
 import com.example.model.LorebookTableReadDraft
 import com.example.model.LorebookTableReadQuestion
@@ -289,7 +292,10 @@ data class LoreMasterUiState(
     val architectScope: ArchitectContextScope = ArchitectContextScope.WORLD_INDEX,
     // Codex Smart Collections & Saved Searches
     val activeSmartCollection: SmartCollectionKind? = null,
-    val savedCodexSearches: List<SavedCodexSearch> = emptyList()
+    val savedCodexSearches: List<SavedCodexSearch> = emptyList(),
+    // Writing Studio selection/prose editing
+    val pendingWritingEdit: WritingSelectionEdit? = null,
+    val isRunningWritingStudio: Boolean = false
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -339,6 +345,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var tableReadAiJob: Job? = null
     private var lorebookTableReadAiJob: Job? = null
     private var worldOverviewAiJob: Job? = null
+    private var writingStudioJob: Job? = null
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
     private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
@@ -2121,6 +2128,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         reviewReceiptsJob?.cancel()
         worldOverviewAiJob?.cancel()
         worldOverviewAiJob = null
+        writingStudioJob?.cancel()
+        writingStudioJob = null
         if (worldId == null) {
             _uiState.update {
                 it.copy(
@@ -2131,7 +2140,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     worldOverviewDraft = null,
                     isDraftingWorldOverview = false,
                     activeSmartCollection = null,
-                    savedCodexSearches = emptyList()
+                    savedCodexSearches = emptyList(),
+                    pendingWritingEdit = null,
+                    isRunningWritingStudio = false
                 )
             }
             return
@@ -2150,7 +2161,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 worldOverviewDraft = null,
                 isDraftingWorldOverview = false,
                 activeSmartCollection = null,
-                savedCodexSearches = storedSearches
+                savedCodexSearches = storedSearches,
+                pendingWritingEdit = null,
+                isRunningWritingStudio = false
             )
         }
         reviewReceiptsJob = viewModelScope.launch {
@@ -3915,6 +3928,181 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closePromptInspector() {
         _uiState.update { it.copy(inspectedPromptTrace = null) }
+    }
+
+    // --- Writing Studio ---
+    fun requestWritingStudioPass(
+        entryUid: Int,
+        pass: WritingStudioPass,
+        customInstruction: String = "",
+        rangeStart: Int? = null,
+        rangeEnd: Int? = null
+    ) {
+        val active = _uiState.value.activeProject ?: return
+        val entry = active.lorebook.entries.find { it.uid == entryUid } ?: return
+        val start = (rangeStart ?: 0).coerceIn(0, entry.content.length)
+        val end = (rangeEnd ?: entry.content.length).coerceIn(start, entry.content.length)
+        if (start >= end) {
+            _uiState.update { it.copy(errorBannerMessage = "Entry text is empty. Write something before running Writing Studio.") }
+            return
+        }
+        val selectedText = entry.content.substring(start, end)
+        writingStudioJob?.cancel()
+        _uiState.update { it.copy(isRunningWritingStudio = true, pendingWritingEdit = null, errorBannerMessage = null) }
+        writingStudioJob = viewModelScope.launch {
+            try {
+                val (revised, summary) = withContext(Dispatchers.IO) {
+                    GeminiLoreService.runWritingStudioPass(active, entry, selectedText, pass, customInstruction)
+                }
+                val current = _uiState.value.activeProject
+                if (current?.id != active.id) {
+                    _uiState.update { it.copy(isRunningWritingStudio = false) }
+                    return@launch
+                }
+                val currentEntry = current.lorebook.entries.find { it.uid == entryUid }
+                if (currentEntry == null || current.revision != active.revision) {
+                    _uiState.update {
+                        it.copy(
+                            isRunningWritingStudio = false,
+                            errorBannerMessage = "The entry changed while Writing Studio was running. Please run the pass again."
+                        )
+                    }
+                    return@launch
+                }
+                val edit = WritingStudioEngine.buildEditProposal(
+                    worldId = active.id,
+                    baseRevision = active.revision,
+                    entryUid = entryUid,
+                    pass = pass,
+                    customInstruction = customInstruction,
+                    fullContent = currentEntry.content,
+                    rangeStart = start,
+                    rangeEnd = end,
+                    proposedText = revised,
+                    changeSummary = summary
+                )
+                if (edit == null) {
+                    _uiState.update {
+                        it.copy(
+                            isRunningWritingStudio = false,
+                            statusBannerMessage = "Writing Studio found no edits needed."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isRunningWritingStudio = false,
+                            pendingWritingEdit = edit
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(isRunningWritingStudio = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRunningWritingStudio = false,
+                        errorBannerMessage = error.localizedMessage ?: "Writing Studio request failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelWritingStudioPass() {
+        writingStudioJob?.cancel()
+        writingStudioJob = null
+        _uiState.update { it.copy(isRunningWritingStudio = false) }
+    }
+
+    fun dismissWritingStudioEdit() {
+        cancelWritingStudioPass()
+        _uiState.update { it.copy(pendingWritingEdit = null) }
+    }
+
+    fun applyPendingWritingStudioEdit(onResult: (Boolean) -> Unit = {}) {
+        val edit = _uiState.value.pendingWritingEdit ?: run { onResult(false); return }
+        val project = _uiState.value.activeProject ?: run { onResult(false); return }
+        val base = ProjectReviewBase(edit.worldId, edit.baseRevision)
+        if (!base.matches(project)) {
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = project.id,
+                    origin = ReviewOrigin.WRITING_STUDIO,
+                    outcome = ReviewOutcome.CONFLICT,
+                    summary = "Blocked stale Writing Studio edit on #${edit.entryUid}",
+                    targetIds = listOf(edit.entryUid.toString()),
+                    baseRevision = edit.baseRevision,
+                    itemCount = 1,
+                    errorDetail = "World moved to revision ${project.revision}"
+                )
+            )
+            _uiState.update {
+                it.copy(
+                    pendingWritingEdit = null,
+                    errorBannerMessage = "This world changed since the Writing Studio preview. Run the pass again."
+                )
+            }
+            onResult(false)
+            return
+        }
+        val entry = project.lorebook.entries.find { it.uid == edit.entryUid }
+        val updatedContent = entry?.let { WritingStudioEngine.applySelectionIfUnchanged(it.content, edit) }
+        if (entry == null || updatedContent == null) {
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = project.id,
+                    origin = ReviewOrigin.WRITING_STUDIO,
+                    outcome = ReviewOutcome.CONFLICT,
+                    summary = "Blocked Writing Studio edit on #${edit.entryUid}: text changed",
+                    targetIds = listOf(edit.entryUid.toString()),
+                    baseRevision = edit.baseRevision,
+                    itemCount = 1,
+                    errorDetail = "Target entry was deleted or modified"
+                )
+            )
+            _uiState.update {
+                it.copy(
+                    pendingWritingEdit = null,
+                    errorBannerMessage = "The selected text changed or was deleted. Nothing was overwritten."
+                )
+            }
+            onResult(false)
+            return
+        }
+        val candidate = base.prepare(project, listOf(updatedContent)) { world, nextText ->
+            world.copy(
+                lorebook = world.lorebook.copy(
+                    entries = world.lorebook.entries.map { item ->
+                        if (item.uid == edit.entryUid) item.copy(content = nextText) else item
+                    }
+                )
+            )
+        } ?: run { onResult(false); return }
+        val save = commitProjectMutation(candidate, "Applied Writing Studio (${edit.pass.label})", immediatePersist = true)
+            ?: run { onResult(false); return }
+        viewModelScope.launch {
+            save.second.join()
+            val confirmed = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = project.id,
+                    origin = ReviewOrigin.WRITING_STUDIO,
+                    outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                    summary = "Writing Studio ${edit.pass.label} on #${edit.entryUid}: ${edit.changeSummary}",
+                    targetIds = listOf(edit.entryUid.toString()),
+                    baseRevision = edit.baseRevision,
+                    resultRevision = if (confirmed) save.first else null,
+                    itemCount = 1,
+                    errorDetail = if (confirmed) null else "Edit save could not be confirmed"
+                )
+            )
+            if (confirmed) {
+                _uiState.update { it.copy(pendingWritingEdit = null) }
+            }
+            onResult(confirmed)
+        }
     }
 
     fun setArchitectScope(scope: ArchitectContextScope) {

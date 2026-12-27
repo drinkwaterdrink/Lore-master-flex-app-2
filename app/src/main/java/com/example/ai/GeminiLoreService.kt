@@ -36,6 +36,7 @@ import com.example.model.TableReadQuestion
 import com.example.model.UniverseProject
 import com.example.model.WorldOverviewDraft
 import com.example.model.WorldOverviewExtractor
+import com.example.model.WritingStudioPass
 import com.example.model.WorldDnaAnalysis
 import com.example.model.WorldDnaEntity
 import com.example.model.CreationWizardConfig
@@ -5566,6 +5567,40 @@ ${wizard.conflict}
             jsonInstructionSuffix = """{"premise":"...","tone":"...","hardRules":"...","pillars":[{"title":"...","content":"...","module":"FOUNDATION|FACTIONS|LOCATIONS|CHARACTERS|DYNAMICS","sourceUids":[101]}],"unresolvedQuestions":["..."]}"""
         )
         return parseWorldOverviewAiJson(project, extractSafeJsonObject(raw), localDraft)
+    }
+
+    internal fun parseWritingStudioJson(json: JSONObject): Pair<String, String> {
+        val revised = json.optString("revisedText").trim()
+        val summary = json.optString("summary").trim()
+        return revised to summary
+    }
+
+    suspend fun runWritingStudioPass(
+        project: UniverseProject,
+        entry: STEntry,
+        selectedText: String,
+        pass: WritingStudioPass,
+        customInstruction: String = ""
+    ): Pair<String, String> {
+        val directive = buildString {
+            appendLine(pass.instruction)
+            if (customInstruction.isNotBlank()) {
+                appendLine("Author instruction: ${customInstruction.trim()}")
+            }
+        }.trim()
+        val raw = executeModelCall(
+            taskTitle = "Writing Studio · ${pass.label}",
+            systemInstruction = "You are an editor assisting an author with a targeted prose pass. " +
+                "Preserve EVERY macro like {{char}} or {{user}}, every <wi-exclude>...</wi-exclude> tag, proper names, formatting, and established canon verbatim. " +
+                "If no change is needed, return the original text unchanged. " +
+                "Do not invent new plot facts or rename characters.",
+            userPrompt = "World: ${project.name} (${project.genre})\nEntry: #${entry.uid} ${entry.comment}\nPass: ${pass.label}\nDirective: $directive\n\nText to edit:\n$selectedText",
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.35f,
+            jsonInstructionSuffix = """{"revisedText":"...","summary":"brief description of edits"}"""
+        )
+        return parseWritingStudioJson(extractSafeJsonObject(raw))
     }
 }
 
