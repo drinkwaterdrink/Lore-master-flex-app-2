@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.16]
+
+### Fixed
+- Fixed the Android build for Codex folder filters. This release includes Suggest Organization and the GitHub Latest APK update from 1.0.15, which did not publish.
+
 ## [1.0.15]
 
 ### Added
