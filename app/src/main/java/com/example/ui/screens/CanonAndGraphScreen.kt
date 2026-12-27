@@ -412,6 +412,16 @@ fun CanonAndGraphScreen(
                 onSelectProfile = viewModel::setAuditRuntimeProfile,
                 onToggleStyleChecks = viewModel::toggleAuditStyleChecks,
                 onRunAiDeepAudit = { viewModel.runAiDeepAuditScan() },
+                flaggedOrSelectedCount = remember(uiState.canonIssues, uiState.dismissedAuditKeys, uiState.multiSelectedEntryUids, project.lorebook.entries) {
+                    val flagged = uiState.canonIssues
+                        .filter { it.stableDismissKey !in uiState.dismissedAuditKeys }
+                        .mapNotNull { it.entryUid }
+                    (flagged + uiState.multiSelectedEntryUids)
+                        .filter { uid -> project.lorebook.entries.any { it.uid == uid && !it.disable && !it.isSectionDivider() } }
+                        .toSet()
+                        .size
+                },
+                onRunFocusedAiAudit = { viewModel.runFocusedAiAuditScan() },
                 onSuggestOrganization = { showOrganization = true },
                 onAskAudit = { auditQuestion = it },
                 onGreetingTest = { greetingTest = true },

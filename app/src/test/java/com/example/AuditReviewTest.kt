@@ -117,4 +117,32 @@ class AuditReviewTest {
         assertNull(fallback.revisedKeys)
         assertTrue(fallback.explanation.contains("Keep as written"))
     }
+
+    @Test fun buildAuditPhasesSplitsLargeBookIntoOrderedNonOverlappingPhasesStartingAtEntryOne() {
+        val primary = AuditReview.batches(scenes)
+        val comparisons = AuditReview.comparisons(primary)
+        val phases = AuditReview.buildAuditPhases(primary, comparisons)
+        val scanPhases = phases.filterNot { it.isComparison }
+
+        assertEquals(4, scanPhases.size)
+        assertEquals(1, scanPhases.first().startEntry)
+        assertEquals(scenes.size, scanPhases.last().endEntry)
+        assertEquals(primary.indices.toList(), scanPhases.flatMap { it.batchIndices })
+        for (i in 1 until scanPhases.size) {
+            assertEquals(scanPhases[i - 1].endEntry + 1, scanPhases[i].startEntry)
+        }
+        assertTrue(phases.last().isComparison)
+        assertEquals("Cross-Check", phases.last().label)
+    }
+
+    @Test fun buildAuditPhasesKeepsSmallBookCompact() {
+        val small = scenes.take(8)
+        val primary = AuditReview.batches(small)
+        val phases = AuditReview.buildAuditPhases(primary, emptyList())
+        assertEquals(1, phases.size)
+        assertEquals("#1–8", phases.single().label)
+        assertEquals(1, phases.single().startEntry)
+        assertEquals(8, phases.single().endEntry)
+        assertFalse(phases.single().isComparison)
+    }
 }

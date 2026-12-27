@@ -186,7 +186,8 @@ fun MultiPhaseProgressBar(
                             text = step.label,
                             style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
                             color = if (step.active) palette.textPrimary else if (step.completed) palette.accentSage else palette.textMuted,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (idx < steps.lastIndex) {
@@ -199,6 +200,62 @@ fun MultiPhaseProgressBar(
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(connectorColor.copy(alpha = if (step.completed) 0.85f else 0.5f))
                         )
+                    }
+                }
+            }
+        } else if (!showLabels && steps.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                steps.forEachIndexed { idx, step ->
+                    val nodeColor = when {
+                        step.completed -> palette.accentSage
+                        step.active && !isPaused -> palette.accentCopper
+                        step.active && isPaused -> palette.accentBrass
+                        else -> palette.borderStrong
+                    }
+                    val pillText = when {
+                        step.completed -> "✓ ${idx + 1}"
+                        step.active -> "${idx + 1} · ${step.label}"
+                        else -> "${idx + 1}"
+                    }
+                    Surface(
+                        color = nodeColor.copy(alpha = if (step.active) 0.18f else if (step.completed) 0.14f else 0.08f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = if (step.active) {
+                            BorderStroke(1.dp, nodeColor.copy(alpha = 0.65f * glowPulse))
+                        } else {
+                            BorderStroke(0.5.dp, palette.borderSubtle.copy(alpha = 0.45f))
+                        },
+                        modifier = Modifier.weight(if (step.active) 1.8f else 0.85f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            if (step.active) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(nodeColor.copy(alpha = if (isPaused) 0.9f else glowPulse))
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = pillText,
+                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                                fontWeight = if (step.active || step.completed) FontWeight.Bold else FontWeight.Medium,
+                                color = if (step.active) palette.textPrimary else if (step.completed) palette.accentSage else palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -226,7 +283,7 @@ fun MultiPhaseProgressBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(if (showLabels) 5.dp else 3.dp)
+                        .height(if (showLabels) 5.dp else 4.dp)
                         .clip(RoundedCornerShape(99.dp))
                         .background(palette.bgCanvas.copy(alpha = 0.85f))
                 ) {

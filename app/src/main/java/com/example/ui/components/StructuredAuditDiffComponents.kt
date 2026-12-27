@@ -149,6 +149,8 @@ fun UnifiedAuditDashboard(
     onSelectProfile: (AuditRuntimeProfile) -> Unit,
     onToggleStyleChecks: (Boolean) -> Unit,
     onRunAiDeepAudit: () -> Unit,
+    flaggedOrSelectedCount: Int = 0,
+    onRunFocusedAiAudit: () -> Unit = {},
     onSuggestOrganization: () -> Unit,
     onGreetingTest: () -> Unit,
     auditSummary: String?,
@@ -432,6 +434,23 @@ fun UnifiedAuditDashboard(
                             fontWeight = FontWeight.Bold,
                             color = palette.accentCopper
                         )
+                    }
+
+                    if (flaggedOrSelectedCount > 0) {
+                        OutlinedButton(
+                            onClick = onRunFocusedAiAudit,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.accentSage),
+                            modifier = Modifier.testTag("run_focused_ai_audit_button")
+                        ) {
+                            Text(
+                                text = "Focused AI ($flaggedOrSelectedCount)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.accentSage
+                            )
+                        }
                     }
 
                     if (dismissedKeys.isNotEmpty()) {

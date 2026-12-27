@@ -42,8 +42,74 @@ internal object AuditGuide {
     private const val sillyTavern = "SillyTavern: compare order within the same placement. Larger order generally places text later. Constants consume budget first. Group scoring narrows candidates, prioritized candidates compete on order, ordinary selection uses weight. Sticky persists, cooldown follows it and delay is a minimum chat length. Prevent further recursion blocks outbound effects. Non-recursable blocks inbound. Never recommend excludeGreeting or wi-exclude."
 }
 
+internal data class AuditPhasePlan(
+    val phaseIndex: Int,
+    val label: String,
+    val startEntry: Int,
+    val endEntry: Int,
+    val totalEntries: Int,
+    val batchIndices: List<Int>,
+    val isComparison: Boolean
+)
+
 internal object AuditReview {
     const val BATCH_CHARS = 28000
+
+    fun buildAuditPhases(
+        primary: List<List<STEntry>>,
+        comparisons: List<List<STEntry>>,
+        maxScanPhases: Int = 4
+    ): List<AuditPhasePlan> {
+        val totalEntries = primary.sumOf { it.size }
+        val batchRanges = mutableListOf<Pair<Int, Int>>()
+        var cursor = 1
+        for (batch in primary) {
+            val start = cursor
+            val end = (cursor + batch.size - 1).coerceAtLeast(start)
+            batchRanges.add(start to end)
+            cursor = end + 1
+        }
+
+        val phases = mutableListOf<AuditPhasePlan>()
+        if (primary.isNotEmpty()) {
+            val scanPhaseCount = primary.size.coerceIn(1, maxScanPhases.coerceAtLeast(1))
+            val base = primary.size / scanPhaseCount
+            val remainder = primary.size % scanPhaseCount
+            var batchCursor = 0
+            for (phaseIdx in 0 until scanPhaseCount) {
+                val count = base + if (phaseIdx < remainder) 1 else 0
+                val indices = (batchCursor until batchCursor + count).toList()
+                val startEntry = batchRanges[indices.first()].first
+                val endEntry = batchRanges[indices.last()].second
+                phases.add(
+                    AuditPhasePlan(
+                        phaseIndex = phaseIdx,
+                        label = "#$startEntry–$endEntry",
+                        startEntry = startEntry,
+                        endEntry = endEntry,
+                        totalEntries = totalEntries,
+                        batchIndices = indices,
+                        isComparison = false
+                    )
+                )
+                batchCursor += count
+            }
+        }
+        if (comparisons.isNotEmpty()) {
+            phases.add(
+                AuditPhasePlan(
+                    phaseIndex = phases.size,
+                    label = "Cross-Check",
+                    startEntry = if (totalEntries > 0) 1 else 0,
+                    endEntry = totalEntries,
+                    totalEntries = totalEntries,
+                    batchIndices = (primary.size until primary.size + comparisons.size).toList(),
+                    isComparison = true
+                )
+            )
+        }
+        return phases
+    }
 
     fun describe(entry: STEntry): String = JSONObject()
         .put("uid", entry.uid)

@@ -3316,52 +3316,79 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 com.example.model.ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
                     "Architecting ${cfg.cardConceptType.label} Card + ${cfg.targetEntryCount}-Entry Lorebook (${cfg.lorebookNpcCount} NPCs)..."
             }
-            _uiState.update { it.copy(isBusy = true, busyStepLabel = stepDesc) }
-            var liveErr: String? = null
-            val bp = GeminiLoreService.generateBlueprint(
-                active,
-                active.wizardState,
-                cfg,
-                _uiState.value.useMockAiMode
-            ).getOrElse { err ->
-                if (err is CancellationException) return@launch
-                liveErr = err.localizedMessage
-                GeminiLoreService.generateBlueprint(
+            startBackgroundAiTask("AI Forge Blueprint", stepDesc)
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyStepLabel = stepDesc,
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "FORGE_BLUEPRINT",
+                        title = "AI Forge Blueprint",
+                        phaseIndex = 1,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Seed", completed = true, active = false),
+                            AiPhaseStep("Blueprint", completed = false, active = true)
+                        ),
+                        rangeLabel = stepDesc,
+                        progressFraction = 0.55f
+                    )
+                )
+            }
+            try {
+                var liveErr: String? = null
+                val bp = GeminiLoreService.generateBlueprint(
                     active,
                     active.wizardState,
                     cfg,
-                    useMockMode = true
-                ).getOrElse {
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            errorBannerMessage = err.localizedMessage ?: "Blueprint generation failed."
-                        )
+                    _uiState.value.useMockAiMode
+                ).getOrElse { err ->
+                    if (err is CancellationException) return@launch
+                    liveErr = err.localizedMessage
+                    GeminiLoreService.generateBlueprint(
+                        active,
+                        active.wizardState,
+                        cfg,
+                        useMockMode = true
+                    ).getOrElse {
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                aiTaskProgress = null,
+                                errorBannerMessage = err.localizedMessage ?: "Blueprint generation failed."
+                            )
+                        }
+                        return@launch
                     }
-                    return@launch
                 }
-            }
-            val toast = when (bp.generationTarget) {
-                com.example.model.ForgeGenerationTarget.LOREBOOK_ONLY ->
-                    "Generated Lorebook Blueprint (${bp.plannedEntries.size} entries, ${cfg.lorebookNpcCount} NPCs)"
-                com.example.model.ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
-                    "Generated ${bp.cardConceptType.label} CHARX Card Blueprint"
-                com.example.model.ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
-                    "Generated ${bp.cardConceptType.label} Card + ${bp.plannedEntries.size} Lorebook Entries"
-            }
-            commitProjectMutation(
-                active.copy(activeBlueprint = bp),
-                toast,
-                immediatePersist = true
-            )
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    forgeStage = 2,
-                    errorBannerMessage = liveErr?.let { msg ->
-                        "Live AI endpoint unreachable ($msg) — built Blueprint from your Locked Names & Story Pillars."
-                    }
+                val toast = when (bp.generationTarget) {
+                    com.example.model.ForgeGenerationTarget.LOREBOOK_ONLY ->
+                        "Generated Lorebook Blueprint (${bp.plannedEntries.size} entries, ${cfg.lorebookNpcCount} NPCs)"
+                    com.example.model.ForgeGenerationTarget.CHARACTER_CARD_ONLY ->
+                        "Generated ${bp.cardConceptType.label} CHARX Card Blueprint"
+                    com.example.model.ForgeGenerationTarget.CARD_WITH_LOREBOOK ->
+                        "Generated ${bp.cardConceptType.label} Card + ${bp.plannedEntries.size} Lorebook Entries"
+                }
+                commitProjectMutation(
+                    active.copy(activeBlueprint = bp),
+                    toast,
+                    immediatePersist = true
                 )
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        aiTaskProgress = null,
+                        forgeStage = 2,
+                        errorBannerMessage = liveErr?.let { msg ->
+                            "Live AI endpoint unreachable ($msg) — built Blueprint from your Locked Names & Story Pillars."
+                        }
+                    )
+                }
+            } finally {
+                stopBackgroundAiTask()
+                if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
+                    _uiState.update { it.copy(isBusy = false, aiTaskProgress = null) }
+                }
             }
         }
     }
@@ -3377,47 +3404,91 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
+            val chunkSize = if (plans.size > 30) 8 else 4
+            val chunks = plans.chunked(chunkSize)
+            val phaseCount = chunks.size.coerceIn(1, 4)
+            fun forgeSteps(activeIdx: Int): List<AiPhaseStep> =
+                (0 until phaseCount).map { idx ->
+                    AiPhaseStep(
+                        label = "P${idx + 1}",
+                        completed = idx < activeIdx,
+                        active = idx == activeIdx
+                    )
+                }
+            startBackgroundAiTask("AI Batch Forge", "Forging ${plans.size} entries…")
             _uiState.update {
                 it.copy(
                     isBusy = true,
                     forgeProgressFraction = 0.05f,
-                    busyStepLabel = "Forging Batch 1 (NENS v3.0 & Bracketed Lore)..."
+                    busyStepLabel = "Forging Batch 1 (NENS v3.0 & Bracketed Lore)...",
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "FORGE_BATCH",
+                        title = "AI Batch Forge",
+                        phaseIndex = 0,
+                        totalPhases = phaseCount,
+                        phaseSteps = forgeSteps(0),
+                        rangeLabel = "Batch 1/${chunks.size} · ${chunks.first().first().title}",
+                        progressFraction = 0.05f,
+                        completedUnits = 0,
+                        totalUnits = chunks.size
+                    )
                 )
             }
-            val chunkSize = if (plans.size > 30) 8 else 4
-            val chunks = plans.chunked(chunkSize)
-            val forgedAll = mutableListOf<BlueprintEntryPlan>()
-            for ((index, chunk) in chunks.withIndex()) {
+            try {
+                val forgedAll = mutableListOf<BlueprintEntryPlan>()
+                for ((index, chunk) in chunks.withIndex()) {
+                    val activePhaseIdx = ((index * phaseCount) / chunks.size.coerceAtLeast(1)).coerceIn(0, phaseCount - 1)
+                    val frac = (index.toFloat() / chunks.size.toFloat()).coerceIn(0.08f, 0.95f)
+                    val label = "Batch ${index + 1}/${chunks.size} · ${chunk.first().title}"
+                    _uiState.update {
+                        it.copy(
+                            forgeProgressFraction = frac,
+                            busyStepLabel = "Forging $label...",
+                            aiTaskProgress = AiTaskProgress(
+                                taskKey = "FORGE_BATCH",
+                                title = "AI Batch Forge",
+                                phaseIndex = activePhaseIdx,
+                                totalPhases = phaseCount,
+                                phaseSteps = forgeSteps(activePhaseIdx),
+                                rangeLabel = label,
+                                progressFraction = frac,
+                                completedUnits = index,
+                                totalUnits = chunks.size
+                            )
+                        )
+                    }
+                    updateBackgroundAiTask("AI Batch Forge", label)
+                    val batchResult = GeminiLoreService.forgeBlueprintBatch(
+                        active,
+                        chunk,
+                        _uiState.value.useMockAiMode
+                    )
+                    val items = batchResult.getOrElse { err ->
+                        if (err is CancellationException) return@launch
+                        chunk
+                    }
+                    forgedAll.addAll(items)
+                }
+
+                val updatedBp = bp.copy(plannedEntries = forgedAll)
+                commitProjectMutation(
+                    active.copy(activeBlueprint = updatedBp),
+                    "Forged all ${forgedAll.size} entries! Ready for Canon Audit & Compile.",
+                    immediatePersist = true
+                )
                 _uiState.update {
                     it.copy(
-                        forgeProgressFraction = (index.toFloat() / chunks.size.toFloat()).coerceIn(0.1f, 0.95f),
-                        busyStepLabel = "Forging Batch ${index + 1}/${chunks.size}: ${chunk.first().title}..."
+                        isBusy = false,
+                        aiTaskProgress = null,
+                        forgeProgressFraction = 1f,
+                        forgeStage = 3
                     )
                 }
-                val batchResult = GeminiLoreService.forgeBlueprintBatch(
-                    active,
-                    chunk,
-                    _uiState.value.useMockAiMode
-                )
-                val items = batchResult.getOrElse { err ->
-                    if (err is CancellationException) return@launch
-                    chunk
+            } finally {
+                stopBackgroundAiTask()
+                if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
+                    _uiState.update { it.copy(isBusy = false, aiTaskProgress = null) }
                 }
-                forgedAll.addAll(items)
-            }
-
-            val updatedBp = bp.copy(plannedEntries = forgedAll)
-            commitProjectMutation(
-                active.copy(activeBlueprint = updatedBp),
-                "Forged all ${forgedAll.size} entries! Ready for Canon Audit & Compile.",
-                immediatePersist = true
-            )
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    forgeProgressFraction = 1f,
-                    forgeStage = 3
-                )
             }
         }
     }
@@ -3931,7 +4002,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun runAiDeepAuditScan(retryFailed: Boolean = false) {
+    fun runAiDeepAuditScan(
+        retryFailed: Boolean = false,
+        focusedEntryUids: Set<Int>? = null
+    ) {
         val state = _uiState.value
         val active = state.activeProject ?: return
         if (state.isBusy) return
@@ -3939,142 +4013,178 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(errorBannerMessage = "Local checks are active. Switch to Live AI in Settings for semantic review.") }
             return
         }
+        val isFocused = focusedEntryUids != null
+        val eligible = active.lorebook.entries
+            .filterNot { it.disable || it.isSectionDivider() }
+            .let { list -> if (isFocused) list.filter { it.uid in focusedEntryUids!! } else list }
+        if (eligible.isEmpty()) {
+            _uiState.update {
+                it.copy(errorBannerMessage = if (isFocused) "No eligible flagged or selected entries to audit." else "No eligible entries to audit.")
+            }
+            return
+        }
+        val taskTitle = if (isFocused) "Focused AI Audit" else "AI Deep Audit"
+        val taskKey = if (isFocused) "AUDIT_FOCUSED" else "AUDIT"
         val profile = state.auditProfile
         val provider = state.activeConnectionProfile
         val previous = state.auditReport?.takeIf {
-            retryFailed && it.project == active && it.runtime == profile && it.providerId == state.activeProfileId
+            !isFocused && retryFailed && it.project == active && it.runtime == profile && it.providerId == state.activeProfileId
         }
         activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            startBackgroundAiTask("AI Deep Audit", "Preparing review…")
+            startBackgroundAiTask(taskTitle, "Preparing review…")
             _uiState.update {
                 it.copy(
                     isBusy = true,
                     busyStepLabel = "Preparing review…",
                     errorBannerMessage = null,
                     aiTaskProgress = AiTaskProgress(
-                        taskKey = "AUDIT",
-                        title = "AI Deep Audit",
+                        taskKey = taskKey,
+                        title = taskTitle,
                         phaseIndex = 0,
-                        totalPhases = 2,
-                        phaseSteps = listOf(
-                            AiPhaseStep("Scan", completed = false, active = true),
-                            AiPhaseStep("Compare", completed = false, active = false)
-                        ),
-                        rangeLabel = "Preparing batches…",
+                        totalPhases = 1,
+                        phaseSteps = listOf(AiPhaseStep("Prep", completed = false, active = true)),
+                        rangeLabel = "Planning ordered phases…",
                         progressFraction = 0.04f,
-                        canResume = true
+                        canResume = !isFocused
                     )
                 )
             }
-            val eligible = active.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
             val primary = withContext(Dispatchers.Default) { AuditReview.batches(eligible) }
             val comparisons = withContext(Dispatchers.Default) { AuditReview.comparisons(primary) }
             val batches = primary + comparisons
+            val phases = withContext(Dispatchers.Default) { AuditReview.buildAuditPhases(primary, comparisons) }
             val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
             val failed = mutableSetOf<Int>()
             val findings = previous?.issues.orEmpty().toMutableList()
             val reasoningTraces = mutableListOf<String>()
-            val totalBatchCount = batches.size.coerceAtLeast(1)
             fun isCurrent(): Boolean {
                 val current = _uiState.value
                 return current.activeProject == active && current.auditProfile == profile &&
                     current.activeConnectionProfile == provider && !current.useMockAiMode
             }
+            fun buildPhaseSteps(activePhaseIdx: Int, allDone: Boolean = false): List<AiPhaseStep> =
+                phases.map { plan ->
+                    AiPhaseStep(
+                        label = plan.label,
+                        completed = allDone || plan.phaseIndex < activePhaseIdx,
+                        active = !allDone && plan.phaseIndex == activePhaseIdx
+                    )
+                }
             fun updateAuditProgress(phaseIdx: Int, rangeLabel: String, doneCount: Int, totalCount: Int, flagsCount: Int) {
                 val frac = if (totalCount == 0) 1f else (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0.04f, 0.99f)
-                val steps = listOf(
-                    AiPhaseStep("Scan", completed = phaseIdx > 0, active = phaseIdx == 0),
-                    AiPhaseStep("Compare", completed = false, active = phaseIdx == 1)
-                )
                 _uiState.update {
                     it.copy(
                         busyStepLabel = rangeLabel,
                         aiTaskProgress = AiTaskProgress(
-                            taskKey = "AUDIT",
-                            title = "AI Deep Audit",
+                            taskKey = taskKey,
+                            title = taskTitle,
                             phaseIndex = phaseIdx,
-                            totalPhases = if (comparisons.isNotEmpty()) 2 else 1,
-                            phaseSteps = if (comparisons.isNotEmpty()) steps else listOf(steps.first()),
+                            totalPhases = phases.size.coerceAtLeast(1),
+                            phaseSteps = buildPhaseSteps(phaseIdx),
                             rangeLabel = rangeLabel,
                             progressFraction = frac,
                             completedUnits = doneCount,
                             totalUnits = totalCount,
-                            canResume = true,
+                            canResume = !isFocused,
                             foundCountLabel = "$flagsCount flags"
                         )
                     )
                 }
-                updateBackgroundAiTask("AI Deep Audit", rangeLabel)
+                updateBackgroundAiTask(taskTitle, rangeLabel)
             }
             val pendingIndices = batches.indices.filter { number ->
                 previous == null || number in previous.failedBatches
             }
+            val totalPending = pendingIndices.size.coerceAtLeast(1)
             val completedBatches = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+            val completedCount = AtomicInteger(0)
             try {
                 var fastFail = false
-                if (pendingIndices.isNotEmpty() && previous == null && pendingIndices.first() == 0) {
+                for (phase in phases) {
                     if (!isCurrent()) return@launch
-                    val endIdx = batches[0].size.coerceAtMost(eligible.size)
-                    val label = "Phase 1/${if (comparisons.isNotEmpty()) 2 else 1} · Entries 1–$endIdx of ${eligible.size} · Batch 1/${primary.size}"
-                    updateAuditProgress(0, label, 0, totalBatchCount, findings.size)
-                    try {
-                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batches[0], index, AuditPhase.ENTRY_REVIEW))
-                        completedBatches.add(0)
-                        GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
-                            reasoningTraces.add("--- Batch 1/${batches.size} ---\n$it")
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        failed.addAll(batches.indices)
-                        fastFail = true
+                    val phasePending = phase.batchIndices.filter { it in pendingIndices }
+                    if (phasePending.isEmpty()) continue
+                    val phaseNum = phase.phaseIndex + 1
+                    val phaseTotal = phases.size
+                    val baseLabel = if (phase.isComparison) {
+                        "Phase $phaseNum/$phaseTotal · Cross-Check (${phasePending.size} pairs)"
+                    } else {
+                        "Phase $phaseNum/$phaseTotal · Entries ${phase.startEntry}–${phase.endEntry} of ${eligible.size}"
                     }
-                }
+                    updateAuditProgress(phase.phaseIndex, baseLabel, completedCount.get(), totalPending, findings.size)
 
-                if (!fastFail) {
-                    val remaining = if (previous == null && pendingIndices.firstOrNull() == 0) pendingIndices.drop(1) else pendingIndices
-                    val totalPending = remaining.size + if (previous == null && pendingIndices.firstOrNull() == 0) 1 else 0
-                    val completedCount = AtomicInteger(if (previous == null && pendingIndices.firstOrNull() == 0) 1 else 0)
-                    val semaphore = Semaphore(3)
-                    val batchResults = coroutineScope {
-                        remaining.map { number ->
-                            async<Triple<Int, List<CanonIssue>?, String>> {
-                                semaphore.withPermit {
-                                    if (!isCurrent()) return@withPermit Triple(number, emptyList<CanonIssue>(), "")
-                                    val entryReview = number < primary.size
-                                    val phase = if (entryReview) AuditPhase.ENTRY_REVIEW else AuditPhase.COMPARISON
-                                    val doneNow = completedCount.incrementAndGet()
-                                    val phaseCount = if (comparisons.isNotEmpty()) 2 else 1
-                                    val label = if (entryReview) {
-                                        val before = (0 until number).sumOf { primary[it].size }
-                                        val startNum = (before + 1).coerceAtMost(eligible.size)
-                                        val endNum = (before + primary[number].size).coerceAtMost(eligible.size)
-                                        "Phase 1/$phaseCount · Entries $startNum–$endNum of ${eligible.size} · Batch ${number + 1}/${primary.size}"
-                                    } else {
-                                        "Phase 2/$phaseCount · Cross-Check ${number - primary.size + 1}/${comparisons.size}"
-                                    }
-                                    updateAuditProgress(if (entryReview) 0 else 1, label, doneNow, totalPending.coerceAtLeast(1), findings.size)
-                                    try {
-                                        val batchIssues = GeminiLoreService.reviewAuditBatch(active, profile, batches[number], index, phase)
-                                        completedBatches.add(number)
-                                        val trace = GeminiLoreService.currentReasoningSnapshot()
-                                        Triple(number, batchIssues, trace)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        Triple(number, null, "")
+                    val phaseDone = AtomicInteger(0)
+                    val canaryIndex = if (phase.phaseIndex == 0 && previous == null && phasePending.firstOrNull() == 0) {
+                        0
+                    } else {
+                        null
+                    }
+                    if (canaryIndex != null) {
+                        try {
+                            findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batches[canaryIndex], index, AuditPhase.ENTRY_REVIEW))
+                            completedBatches.add(canaryIndex)
+                            val doneTotal = completedCount.incrementAndGet()
+                            val doneInPhase = phaseDone.incrementAndGet()
+                            GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
+                                reasoningTraces.add("--- Phase $phaseNum Batch 1/${batches.size} ---\n$it")
+                            }
+                            updateAuditProgress(
+                                phase.phaseIndex,
+                                "$baseLabel · $doneInPhase/${phasePending.size} calls",
+                                doneTotal,
+                                totalPending,
+                                findings.size
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            failed.addAll(pendingIndices)
+                            fastFail = true
+                        }
+                    }
+                    if (fastFail) break
+
+                    val remainingInPhase = if (canaryIndex != null) phasePending.drop(1) else phasePending
+                    if (remainingInPhase.isNotEmpty()) {
+                        val semaphore = Semaphore(3)
+                        val phaseResults = coroutineScope {
+                            remainingInPhase.map { number ->
+                                async<Triple<Int, List<CanonIssue>?, String>> {
+                                    semaphore.withPermit {
+                                        if (!isCurrent()) return@withPermit Triple(number, emptyList<CanonIssue>(), "")
+                                        val reviewPhase = if (phase.isComparison) AuditPhase.COMPARISON else AuditPhase.ENTRY_REVIEW
+                                        try {
+                                            val batchIssues = GeminiLoreService.reviewAuditBatch(active, profile, batches[number], index, reviewPhase)
+                                            completedBatches.add(number)
+                                            val trace = GeminiLoreService.currentReasoningSnapshot()
+                                            val doneTotal = completedCount.incrementAndGet()
+                                            val doneInPhase = phaseDone.incrementAndGet()
+                                            val callLabel = if (phase.isComparison) {
+                                                "Phase $phaseNum/$phaseTotal · Cross-Check $doneInPhase/${phasePending.size}"
+                                            } else {
+                                                "Phase $phaseNum/$phaseTotal · Entries ${phase.startEntry}–${phase.endEntry} of ${eligible.size} · $doneInPhase/${phasePending.size} calls"
+                                            }
+                                            updateAuditProgress(phase.phaseIndex, callLabel, doneTotal, totalPending, findings.size + batchIssues.size)
+                                            Triple(number, batchIssues, trace)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                            completedCount.incrementAndGet()
+                                            phaseDone.incrementAndGet()
+                                            Triple(number, null, "")
+                                        }
                                     }
                                 }
-                            }
-                        }.awaitAll()
-                    }
-                    batchResults.sortedBy { it.first }.forEach { (number, batchIssues, trace) ->
-                        if (batchIssues == null) {
-                            failed.add(number)
-                        } else {
-                            findings.addAll(batchIssues)
-                            if (trace.isNotBlank()) {
-                                reasoningTraces.add("--- Batch ${number + 1}/${batches.size} ---\n$trace")
+                            }.awaitAll()
+                        }
+                        phaseResults.sortedBy { it.first }.forEach { (number, batchIssues, trace) ->
+                            if (batchIssues == null) {
+                                failed.add(number)
+                            } else {
+                                findings.addAll(batchIssues)
+                                if (trace.isNotBlank()) {
+                                    reasoningTraces.add("--- Phase $phaseNum Batch ${number + 1}/${batches.size} ---\n$trace")
+                                }
                             }
                         }
                     }
@@ -4083,22 +4193,31 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 if (!isCurrent()) return@launch
                 val dedupedFindings = findings.distinctBy { finding -> finding.stableDismissKey }
                 val reviewed = eligible.size - failed.filter { it < primary.size }.sumOf { batches[it].size }
-                val skipped = active.lorebook.entries.size - eligible.size
-                val summary = "${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${dedupedFindings.size} AI suggestions" +
+                val skipped = if (isFocused) 0 else active.lorebook.entries.size - eligible.size
+                val prefix = if (isFocused) "Focused (${eligible.size} entries) · " else ""
+                val summary = "$prefix${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${dedupedFindings.size} AI suggestions" +
                     if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry."
-                saveAuditCheckpoint(active.id, profile, failed, summary)
+                if (!isFocused) {
+                    saveAuditCheckpoint(active.id, profile, failed, summary)
+                }
+                val pausedSteps = phases.map { plan ->
+                    val phaseFailed = plan.batchIndices.any { it in failed }
+                    AiPhaseStep(label = plan.label, completed = !phaseFailed, active = false)
+                }
                 _uiState.update {
+                    val reportIssues = if (isFocused && it.auditReport?.project == active && it.auditReport?.runtime == profile) {
+                        (it.auditReport.issues + dedupedFindings).distinctBy { f -> f.stableDismissKey }
+                    } else {
+                        dedupedFindings
+                    }
                     it.copy(
-                        auditReport = AuditReport(active, profile, state.activeProfileId, dedupedFindings, failed, summary),
-                        aiTaskProgress = if (failed.isEmpty()) null else AiTaskProgress(
-                            taskKey = "AUDIT",
-                            title = "AI Deep Audit",
-                            phaseIndex = 1,
-                            totalPhases = if (comparisons.isNotEmpty()) 2 else 1,
-                            phaseSteps = listOf(
-                                AiPhaseStep("Scan", completed = failed.none { it < primary.size }, active = false),
-                                AiPhaseStep("Compare", completed = failed.none { it >= primary.size }, active = false)
-                            ),
+                        auditReport = AuditReport(active, profile, state.activeProfileId, reportIssues, if (isFocused) emptySet() else failed, summary),
+                        aiTaskProgress = if (failed.isEmpty() || isFocused) null else AiTaskProgress(
+                            taskKey = taskKey,
+                            title = taskTitle,
+                            phaseIndex = phases.indexOfFirst { p -> p.batchIndices.any { it in failed } }.coerceAtLeast(0),
+                            totalPhases = phases.size.coerceAtLeast(1),
+                            phaseSteps = pausedSteps,
                             rangeLabel = "$reviewed of ${eligible.size} reviewed · ${failed.size} remaining",
                             progressFraction = if (eligible.isEmpty()) 1f else (reviewed.toFloat() / eligible.size.toFloat()).coerceIn(0f, 0.99f),
                             isPaused = true,
@@ -4118,7 +4237,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 recordAiActionInArchitectHistory(
                     projectId = active.id,
-                    actionTitle = "AI Deep Audit (${profile.label})",
+                    actionTitle = "$taskTitle (${profile.label})",
                     responseSummary = summary,
                     reasoningText = reasoningTraces.joinToString("\n\n"),
                     diffSummary = diffSummary
@@ -4128,7 +4247,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val dedupedFindings = findings.distinctBy { finding -> finding.stableDismissKey }
                 val reviewed = eligible.size - remainingFailed.filter { it < primary.size }.sumOf { batches[it].size }
                 val summary = "${provider.providerType.shortTag} · Paused at $reviewed of ${eligible.size} entries · ${dedupedFindings.size} AI suggestions saved"
-                if (remainingFailed.isNotEmpty()) {
+                if (!isFocused && remainingFailed.isNotEmpty()) {
                     saveAuditCheckpoint(active.id, profile, remainingFailed, summary)
                     _uiState.update {
                         it.copy(
@@ -4145,6 +4264,25 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         activeAiJob?.start()
+    }
+
+    fun runFocusedAiAuditScan() {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val dismissed = state.dismissedAuditKeys
+        val flaggedUids = state.canonIssues
+            .filter { it.stableDismissKey !in dismissed }
+            .mapNotNull { it.entryUid }
+        val targetUids = (flaggedUids + state.multiSelectedEntryUids)
+            .filter { uid -> active.lorebook.entries.any { it.uid == uid && !it.disable && !it.isSectionDivider() } }
+            .toSet()
+        if (targetUids.isEmpty()) {
+            _uiState.update {
+                it.copy(errorBannerMessage = "No flagged or selected entries to run Focused Audit on.")
+            }
+            return
+        }
+        runAiDeepAuditScan(retryFailed = false, focusedEntryUids = targetUids)
     }
 
     /**
@@ -4346,6 +4484,22 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(isRunningWritingStudio = true, pendingWritingEdit = null, errorBannerMessage = null) }
         writingStudioJob = viewModelScope.launch {
             startBackgroundAiTask("Writing Studio (${pass.label})", "Refining '${entry.comment}'…")
+            _uiState.update {
+                it.copy(
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "WRITING_STUDIO",
+                        title = "Writing Studio (${pass.label})",
+                        phaseIndex = 1,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Analyze", completed = true, active = false),
+                            AiPhaseStep("Rewrite", completed = false, active = true)
+                        ),
+                        rangeLabel = "Refining #${entry.uid} ${entry.comment}",
+                        progressFraction = 0.55f
+                    )
+                )
+            }
             try {
                 val (revised, summary) = withContext(Dispatchers.IO) {
                     GeminiLoreService.runWritingStudioPass(active, entry, selectedText, pass, customInstruction)
@@ -4412,6 +4566,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             } finally {
                 stopBackgroundAiTask()
+                _uiState.update {
+                    if (it.aiTaskProgress?.taskKey == "WRITING_STUDIO") it.copy(aiTaskProgress = null) else it
+                }
             }
         }
     }
@@ -4562,6 +4719,22 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(isDraftingWorldOverview = true, errorBannerMessage = null) }
         worldOverviewAiJob = viewModelScope.launch {
             startBackgroundAiTask("World Overview AI", "Reconciling world overview…")
+            _uiState.update {
+                it.copy(
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "WORLD_OVERVIEW",
+                        title = "World Overview AI",
+                        phaseIndex = 1,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Extract", completed = true, active = false),
+                            AiPhaseStep("Reconcile", completed = false, active = true)
+                        ),
+                        rangeLabel = "Reconciling premise & Story Pillars",
+                        progressFraction = 0.55f
+                    )
+                )
+            }
             try {
                 val reconciled = withContext(Dispatchers.IO) {
                     GeminiLoreService.reconcileWorldOverview(active, localDraft)
@@ -4590,6 +4763,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 }
             } finally {
                 stopBackgroundAiTask()
+                _uiState.update {
+                    if (it.aiTaskProgress?.taskKey == "WORLD_OVERVIEW") it.copy(aiTaskProgress = null) else it
+                }
             }
         }
     }

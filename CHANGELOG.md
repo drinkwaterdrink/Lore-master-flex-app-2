@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.44]
+
+### Added
+- **Ordered 4–5 Phase Deep Audit Chunking** (`AuditReview.buildAuditPhases`): Large lorebooks now group primary audit batches into up to 4 sequential contiguous scan phases (plus an optional `Cross-Check` phase for comparisons), while small books stay compact (1–2 phases). Phases execute strictly in order (`1 → 2 → 3 → 4 → Cross-Check`) with parallel sub-batches inside each phase so the displayed entry range always starts at entry `#1` and progresses linearly instead of jumping randomly to mid-book ranges like `100–120`.
+- **Compact Visual Phase Pill Strip** in `MultiPhaseProgressBar`: Even inside the collapsed `DockedTelemetryBar` and floating telemetry bar, numbered phase pills (`✓ 1`, glowing `● 2 · #51–100`, `3`, `4`, `5`) appear above the animated segmented tracks so you can see exactly which phase is active at a glance.
+- **Focused AI Audit**: Added a `Focused AI (N)` action in Trace Audit to review only currently flagged or multi-selected entries in fast ordered phases without re-scanning the entire lorebook or overwriting a full-book Deep Audit checkpoint.
+- **Universal Multi-Phase Progress**: Wired tailored phase trackers into **AI Forge Blueprint** (`Seed`, `Blueprint`), **AI Batch Forge** (`P1..PN`), **Writing Studio** (`Analyze`, `Rewrite`), and **World Overview AI** (`Extract`, `Reconcile`).
+
+### Fixed
+- Prevented Deep Audit progress updates from jumping out of order when parallel batch coroutines completed mid-book entries first.
+- Added ellipsis overflow handling on `MultiPhaseProgressBar` phase labels for narrow phone screens.
+
 ## [1.0.43]
 
 ### Fixed
