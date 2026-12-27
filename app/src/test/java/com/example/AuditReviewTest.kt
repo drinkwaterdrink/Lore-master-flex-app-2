@@ -85,19 +85,19 @@ class AuditReviewTest {
     }
 
     @Test fun describeOmitsDefaultNoiseAndPreservesNonDefaultFields() {
-        val defaultJson = AuditReview.describe(scenes.first())
-        assertTrue(defaultJson.contains("\"uid\":0"))
-        assertTrue(defaultJson.contains("\"title\":\"Arc / Scene 0\""))
-        assertTrue(defaultJson.contains("\"estimatedTokens\""))
-        assertFalse(defaultJson.contains("\"constant\""))
-        assertFalse(defaultJson.contains("\"excludeGreeting\""))
-        assertFalse(defaultJson.contains("\"sticky\""))
+        val obj = JSONObject(AuditReview.describe(scenes.first()))
+        assertEquals(0, obj.getInt("uid"))
+        assertEquals("Arc / Scene 0", obj.getString("title"))
+        assertTrue(obj.has("estimatedTokens"))
+        assertFalse(obj.has("constant"))
+        assertFalse(obj.has("excludeGreeting"))
+        assertFalse(obj.has("sticky"))
 
         val custom = scenes.first().copy(constant = true, excludeGreeting = true, sticky = 3, group = "deck")
-        val customJson = AuditReview.describe(custom)
-        assertTrue(customJson.contains("\"constant\":true"))
-        assertTrue(customJson.contains("\"excludeGreeting\":true"))
-        assertTrue(customJson.contains("\"sticky\":3"))
-        assertTrue(customJson.contains("\"group\":\"deck\""))
+        val customObj = JSONObject(AuditReview.describe(custom))
+        assertTrue(customObj.getBoolean("constant"))
+        assertTrue(customObj.getBoolean("excludeGreeting"))
+        assertEquals(3, customObj.getInt("sticky"))
+        assertEquals("deck", customObj.getString("group"))
     }
 }

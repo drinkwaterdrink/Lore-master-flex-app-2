@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.38]
+
+### Fixed
+- Updated `AuditReviewTest.describeOmitsDefaultNoiseAndPreservesNonDefaultFields` to parse `JSONObject` instead of matching unescaped `/` in `JSONObject.toString()`.
+
 ## [1.0.37]
 
 ### Fixed
