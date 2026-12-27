@@ -1,9 +1,7 @@
 package com.example
 
-import android.content.Context
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -80,8 +78,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.example.data.DocumentImportRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,7 +101,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -224,15 +224,15 @@ fun LoreMasterFlexApp(
     uiState: LoreMasterUiState = viewModel.uiState.collectAsStateWithLifecycle().value
 ) {
     val palette = LoreMasterThemeTokens.colors
-    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val activeProject = uiState.activeProject
 
     var showImportExportDialog by remember { mutableStateOf(false) }
     var importDialogFocusImport by remember { mutableStateOf(false) }
-    var pendingImportCreatesNewWorld by remember { mutableStateOf(false) }
+    var pendingImportRequest by rememberSaveable { mutableStateOf<String?>(null) }
     var showStationSelectorSheet by remember { mutableStateOf(false) }
-    var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var preparingExport by remember { mutableStateOf(false) }
 
     val isWorldsOpen = uiState.showWorldsHome
     val isEditingFullScreen = uiState.isEditingEntryFullScreen || uiState.isEditingCardFullScreen
@@ -250,107 +250,46 @@ fun LoreMasterFlexApp(
         viewModel.setMainTab(MainWorkspaceTab.DESK)
     }
 
-    // SAF Document Creation & Import Launchers (with explicit write verification & error feedback, F-16)
+    fun finishExport(uri: Uri?, fallback: String) {
+        val id = pendingExportId
+        pendingExportId = null
+        viewModel.finishDocumentExport(uri, id, fallback)
+    }
+
     val createJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        val bytes = pendingExportBytes
-        if (uri != null && bytes != null) {
-            coroutineScope.launch {
-                val displayName = resolveSafDisplayName(context, uri, "export.json")
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Could not open output stream for selected URI")
-                        stream.use { it.write(bytes) }
-                    }
-                    viewModel.notifySafExportOutcome(true, displayName)
-                }.onFailure { err ->
-                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
-                }
-            }
-        }
-    }
-
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> finishExport(uri, "export.json") }
     val createMarkdownLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/markdown")
-    ) { uri ->
-        val bytes = pendingExportBytes
-        if (uri != null && bytes != null) {
-            coroutineScope.launch {
-                val displayName = resolveSafDisplayName(context, uri, "databank.md")
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Could not open output stream for Markdown file")
-                        stream.use { it.write(bytes) }
-                    }
-                    viewModel.notifySafExportOutcome(true, displayName)
-                }.onFailure { err ->
-                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
-                }
-            }
-        }
-    }
-
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri -> finishExport(uri, "databank.md") }
     val createPngLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/png")
-    ) { uri ->
-        val bytes = pendingExportBytes
-        if (uri != null && bytes != null) {
-            coroutineScope.launch {
-                val displayName = resolveSafDisplayName(context, uri, "card.png")
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Could not open output stream for PNG card")
-                        stream.use { it.write(bytes) }
-                    }
-                    viewModel.notifySafExportOutcome(true, displayName)
-                }.onFailure { err ->
-                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
-                }
-            }
-        }
-    }
-
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> finishExport(uri, "card.png") }
     val createCharxLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> finishExport(uri, "card.charx") }
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val bytes = pendingExportBytes
-        if (uri != null && bytes != null) {
-            coroutineScope.launch {
-                val displayName = resolveSafDisplayName(context, uri, "card.charx")
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Could not open output stream for CHARX archive")
-                        stream.use { it.write(bytes) }
-                    }
-                    viewModel.notifySafExportOutcome(true, displayName)
-                }.onFailure { err ->
-                    viewModel.notifySafExportOutcome(false, displayName, err.localizedMessage)
-                }
-            }
-        }
+        val request = pendingImportRequest
+        pendingImportRequest = null
+        viewModel.finishDocumentImport(uri, request)
     }
 
-    val openDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val createNewWorld = pendingImportCreatesNewWorld
-            coroutineScope.launch {
-                val displayName = resolveSafDisplayName(context, uri, "imported_file.json")
-                runCatching {
-                    val bytes = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: throw IllegalStateException("Could not read selected file stream")
-                    }
-                    viewModel.importFromBytes(bytes, displayName, createNewWorld = createNewWorld)
-                }.onFailure { err ->
-                    viewModel.notifySafImportFailure(displayName, err.localizedMessage)
-                }
+    fun startExport(fileName: String, launchPicker: (String) -> Unit, prepareBytes: suspend () -> ByteArray) {
+        if (preparingExport || pendingExportId != null || pendingImportRequest != null) return
+        preparingExport = true
+        coroutineScope.launch {
+            try {
+                pendingExportId = viewModel.stageDocumentExport(prepareBytes())
+                launchPicker(fileName)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                finishExport(null, fileName)
+                viewModel.notifySafExportOutcome(false, fileName, error.localizedMessage)
+            } finally {
+                preparingExport = false
             }
         }
     }
@@ -863,67 +802,55 @@ fun LoreMasterFlexApp(
             initialFocusImport = importDialogFocusImport,
             onAutoFixForExport = viewModel::autoFixForExport,
             onSaveBytesToFile = { bytes, fileName, mimeType ->
-                pendingExportBytes = bytes
-                if (mimeType.contains("markdown", ignoreCase = true) || fileName.endsWith(".md", ignoreCase = true)) {
-                    createMarkdownLauncher.launch(fileName)
-                } else {
-                    createJsonLauncher.launch(fileName)
-                }
+                startExport(fileName, launchPicker = { name ->
+                    if (mimeType.contains("markdown", ignoreCase = true) || name.endsWith(".md", ignoreCase = true)) {
+                        createMarkdownLauncher.launch(name)
+                    } else {
+                        createJsonLauncher.launch(name)
+                    }
+                }) { bytes }
             },
             onExportCharacterCardCharx = {
                 if (activeProject != null && activeCard != null) {
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + ".charx"
-                    coroutineScope.launch {
-                        pendingExportBytes = withContext(Dispatchers.Default) {
+                    startExport(safeName, { createCharxLauncher.launch(it) }) {
+                        withContext(Dispatchers.Default) {
                             val preservedPortrait = viewModel.loadCardPortraitBytes(activeCard)
-                            LorebookAndCardCodec.exportCharxArchiveBytes(
-                                card = activeCard,
-                                lorebook = activeProject.lorebook,
-                                sourceImageBytes = preservedPortrait
-                            )
+                            LorebookAndCardCodec.exportCharxArchiveBytes(activeCard, activeProject.lorebook, preservedPortrait)
                         }
-                        createCharxLauncher.launch(safeName)
                     }
                 }
             },
             onExportCharacterCardPng = {
                 if (activeProject != null && activeCard != null) {
                     val safeName = activeCard.name.replace(" ", "_").lowercase() + "_card.png"
-                    coroutineScope.launch {
-                        pendingExportBytes = withContext(Dispatchers.Default) {
+                    startExport(safeName, { createPngLauncher.launch(it) }) {
+                        withContext(Dispatchers.Default) {
                             val preservedPortrait = viewModel.loadCardPortraitBytes(activeCard)
-                            LorebookAndCardCodec.exportCharacterCardPngBytes(
-                                card = activeCard,
-                                lorebook = activeProject.lorebook,
-                                sourceImageBytes = preservedPortrait
-                            )
+                            LorebookAndCardCodec.exportCharacterCardPngBytes(activeCard, activeProject.lorebook, sourceImageBytes = preservedPortrait)
                         }
-                        createPngLauncher.launch(safeName)
                     }
                 }
             },
-            onImportFile = { createNewWorld ->
-                pendingImportCreatesNewWorld = createNewWorld
+            onImportFile = importFile@{ createNewWorld ->
+                if (pendingImportRequest != null || pendingExportId != null || preparingExport) return@importFile
+                val worldId = if (createNewWorld) null else activeProject?.id
+                if (!createNewWorld && worldId == null) {
+                    viewModel.notifySafImportFailure("selected file", "Create or select a world before merging a file.")
+                    return@importFile
+                }
+                pendingImportRequest = DocumentImportRequest(worldId).encode()
                 showImportExportDialog = false
-                openDocumentLauncher.launch(arrayOf("*/*"))
+                try {
+                    openDocumentLauncher.launch(arrayOf("*/*"))
+                } catch (error: Exception) {
+                    pendingImportRequest = null
+                    viewModel.notifySafImportFailure("selected file", error.localizedMessage)
+                }
             },
             onDismiss = { showImportExportDialog = false }
         )
     }
-}
-
-private fun resolveSafDisplayName(context: Context, uri: Uri, fallback: String): String {
-    runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (nameIdx >= 0 && cursor.moveToFirst()) {
-                val displayName = cursor.getString(nameIdx)
-                if (!displayName.isNullOrBlank()) return displayName
-            }
-        }
-    }
-    val segment = uri.lastPathSegment?.substringAfterLast("/")?.substringAfterLast(":")
-    return segment?.takeIf { it.isNotBlank() && it.contains(".") } ?: fallback
 }
 
 /**

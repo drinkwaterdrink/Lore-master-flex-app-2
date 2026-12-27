@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.11]
+
+### Fixed
+- Import and export requests survive Android recreating the screen while a document picker is open. A merge stays tied to the selected world, and a missing destination prompts a retry.
+- Document imports enforce a 32 MiB file limit while reading, including when a provider cannot report the file size.
+
+### Changed
+- Staging-Codex updates one rolling release with a permanent APK download link. The release title and notes identify the current version, build and source commit.
+
 ## [1.0.10]
 
 ### Fixed

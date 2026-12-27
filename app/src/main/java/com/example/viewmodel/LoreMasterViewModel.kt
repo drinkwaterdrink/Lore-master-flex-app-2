@@ -1,5 +1,12 @@
 package com.example.viewmodel
 
+import android.net.Uri
+import com.example.data.DocumentExportStore
+import com.example.data.DocumentImportRequest
+import com.example.data.readImportBytes
+import com.example.data.resolveSafDisplayName
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
@@ -267,6 +274,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope
     )
     private val assetRepository = AssetRepository(application)
+    private val documentExportStore = DocumentExportStore(application.cacheDir.resolve("document-exports"))
     private val prefs = application.getSharedPreferences("loremaster_profiles_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(LoreMasterUiState())
@@ -4147,10 +4155,72 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         commitProjectMutation(active.copy(lorebook = repairedBook), "Auto-repaired Lorebook for SillyTavern V2 & Lumiverse export", immediatePersist = true)
     }
 
-    fun importFromBytes(
+    suspend fun stageDocumentExport(bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        documentExportStore.stage(bytes)
+    }
+
+    fun finishDocumentExport(uri: Uri?, exportId: String?, fallbackName: String) {
+        viewModelScope.launch {
+            if (exportId == null) {
+                if (uri != null) notifySafExportOutcome(false, fallbackName, "Prepare the export again and retry.")
+                return@launch
+            }
+            var displayName = fallbackName
+            try {
+                withContext(Dispatchers.IO) {
+                    if (uri != null) {
+                        val context = getApplication<Application>()
+                        displayName = resolveSafDisplayName(context, uri, fallbackName)
+                        documentExportStore.open(exportId).use { input ->
+                            val output = context.contentResolver.openOutputStream(uri, "wt")
+                                ?: error("Could not open the selected destination.")
+                            output.use { input.copyTo(it) }
+                        }
+                    }
+                }
+                if (uri != null) notifySafExportOutcome(true, displayName)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notifySafExportOutcome(false, displayName, error.localizedMessage)
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    documentExportStore.discard(exportId)
+                }
+            }
+        }
+    }
+
+    fun finishDocumentImport(uri: Uri?, savedRequest: String?) {
+        if (uri == null) return
+        val request = DocumentImportRequest.decode(savedRequest)
+        if (request == null) {
+            notifySafImportFailure("selected file", "The import destination was lost. Open Import and choose the file again.")
+            return
+        }
+        viewModelScope.launch {
+            var displayName = "selected file"
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val context = getApplication<Application>()
+                    displayName = resolveSafDisplayName(context, uri, displayName)
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Could not read the selected file.")
+                    stream.use { it.readImportBytes() }
+                }
+                importFromBytes(bytes, displayName, request.worldId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                notifySafImportFailure(displayName, error.localizedMessage)
+            }
+        }
+    }
+
+    private fun importFromBytes(
         bytes: ByteArray,
         fileName: String,
-        createNewWorld: Boolean = false
+        destinationWorldId: String?
     ) {
         viewModelScope.launch {
             _uiState.update {
@@ -4187,8 +4257,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     return@onSuccess
                 }
 
-                val active = _uiState.value.activeProject
-                val shouldCreateNew = createNewWorld || active == null
+                if (destinationWorldId != null && _uiState.value.projects.isEmpty()) {
+                    withTimeoutOrNull(5_000L) { _uiState.first { it.projects.isNotEmpty() } }
+                }
+                val active = destinationWorldId?.let { id ->
+                    _uiState.value.projects.firstOrNull { it.id == id && !saveCoordinator.isBlocked(id) }
+                }
+                if (destinationWorldId != null && active == null) {
+                    _uiState.update { it.copy(isBusy = false, busyStepLabel = "") }
+                    notifySafImportFailure(fileName, "The selected world is unavailable. Choose a destination and try again.")
+                    return@onSuccess
+                }
+                val shouldCreateNew = destinationWorldId == null
 
                 val cardMsg = if (importedCard != null) {
                     val artLabel = if (importedCard.portraitAssetHash.isNotBlank()) " + original portrait preserved" else ""
@@ -4278,10 +4358,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         it.copy(
                             isBusy = false,
                             busyStepLabel = "",
-                            showWorldsHome = false,
-                            selectedEntryUid = firstNewUid ?: it.selectedEntryUid,
-                            selectedCardId = importedCard?.id ?: it.selectedCardId,
-                            activeTab = MainWorkspaceTab.STUDIO
+                            showWorldsHome = if (it.activeProjectId == mutated.id) false else it.showWorldsHome,
+                            selectedEntryUid = if (it.activeProjectId == mutated.id) firstNewUid ?: it.selectedEntryUid else it.selectedEntryUid,
+                            selectedCardId = if (it.activeProjectId == mutated.id) importedCard?.id ?: it.selectedCardId else it.selectedCardId,
+                            activeTab = if (it.activeProjectId == mutated.id) MainWorkspaceTab.STUDIO else it.activeTab
                         )
                     }
                 }
