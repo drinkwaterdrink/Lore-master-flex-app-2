@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.49]
+
+### Fixed
+- Added Google's official Maven Central mirror (`maven-central.storage-download.googleapis.com/maven2/`) before `mavenCentral()` in `settings.gradle.kts` to eliminate HTTP 429 rate-limit failures when CI resolves Robolectric artifacts.
+
 ## [1.0.48]
 
 ### Fixed
