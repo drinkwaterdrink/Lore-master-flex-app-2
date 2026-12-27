@@ -49,16 +49,18 @@ internal data class AuditPhasePlan(
     val endEntry: Int,
     val totalEntries: Int,
     val batchIndices: List<Int>,
-    val isComparison: Boolean
+    val isComparison: Boolean,
+    val estimatedTokens: Int = 0
 )
 
 internal object AuditReview {
     const val BATCH_CHARS = 28000
+    const val PHASE_TARGET_TOKENS = 20000
 
     fun buildAuditPhases(
         primary: List<List<STEntry>>,
         comparisons: List<List<STEntry>>,
-        maxScanPhases: Int = 4
+        targetTokensPerPhase: Int = PHASE_TARGET_TOKENS
     ): List<AuditPhasePlan> {
         val totalEntries = primary.sumOf { it.size }
         val batchRanges = mutableListOf<Pair<Int, Int>>()
@@ -69,16 +71,34 @@ internal object AuditReview {
             batchRanges.add(start to end)
             cursor = end + 1
         }
+        val batchTokens = primary.map { batch -> batch.sumOf { it.estimateTokens().coerceAtLeast(1) } }
+        val totalTokens = batchTokens.sum()
 
         val phases = mutableListOf<AuditPhasePlan>()
         if (primary.isNotEmpty()) {
-            val scanPhaseCount = primary.size.coerceIn(1, maxScanPhases.coerceAtLeast(1))
-            val base = primary.size / scanPhaseCount
-            val remainder = primary.size % scanPhaseCount
+            val safeTarget = targetTokensPerPhase.coerceAtLeast(1000).toDouble()
+            val desiredPhases = kotlin.math.ceil(totalTokens.toDouble() / safeTarget)
+                .toInt()
+                .coerceIn(1, primary.size)
+            var remainingTokens = totalTokens
+            var remainingPhases = desiredPhases
             var batchCursor = 0
-            for (phaseIdx in 0 until scanPhaseCount) {
-                val count = base + if (phaseIdx < remainder) 1 else 0
-                val indices = (batchCursor until batchCursor + count).toList()
+            for (phaseIdx in 0 until desiredPhases) {
+                val ideal = remainingTokens.toDouble() / remainingPhases.toDouble()
+                val startBatch = batchCursor
+                var endBatch = startBatch
+                var accTokens = batchTokens[startBatch]
+                val maxEndBatch = primary.size - remainingPhases
+                while (endBatch < maxEndBatch) {
+                    val nextTokens = batchTokens[endBatch + 1]
+                    if (accTokens < ideal * 0.6 || accTokens + nextTokens <= ideal * 1.15) {
+                        endBatch++
+                        accTokens += nextTokens
+                    } else {
+                        break
+                    }
+                }
+                val indices = (startBatch..endBatch).toList()
                 val startEntry = batchRanges[indices.first()].first
                 val endEntry = batchRanges[indices.last()].second
                 phases.add(
@@ -89,13 +109,17 @@ internal object AuditReview {
                         endEntry = endEntry,
                         totalEntries = totalEntries,
                         batchIndices = indices,
-                        isComparison = false
+                        isComparison = false,
+                        estimatedTokens = accTokens
                     )
                 )
-                batchCursor += count
+                batchCursor = endBatch + 1
+                remainingTokens -= accTokens
+                remainingPhases--
             }
         }
         if (comparisons.isNotEmpty()) {
+            val comparisonTokens = comparisons.sumOf { b -> b.sumOf { it.estimateTokens() } }
             phases.add(
                 AuditPhasePlan(
                     phaseIndex = phases.size,
@@ -104,7 +128,8 @@ internal object AuditReview {
                     endEntry = totalEntries,
                     totalEntries = totalEntries,
                     batchIndices = (primary.size until primary.size + comparisons.size).toList(),
-                    isComparison = true
+                    isComparison = true,
+                    estimatedTokens = comparisonTokens
                 )
             )
         }

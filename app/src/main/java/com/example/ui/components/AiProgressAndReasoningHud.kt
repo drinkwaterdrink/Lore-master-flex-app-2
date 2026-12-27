@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,10 +144,19 @@ fun MultiPhaseProgressBar(
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (showLabels && steps.size > 1) {
-            Row(
-                modifier = Modifier
+            val useScroll = steps.size > 5
+            val stepperRowModifier = if (useScroll) {
+                Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 6.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+            }
+            Row(
+                modifier = stepperRowModifier,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 steps.forEachIndexed { idx, step ->
@@ -158,7 +168,7 @@ fun MultiPhaseProgressBar(
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 2.dp)
+                        modifier = if (useScroll) Modifier.width(64.dp).padding(horizontal = 2.dp) else Modifier.padding(horizontal = 2.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -195,17 +205,26 @@ fun MultiPhaseProgressBar(
                     if (idx < steps.lastIndex) {
                         val connectorColor = if (step.completed) palette.accentSage else palette.borderSubtle
                         Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(bottom = 14.dp, start = 4.dp, end = 4.dp)
-                                .height(2.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(connectorColor.copy(alpha = if (step.completed) 0.85f else 0.5f))
+                            modifier = if (useScroll) {
+                                Modifier
+                                    .width(16.dp)
+                                    .padding(bottom = 14.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(connectorColor.copy(alpha = if (step.completed) 0.85f else 0.5f))
+                            } else {
+                                Modifier
+                                    .weight(1f)
+                                    .padding(bottom = 14.dp, start = 4.dp, end = 4.dp)
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(connectorColor.copy(alpha = if (step.completed) 0.85f else 0.5f))
+                            }
                         )
                     }
                 }
             }
-        } else if (!showLabels && steps.size > 1) {
+        } else if (!showLabels && steps.size in 2..6) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -260,6 +279,53 @@ fun MultiPhaseProgressBar(
                         }
                     }
                 }
+            }
+        } else if (!showLabels && steps.size > 6) {
+            val activeIdx = steps.indexOfFirst { it.active }.takeIf { it >= 0 }
+                ?: steps.indexOfFirst { !it.completed }.takeIf { it >= 0 }
+                ?: steps.lastIndex
+            val activeStep = steps[activeIdx]
+            val completedCount = steps.count { it.completed }
+            val nodeColor = if (isPaused) palette.accentBrass else palette.accentCopper
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = nodeColor.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, nodeColor.copy(alpha = 0.65f * glowPulse))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(nodeColor.copy(alpha = if (isPaused) 0.9f else glowPulse))
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Phase ${activeIdx + 1}/${steps.size} · ${activeStep.label}",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "$completedCount/${steps.size} done",
+                    style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = if (completedCount > 0) palette.accentSage else palette.textMuted
+                )
             }
         }
 

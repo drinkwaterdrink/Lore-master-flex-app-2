@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.46]
+
+### Changed
+- **Token-Adaptive Deep Audit Chunking** (`AuditReview.buildAuditPhases`): Replaced the fixed 4-phase cap with dynamic token-weighted partitioning (~20,000 tokens per phase by default). Small books collapse cleanly into 1 scan phase, medium books into 2–3 phases, large 200-entry books into 4–6 phases, and mega 400+ entry lorebooks automatically scale beyond 5 phases while staying strictly ordered from entry `#1` to `#N`.
+- **Scalable Phase Progress Bar**: `MultiPhaseProgressBar` now switches to a horizontally scrollable circular stepper when there are more than 5 phases in the full Reasoning Console, and a clean 1-line `Phase X/N · range` + `done/total` summary strip when there are more than 6 phases in the compact floating bar.
+
 ## [1.0.45]
 
 ### Added

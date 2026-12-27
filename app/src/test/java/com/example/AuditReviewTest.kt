@@ -124,7 +124,7 @@ class AuditReviewTest {
         val phases = AuditReview.buildAuditPhases(primary, comparisons)
         val scanPhases = phases.filterNot { it.isComparison }
 
-        assertEquals(4, scanPhases.size)
+        assertTrue(scanPhases.size >= 2)
         assertEquals(1, scanPhases.first().startEntry)
         assertEquals(scenes.size, scanPhases.last().endEntry)
         assertEquals(primary.indices.toList(), scanPhases.flatMap { it.batchIndices })
@@ -133,6 +133,18 @@ class AuditReviewTest {
         }
         assertTrue(phases.last().isComparison)
         assertEquals("Cross-Check", phases.last().label)
+    }
+
+    @Test fun buildAuditPhasesScalesBeyondFivePhasesForMegaLorebooks() {
+        val primary = AuditReview.batches(scenes)
+        val phases = AuditReview.buildAuditPhases(primary, emptyList(), targetTokensPerPhase = 12000)
+        assertTrue("Expected >5 scan phases for high token budget, got ${phases.size}", phases.size > 5)
+        assertEquals(1, phases.first().startEntry)
+        assertEquals(scenes.size, phases.last().endEntry)
+        assertEquals(primary.indices.toList(), phases.flatMap { it.batchIndices })
+        for (i in 1 until phases.size) {
+            assertEquals(phases[i - 1].endEntry + 1, phases[i].startEntry)
+        }
     }
 
     @Test fun buildAuditPhasesKeepsSmallBookCompact() {
