@@ -79,6 +79,9 @@ import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
 import com.example.model.UniverseProject
+import com.example.model.ProjectReviewBase
+import com.example.model.TableReadDraft
+import com.example.model.TableReadQuestion
 import com.example.model.WorldDnaAnalysis
 import com.example.model.WorldDnaEntity
 import com.example.data.UniversalExportResult
@@ -2025,6 +2028,62 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(selectedCardId = cardId) }
     }
 
+    fun loadTableReadDraft(worldId: String): TableReadDraft {
+        val stored = prefs.getString("table_read_$worldId", null) ?: return TableReadDraft()
+        return runCatching {
+            val obj = JSONObject(stored)
+            val answers = TableReadQuestion.entries.filter { obj.has(it.name) }
+                .associateWith { obj.getString(it.name) }
+            TableReadDraft(obj.getString("id"), answers)
+        }.getOrDefault(TableReadDraft())
+    }
+
+    fun saveTableReadDraft(worldId: String, draft: TableReadDraft) {
+        val obj = JSONObject().put("id", draft.id)
+        draft.answers.forEach { (question, answer) -> obj.put(question.name, answer) }
+        prefs.edit().putString("table_read_$worldId", obj.toString()).apply()
+    }
+
+    fun commitTableReadCard(base: ProjectReviewBase, draft: TableReadDraft, onResult: (Boolean) -> Unit) {
+        val project = _uiState.value.activeProject
+        val card = draft.toCard()
+        if (project == null || card == null || !base.matches(project)) {
+            _uiState.update { it.copy(errorBannerMessage = "The world changed. Reopen the review before saving this draft.") }
+            onResult(false)
+            return
+        }
+        val existing = project.characterCards.find { it.id == card.id }
+        val persisted = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: project.revision) >= project.revision
+        val save = if (existing == null) {
+            val candidate = base.prepare(project, listOf(card)) { world, newCard ->
+                world.copy(characterCards = world.characterCards + newCard)
+            } ?: run { onResult(false); return }
+            commitProjectMutation(candidate, immediatePersist = true)
+        } else if (!persisted) {
+            commitProjectMutation(project, recordUndo = false, immediatePersist = true)
+        } else null
+
+        viewModelScope.launch {
+            save?.second?.join()
+            val confirmed = if (save != null) {
+                (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            } else existing != null && persisted
+            val current = _uiState.value.projects.find { it.id == project.id }
+            val saved = confirmed && current?.characterCards?.any { it.id == card.id } == true
+            if (saved && loadTableReadDraft(project.id) == draft) {
+                prefs.edit().remove("table_read_${project.id}").apply()
+            }
+            if (saved && _uiState.value.activeProject?.id == project.id) {
+                setMainTab(MainWorkspaceTab.STUDIO)
+                setStudioSubMode(StudioSubMode.CHARACTER_CARDS)
+                openCardFullScreenEditor(card.id)
+            } else if (!saved) {
+                _uiState.update { it.copy(errorBannerMessage = "The card save could not be confirmed. Your Table Read draft is available to retry.") }
+            }
+            onResult(saved)
+        }
+    }
+
     fun addNewCharacterCard() {
         val active = _uiState.value.activeProject ?: return
         val newCard = CharacterCardV2(
@@ -3664,20 +3723,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun applyAllArchitectProposals(messageId: String) {
-        val preBatchProject = _uiState.value.activeProject ?: return
-        val preUndoSize = undoStack.size
-        val msg = _uiState.value.architectMessages.find { it.id == messageId } ?: return
-        val pending = msg.proposals.filter { !it.isApplied && !it.isRejected }
-        if (pending.isEmpty()) return
-        pending.forEach { proposal ->
-            applyArchitectProposal(messageId, proposal)
-        }
-        if (_uiState.value.activeProject?.revision == preBatchProject.revision) return
-        // Collapse intermediate undo states from the batch into a single atomic pre-batch snapshot
-        while (undoStack.size > preUndoSize) {
-            undoStack.removeLast()
-        }
-        undoStack.addLast(preBatchProject)
+        val message = _uiState.value.architectMessages.find { it.id == messageId } ?: return
+        applyArchitectSelection(message, message.proposals.filter { !it.isApplied && !it.isRejected })
     }
 
     fun rejectAllArchitectProposals(messageId: String) {
@@ -3769,15 +3816,50 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun applyArchitectProposal(messageId: String, proposal: ArchitectProposal) {
-        val active = _uiState.value.activeProject ?: return
         val message = _uiState.value.architectMessages.find { it.id == messageId } ?: return
         val pending = message.proposals.find { it.id == proposal.id } ?: return
         if (pending.isApplied || pending.isRejected || pending.actionType != proposal.actionType) return
+        applyArchitectSelection(message, listOf(proposal))
+    }
+
+    private fun applyArchitectSelection(message: ArchitectMessage, proposals: List<ArchitectProposal>) {
+        if (proposals.isEmpty()) return
+        val active = _uiState.value.activeProject ?: return
         if (!message.matchesProposalBase(active)) {
             _uiState.update {
-                it.copy(errorBannerMessage = "This world has changed since the proposal was prepared. Ask Architect to generate a fresh proposal.")
+                it.copy(errorBannerMessage = "This world changed since review. Ask Architect for a fresh proposal.")
             }
             return
+        }
+        val candidate = message.reviewBase?.prepare(active, proposals, ::prepareArchitectChange)
+        if (candidate == null) {
+            _uiState.update {
+                it.copy(errorBannerMessage = "The selection has a missing, unchanged or unsupported change. Nothing was applied. Use Audit or Forge directly for automatic repairs or recommendations.")
+            }
+            return
+        }
+        val selectedIds = proposals.map { it.id }.toSet()
+        val label = if (proposals.size == 1) "Applied ${proposals.single().title}"
+            else "Applied ${proposals.size} Architect proposals"
+        val (revision, _) = commitProjectMutation(candidate, label, immediatePersist = true) ?: return
+        _uiState.update { state ->
+            val updatedMsgs = state.architectMessages.map { msg ->
+                if (msg.id != message.id) msg else msg.copy(
+                    proposalRevision = revision,
+                    proposals = msg.proposals.map { p ->
+                        if (p.id in selectedIds) p.copy(isApplied = true, isRejected = false) else p
+                    }
+                )
+            }
+            saveWorldArchitectHistory(active.id, updatedMsgs)
+            state.copy(architectMessages = updatedMsgs)
+        }
+    }
+
+    private fun prepareArchitectChange(active: UniverseProject, proposal: ArchitectProposal): UniverseProject? {
+        var candidate: UniverseProject? = null
+        fun stage(project: UniverseProject) {
+            candidate = project
         }
         when (proposal.actionType) {
             ArchitectActionType.UPDATE_ENTRY -> {
@@ -3785,20 +3867,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 if (existingEntry != null) {
                     val updated = applyEntryFieldUpdatesToEntry(existingEntry, proposal.entryFieldUpdates)
                     val newList = active.lorebook.entries.map { if (it.uid == updated.uid) updated else it }
-                    commitProjectMutation(
-                        active.copy(lorebook = active.lorebook.copy(entries = newList)),
-                        "Architect updated entry '${updated.comment}'",
-                        immediatePersist = true
+                    stage(
+                        active.copy(lorebook = active.lorebook.copy(entries = newList))
                     )
                 }
             }
             ArchitectActionType.CREATE_ENTRY -> {
                 proposal.proposedEntry?.let { newEntry ->
+                    if (active.lorebook.entries.any { it.uid == newEntry.uid }) return null
                     val updated = applyEntryFieldUpdatesToEntry(newEntry, proposal.entryFieldUpdates)
-                    commitProjectMutation(
-                        active.copy(lorebook = active.lorebook.copy(entries = active.lorebook.entries + updated)),
-                        "Architect created entry '${updated.comment}'",
-                        immediatePersist = true
+                    stage(
+                        active.copy(lorebook = active.lorebook.copy(entries = active.lorebook.entries + updated))
                     )
                 }
             }
@@ -3806,19 +3885,16 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val uidToDelete = proposal.targetEntryUid ?: proposal.proposedEntry?.uid
                 if (uidToDelete != null) {
                     val remaining = active.lorebook.entries.filterNot { it.uid == uidToDelete }
-                    commitProjectMutation(
-                        active.copy(lorebook = active.lorebook.copy(entries = remaining)),
-                        "Architect deleted entry #$uidToDelete",
-                        immediatePersist = true
+                    stage(
+                        active.copy(lorebook = active.lorebook.copy(entries = remaining))
                     )
                 }
             }
             ArchitectActionType.CREATE_CHARACTER_CARD -> {
                 proposal.proposedCard?.let { newCard ->
-                    commitProjectMutation(
-                        active.copy(characterCards = active.characterCards + newCard),
-                        "Architect created card '${newCard.name}'",
-                        immediatePersist = true
+                    if (active.characterCards.any { it.id == newCard.id }) return null
+                    stage(
+                        active.copy(characterCards = active.characterCards + newCard)
                     )
                 }
             }
@@ -3908,10 +3984,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         active.characterCards + finalCard
                     }
-                    commitProjectMutation(
-                        active.copy(characterCards = updatedCards),
-                        "Architect updated CHARX Card '${finalCard.name}'",
-                        immediatePersist = true
+                    stage(
+                        active.copy(characterCards = updatedCards)
                     )
                 }
             }
@@ -3931,10 +4005,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         active.characterCards + updatedCard
                     }
-                    commitProjectMutation(
-                        active.copy(characterCards = updatedCards),
-                        "Added ${proposal.newAlternateGreetings.size.coerceAtLeast(1)} Alternate Greeting(s) to '${updatedCard.name}'!",
-                        immediatePersist = true
+                    stage(
+                        active.copy(characterCards = updatedCards)
                     )
                 }
             }
@@ -3947,10 +4019,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     val updatedCard = targetCard.copy(alternateGreetings = nextGreetings)
                     val updatedCards = active.characterCards.map { if (it.id == updatedCard.id) updatedCard else it }
-                    commitProjectMutation(
-                        active.copy(characterCards = updatedCards),
-                        "Replaced Alternate Greetings on '${updatedCard.name}' (${nextGreetings.size} total)!",
-                        immediatePersist = true
+                    stage(
+                        active.copy(characterCards = updatedCards)
                     )
                 }
             }
@@ -3958,14 +4028,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val styleCode = proposal.cardFieldUpdates["namingStyle"] ?: "BRACKETED"
                 val enableSmart = styleCode != "PLAIN"
                 val style = runCatching { NamingTaxonomyStyle.valueOf(styleCode) }.getOrDefault(NamingTaxonomyStyle.BRACKETED)
-                batchFormatAllEntryTitles(enableSmartNaming = enableSmart, style = style)
+                val entries = active.lorebook.entries.map { entry ->
+                    if (entry.isSectionDivider()) entry
+                    else entry.copy(comment = entry.formatTitleWithTaxonomy(enableSmart, style))
+                }
+                stage(active.copy(
+                    lorebook = active.lorebook.copy(entries = entries),
+                    forgeConfig = active.forgeConfig.copy(enableSmartNaming = enableSmart, namingStyle = style)
+                ))
             }
             ArchitectActionType.AUTO_LINK_UNIVERSE -> {
-                autoLinkAllCrossReferences()
-                repairAllCriticalAndMajorIssues()
+                return null
             }
             ArchitectActionType.REPAIR_CANON_ISSUES -> {
-                repairAllCriticalAndMajorIssues()
+                return null
             }
             ArchitectActionType.TUNE_FORGE_CONFIG -> {
                 if (proposal.forgeConfigUpdates.isNotEmpty()) {
@@ -4090,13 +4166,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                     }
-                    commitProjectMutation(
-                        active.copy(forgeConfig = cfg, lorebook = lb),
-                        "Architect tuned AI Forge & Lorebook configuration (${proposal.forgeConfigUpdates.keys.joinToString(", ")})",
-                        immediatePersist = true
+                    stage(
+                        active.copy(forgeConfig = cfg, lorebook = lb)
                     )
                 } else {
-                    applyDnaRecommendations()
+                    return null
                 }
             }
             ArchitectActionType.ADD_STORY_PILLARS -> {
@@ -4115,13 +4189,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     val enabledMods = (active.forgeConfig.enabledModules +
                         mergedPillars.map { it.targetModule }).toSet()
-                    commitProjectMutation(
+                    stage(
                         active.copy(
                             wizardState = active.wizardState.copy(storyPillars = mergedPillars),
                             forgeConfig = active.forgeConfig.copy(enabledModules = enabledMods)
-                        ),
-                        "Architect added ${proposal.proposedStoryPillars.size} dynamic Story Pillar(s)!",
-                        immediatePersist = true
+                        )
                     )
                 }
             }
@@ -4131,13 +4203,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         .map { it.targetModule }
                         .toSet()
                         .ifEmpty { active.forgeConfig.enabledModules }
-                    commitProjectMutation(
+                    stage(
                         active.copy(
                             wizardState = active.wizardState.copy(storyPillars = proposal.proposedStoryPillars),
                             forgeConfig = active.forgeConfig.copy(enabledModules = enabledMods)
-                        ),
-                        "Architect replaced Story Pillars with ${proposal.proposedStoryPillars.size} bespoke categories!",
-                        immediatePersist = true
+                        )
                     )
                 }
             }
@@ -4175,13 +4245,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         .distinct()
                     wiz = wiz.copy(lockedCanonEntities = mergedLocks)
                 }
-                commitProjectMutation(
+                stage(
                     active.copy(
                         genre = wiz.genre.ifBlank { active.genre },
                         wizardState = wiz
-                    ),
-                    "Architect updated Premise DNA & Locked Canon settings!",
-                    immediatePersist = true
+                    )
                 )
             }
             ArchitectActionType.ADD_BLUEPRINT_PLANS -> {
@@ -4192,10 +4260,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         plannedEntries = emptyList()
                     )
                     val mergedPlans = currentBp.plannedEntries + proposal.proposedBlueprintPlans
-                    commitProjectMutation(
-                        active.copy(activeBlueprint = currentBp.copy(plannedEntries = mergedPlans)),
-                        "Architect added ${proposal.proposedBlueprintPlans.size} planned entry blueprint(s) to Stage 2!",
-                        immediatePersist = true
+                    stage(
+                        active.copy(activeBlueprint = currentBp.copy(plannedEntries = mergedPlans))
                     )
                 }
             }
@@ -4211,7 +4277,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             displayIndex = active.lorebook.entries.size + idx
                         )
                     }
-                    commitProjectMutation(
+                    stage(
                         active.copy(
                             lorebook = active.lorebook.copy(entries = active.lorebook.entries + normalizedBatch),
                             forgeConfig = active.forgeConfig.copy(
@@ -4219,9 +4285,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 enableWeightedRandom = true,
                                 enableTemporalTimers = true
                             )
-                        ),
-                        "Architect created Inclusion Group system (${normalizedBatch.size} entries in '${normalizedBatch.first().group}')!",
-                        immediatePersist = true
+                        )
                     )
                 }
             }
@@ -4236,36 +4300,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     val updatedList = active.lorebook.entries.map {
                         if (it.uid == updatedEntry.uid) updatedEntry else it
                     }
-                    commitProjectMutation(
-                        active.copy(lorebook = active.lorebook.copy(entries = updatedList)),
-                        "Architect added ${proposal.keywordAdditions.size} semantic trigger keyword(s) to '${updatedEntry.comment}'!",
-                        immediatePersist = true
+                    stage(
+                        active.copy(lorebook = active.lorebook.copy(entries = updatedList))
                     )
                 }
             }
         }
 
-        _uiState.update { state ->
-            val updatedProject = state.activeProject
-            if (updatedProject?.id != active.id || updatedProject.revision == active.revision) {
-                return@update state.copy(errorBannerMessage = "Architect could not apply this proposal. Review the target and generate a fresh proposal.")
-            }
-            val updatedMsgs = state.architectMessages.map { msg ->
-                if (msg.id == messageId) {
-                    msg.copy(
-                        proposalRevision = updatedProject.revision,
-                        proposals = msg.proposals.map { p ->
-                            if (p.id == proposal.id) p.copy(isApplied = true, isRejected = false) else p
-                        }
-                    )
-                } else msg
-            }
-            saveWorldArchitectHistory(active.id, updatedMsgs)
-            state.copy(
-                architectMessages = updatedMsgs,
-                statusBannerMessage = "Applied Architect Proposal: ${proposal.title}"
-            )
-        }
+        return candidate
     }
 
     // --- Import / Export Helpers (Supports .charx ZIP, Polyglot JPEG/PNG+ZIP, PNG ccv3/chara, and JSON) ---

@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +83,11 @@ fun CreateCompositionScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LoreMasterThemeTokens.colors
+    val project = uiState.activeProject
+    var showTableRead by rememberSaveable(project?.id) { mutableStateOf(false) }
+    if (project != null && showTableRead) {
+        TableReadDialog(project, viewModel) { showTableRead = false }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -226,9 +232,20 @@ fun CreateCompositionScreen(
             )
         }
 
-        item {
+        if (project != null) item {
             CreateActionLineCard(
                 indexNumber = "03",
+                title = "Character Table Read",
+                subtitle = "Answer guided questions, then review and create a card",
+                icon = Icons.Default.Edit,
+                testTag = "create_line_table_read",
+                onClick = { showTableRead = true }
+            )
+        }
+
+        item {
+            CreateActionLineCard(
+                indexNumber = "04",
                 title = "Build with AI Forge",
                 subtitle = "Seed → Blueprint → Batch → Compile",
                 icon = Icons.Default.AutoAwesome,
@@ -241,7 +258,7 @@ fun CreateCompositionScreen(
 
         item {
             CreateActionLineCard(
-                indexNumber = "04",
+                indexNumber = "05",
                 title = "Expand existing canon",
                 subtitle = "Find world gaps and propose grounded additions",
                 icon = Icons.Default.Layers,

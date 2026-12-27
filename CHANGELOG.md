@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.19]
+
+### Added
+- Create → Character Table Read starts a guided manual interview with a resumable draft, optional follow-up questions and a card preview before saving.
+
+### Fixed
+- Architect batches validate the full selection before making one project update and one undo entry. A failed change leaves the batch unapplied. Automatic repairs and Forge recommendations remain available from their dedicated tools.
+
 ## [1.0.18]
 
 ### Fixed

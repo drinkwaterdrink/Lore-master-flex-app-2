@@ -1296,6 +1296,29 @@ fun LiveArchitectCoPilotDialog(
     val activeEntry = uiState.activeEntry
     val telemetry = uiState.reasoningTelemetry
     val palette = LoreMasterThemeTokens.colors
+    var reviewBatchMessageId by remember(uiState.activeProject?.id) { mutableStateOf<String?>(null) }
+    val batchMessage = uiState.architectMessages.find { it.id == reviewBatchMessageId }
+    if (batchMessage != null) {
+        val pending = batchMessage.proposals.filter { !it.isApplied && !it.isRejected }
+        AlertDialog(
+            onDismissRequest = { reviewBatchMessageId = null },
+            title = { Text("Review ${pending.size} changes") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    pending.forEach { Text(it.title, modifier = Modifier.padding(bottom = 8.dp)) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    reviewBatchMessageId = null
+                    viewModel.applyAllArchitectProposals(batchMessage.id)
+                }) { Text("Apply reviewed batch") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reviewBatchMessageId = null }) { Text("Back to diffs") }
+            }
+        )
+    }
     val chatScrollState = rememberScrollState()
 
     // Live elapsed timer during thinking/processing
@@ -1791,7 +1814,7 @@ fun LiveArchitectCoPilotDialog(
                                                         )
                                                     }
                                                     Button(
-                                                        onClick = { viewModel.applyAllArchitectProposals(msg.id) },
+                                                        onClick = { reviewBatchMessageId = msg.id },
                                                         colors = ButtonDefaults.buttonColors(containerColor = palette.copperPrimary),
                                                         shape = RoundedCornerShape(8.dp),
                                                         modifier = Modifier.testTag("apply_all_architect_proposals_${msg.id}")
@@ -1804,7 +1827,7 @@ fun LiveArchitectCoPilotDialog(
                                                         )
                                                         Spacer(modifier = Modifier.width(4.dp))
                                                         Text(
-                                                            text = "Apply All ($pendingCount)",
+                                                            text = "Review All ($pendingCount)",
                                                             color = Color(0xFF1A110C),
                                                             style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold)
                                                         )

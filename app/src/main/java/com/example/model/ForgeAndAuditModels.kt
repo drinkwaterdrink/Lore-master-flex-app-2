@@ -1391,8 +1391,11 @@ data class ArchitectMessage(
     val proposalProjectId: String? = null,
     val proposalRevision: Long? = null
 ) {
+    val reviewBase: ProjectReviewBase?
+        get() = proposalProjectId?.let { id -> proposalRevision?.let { ProjectReviewBase(id, it) } }
+
     fun matchesProposalBase(project: UniverseProject): Boolean =
-        proposalProjectId == project.id && proposalRevision == project.revision
+        reviewBase?.matches(project) == true
 }
 
 /**
