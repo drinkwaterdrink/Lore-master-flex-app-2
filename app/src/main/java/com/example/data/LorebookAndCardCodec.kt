@@ -9,7 +9,10 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.util.Base64
 import com.example.model.BlueprintEntryPlan
+import com.example.model.CanonTimelineEvent
 import com.example.model.CardConceptType
+import com.example.model.TimelineConflictState
+import com.example.model.TimelineEventKind
 import com.example.model.CharacterCardV2
 import com.example.model.CharxAssetDescriptor
 import com.example.model.CharxExpressionAsset
@@ -1725,6 +1728,29 @@ object LorebookAndCardCodec {
             })
         }
 
+        if (project.timelineEvents.isNotEmpty()) {
+            val timelineArr = JSONArray()
+            project.timelineEvents.forEach { event ->
+                timelineArr.put(JSONObject().apply {
+                    put("id", event.id)
+                    put("title", event.title)
+                    put("summary", event.summary)
+                    put("storyTimeLabel", event.storyTimeLabel)
+                    put("sequenceOrder", event.sequenceOrder)
+                    put("kind", event.kind.name)
+                    put("sourceTurnRef", event.sourceTurnRef)
+                    put("involvedEntryUids", JSONArray(event.involvedEntryUids))
+                    put("isInferred", event.isInferred)
+                    put("expiresAfterStoryLabel", event.expiresAfterStoryLabel)
+                    put("conflictState", event.conflictState.name)
+                    put("conflictNote", event.conflictNote)
+                    put("createdAt", event.createdAt)
+                    put("updatedAt", event.updatedAt)
+                })
+            }
+            obj.put("timelineEvents", timelineArr)
+        }
+
         return obj.toString()
     }
 
@@ -2167,6 +2193,41 @@ object LorebookAndCardCodec {
             )
         } else null
 
+        val timelineEvents = buildList {
+            val timelineArr = obj.optJSONArray("timelineEvents")
+            if (timelineArr != null) {
+                for (i in 0 until timelineArr.length()) {
+                    val t = timelineArr.optJSONObject(i) ?: continue
+                    val uidsArr = t.optJSONArray("involvedEntryUids")
+                    val uids = if (uidsArr == null) emptyList() else (0 until uidsArr.length()).map { uidsArr.optInt(it) }
+                    val kind = runCatching {
+                        TimelineEventKind.valueOf(t.optString("kind", TimelineEventKind.EVENT.name))
+                    }.getOrDefault(TimelineEventKind.EVENT)
+                    val conflictState = runCatching {
+                        TimelineConflictState.valueOf(t.optString("conflictState", TimelineConflictState.CLEAR.name))
+                    }.getOrDefault(TimelineConflictState.CLEAR)
+                    add(
+                        CanonTimelineEvent(
+                            id = t.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                            title = t.optString("title", "Untitled Event"),
+                            summary = t.optString("summary", ""),
+                            storyTimeLabel = t.optString("storyTimeLabel", ""),
+                            sequenceOrder = t.optInt("sequenceOrder", i),
+                            kind = kind,
+                            sourceTurnRef = t.optString("sourceTurnRef", ""),
+                            involvedEntryUids = uids,
+                            isInferred = t.optBoolean("isInferred", false),
+                            expiresAfterStoryLabel = t.optString("expiresAfterStoryLabel", ""),
+                            conflictState = conflictState,
+                            conflictNote = t.optString("conflictNote", ""),
+                            createdAt = t.optLong("createdAt", createdAt),
+                            updatedAt = t.optLong("updatedAt", updatedAt)
+                        )
+                    )
+                }
+            }
+        }
+
         return UniverseProject(
             id = id,
             name = name,
@@ -2181,7 +2242,8 @@ object LorebookAndCardCodec {
             wizardState = wizardState,
             forgeConfig = forgeConfig,
             dnaAnalysis = dnaAnalysis,
-            activeBlueprint = activeBlueprint
+            activeBlueprint = activeBlueprint,
+            timelineEvents = timelineEvents
         )
     }
 }

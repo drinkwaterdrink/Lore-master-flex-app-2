@@ -91,6 +91,7 @@ import com.example.model.RecursionNode
 import com.example.model.UniverseProject
 import com.example.ui.components.ArcaneSectionCard
 import com.example.ui.components.AuditReviewDiffDialog
+import com.example.ui.components.CanonTimelineSection
 import com.example.ui.components.InstrumentSectionHeader
 import com.example.ui.components.PorcelainManuscriptCard
 import com.example.ui.components.StructuredReviewDialogState
@@ -362,7 +363,44 @@ fun CanonAndGraphScreen(
                     }
                 }
 
-                // 3. Budget Tab
+                // 3. Timeline Tab
+                val timelineSelected = activeWorkspaceSection == "TIMELINE"
+                Surface(
+                    color = if (timelineSelected) palette.paperSurface else Color.Transparent,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clickable { activeWorkspaceSection = "TIMELINE" }
+                        .testTag("trace_seg_timeline")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = "Timeline",
+                            style = InstrumentTypeScale.CaptionLabel.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (timelineSelected) palette.inkPrimary else palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (project.timelineEvents.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "${project.timelineEvents.size}",
+                                style = InstrumentTypeScale.MonoBadge.copy(fontSize = 9.5.sp),
+                                color = if (timelineSelected) Color(0xFFA05542) else palette.accentCopper
+                            )
+                        }
+                    }
+                }
+
+                // 4. Budget Tab
                 val budgetSelected = activeWorkspaceSection == "BUDGET"
                 Surface(
                     color = if (budgetSelected) palette.paperSurface else Color.Transparent,
@@ -376,10 +414,10 @@ fun CanonAndGraphScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 6.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     ) {
                         Text(
-                            text = "Budget (${constantTokens}t)",
+                            text = "Budget",
                             style = InstrumentTypeScale.CaptionLabel.copy(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -453,6 +491,33 @@ fun CanonAndGraphScreen(
                 },
                 onOpenReviewDialog = { dialogState ->
                     activeReviewDialog = dialogState
+                }
+            )
+        }
+
+        // =========================================================================
+        // 2B. CANON TIMELINE & CHAT-TO-DELTA EXTRACTOR
+        // =========================================================================
+        if (activeWorkspaceSection == "TIMELINE") {
+            CanonTimelineSection(
+                project = project,
+                deltaProposals = uiState.deltaProposals,
+                chatDeltaInput = uiState.chatHistoryDeltaInput,
+                chatDeltaSourceRef = uiState.chatHistoryDeltaSourceRef,
+                isBusy = uiState.isBusy,
+                onChatDeltaInputChange = viewModel::updateChatHistoryDeltaInput,
+                onChatDeltaSourceRefChange = viewModel::updateChatHistoryDeltaSourceRef,
+                onExtractChatDeltas = viewModel::runChatHistoryDeltaAnalysis,
+                onApplyDeltaProposal = viewModel::applyDeltaProposal,
+                onSaveTimelineEvent = viewModel::addOrUpdateTimelineEvent,
+                onDeleteTimelineEvent = viewModel::deleteTimelineEvent,
+                onMoveTimelineEvent = viewModel::moveTimelineEvent,
+                onCycleConflictState = viewModel::cycleTimelineConflictState,
+                onOpenEntryInCodex = { uid ->
+                    viewModel.setMainTab(MainWorkspaceTab.STUDIO)
+                    viewModel.setStudioSubMode(StudioSubMode.LOREBOOK_ENTRIES)
+                    viewModel.selectEntry(uid)
+                    viewModel.openEntryFullScreenEditor(uid)
                 }
             )
         }

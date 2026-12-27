@@ -16,7 +16,8 @@ data class UniverseProject(
     val wizardState: PremiseWizardState = PremiseWizardState(),
     val forgeConfig: ForgeConfig = ForgeConfig(),
     val dnaAnalysis: WorldDnaAnalysis? = null,
-    val activeBlueprint: ForgeBlueprint? = null
+    val activeBlueprint: ForgeBlueprint? = null,
+    val timelineEvents: List<CanonTimelineEvent> = emptyList()
 )
 
 data class EventOutcomeItem(

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.47]
+
+### Added
+- **Canon Timeline (Roadmap Phase 5)**: Added a new **`Timeline`** tab inside **Trace** (`Map | Audit | Timeline | Budget`) with per-world persisted story-time events, facts, beliefs/rumors, and open threads. Story time is kept separate from edit timestamps; events support ordering (`↑`/`↓`), search, kind/conflict/expiry filters, conflict status cycling (`Clear → Conflict → Expired`), temporary expiry labels, source-turn citations, clickable `#UID` links straight to Codex, Undo support, and durable `ReviewReceipt` logging.
+- **Integrated Chat-to-Delta Extractor**: Paste RP chat turns directly inside **Trace → Timeline** with an optional source-turn label to extract candidate lorebook updates (`AiTaskProgress` 2-phase tracker + Architect history log). Confirming a delta atomically updates the lorebook AND logs a linked inferred event onto the Canon Timeline.
+- **Unit Tests**: Added `CanonTimelineTest` covering codec round-trip + legacy JSON compatibility, deterministic reordering, filtering, and entry linking.
+
 ## [1.0.46]
 
 ### Changed

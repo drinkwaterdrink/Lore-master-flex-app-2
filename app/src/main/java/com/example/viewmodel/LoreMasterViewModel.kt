@@ -117,8 +117,12 @@ import com.example.domain.MultiTurnSimulatorEngine
 import com.example.domain.RecursionLinterEngine
 import com.example.model.CreationWizardConfig
 import com.example.model.CardSlimDownResult
+import com.example.model.CanonTimelineEngine
+import com.example.model.CanonTimelineEvent
 import com.example.model.DeltaLorebookProposal
 import com.example.model.DeltaUpdateType
+import com.example.model.TimelineConflictState
+import com.example.model.TimelineEventKind
 import com.example.model.KanbanPriorityTier
 import com.example.model.LoreCategoryTag
 import com.example.model.LorebookSortOption
@@ -226,6 +230,7 @@ data class LoreMasterUiState(
     val blindSpotSuggestions: Map<Int, List<String>> = emptyMap(),
     // Chat History to Delta Lorebook Updater
     val chatHistoryDeltaInput: String = "Seraphina Vance reveals she is secretly allied with the Iron Syndicate and hands over the broken Obsidian Seal inside Hangar 18.",
+    val chatHistoryDeltaSourceRef: String = "",
     val deltaProposals: List<DeltaLorebookProposal> = emptyList(),
     // Character Card Slim-Down Extractor Preview
     val lastCardSlimDownResult: CardSlimDownResult? = null,
@@ -6874,9 +6879,99 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    // --- Feature 3: "Chat History to Delta Lorebook" Updater ---
+    // --- Feature 3: "Chat History to Delta Lorebook" Updater + Canon Timeline ---
     fun updateChatHistoryDeltaInput(input: String) {
         _uiState.update { it.copy(chatHistoryDeltaInput = input) }
+    }
+
+    fun updateChatHistoryDeltaSourceRef(ref: String) {
+        _uiState.update { it.copy(chatHistoryDeltaSourceRef = ref) }
+    }
+
+    fun addOrUpdateTimelineEvent(event: CanonTimelineEvent) {
+        val active = _uiState.value.activeProject ?: return
+        val existingIdx = active.timelineEvents.indexOfFirst { it.id == event.id }
+        val now = System.currentTimeMillis()
+        val resolvedUids = if (event.involvedEntryUids.isEmpty()) {
+            CanonTimelineEngine.detectInvolvedEntryUids("${event.title} ${event.summary}", active.lorebook.entries)
+        } else {
+            event.involvedEntryUids.distinct()
+        }
+        val nextEvents = if (existingIdx >= 0) {
+            active.timelineEvents.map {
+                if (it.id == event.id) event.copy(involvedEntryUids = resolvedUids, updatedAt = now) else it
+            }
+        } else {
+            val nextOrder = (active.timelineEvents.maxOfOrNull { it.sequenceOrder } ?: -1) + 1
+            active.timelineEvents + event.copy(
+                sequenceOrder = nextOrder,
+                involvedEntryUids = resolvedUids,
+                createdAt = now,
+                updatedAt = now
+            )
+        }
+        val normalized = CanonTimelineEngine.normalizeSequence(nextEvents)
+        val label = if (existingIdx >= 0) "Updated timeline event '${event.title}'" else "Added timeline event '${event.title}'"
+        val baseRev = active.revision
+        val nextProject = active.copy(timelineEvents = normalized)
+        commitProjectMutation(nextProject, label, immediatePersist = true)
+        recordReviewReceipt(
+            ProjectReviewReceipt(
+                worldId = active.id,
+                origin = ReviewOrigin.TIMELINE,
+                outcome = ReviewOutcome.APPLIED,
+                summary = label,
+                targetIds = listOf(event.id),
+                baseRevision = baseRev,
+                resultRevision = baseRev + 1,
+                itemCount = 1
+            )
+        )
+    }
+
+    fun deleteTimelineEvent(eventId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val target = active.timelineEvents.find { it.id == eventId } ?: return
+        val normalized = CanonTimelineEngine.normalizeSequence(active.timelineEvents.filterNot { it.id == eventId })
+        commitProjectMutation(
+            active.copy(timelineEvents = normalized),
+            "Removed timeline event '${target.title}'",
+            immediatePersist = true
+        )
+    }
+
+    fun moveTimelineEvent(eventId: String, delta: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val moved = CanonTimelineEngine.moveEvent(active.timelineEvents, eventId, delta)
+        if (moved == active.timelineEvents) return
+        commitProjectMutation(
+            active.copy(timelineEvents = moved),
+            "Reordered Canon Timeline",
+            immediatePersist = true
+        )
+    }
+
+    fun cycleTimelineConflictState(eventId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val now = System.currentTimeMillis()
+        var nextStateLabel = ""
+        val updated = active.timelineEvents.map { event ->
+            if (event.id == eventId) {
+                val next = when (event.conflictState) {
+                    TimelineConflictState.CLEAR -> TimelineConflictState.CONFLICT
+                    TimelineConflictState.CONFLICT -> TimelineConflictState.EXPIRED
+                    TimelineConflictState.EXPIRED -> TimelineConflictState.CLEAR
+                }
+                nextStateLabel = "${event.title} → ${next.label}"
+                event.copy(conflictState = next, updatedAt = now)
+            } else event
+        }
+        if (nextStateLabel.isBlank()) return
+        commitProjectMutation(
+            active.copy(timelineEvents = updated),
+            "Timeline status: $nextStateLabel",
+            immediatePersist = true
+        )
     }
 
     fun runChatHistoryDeltaAnalysis() {
@@ -6885,37 +6980,80 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         if (chatLog.isBlank()) return
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Chat-to-Delta Analysis", "Parsing RP chat log…")
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyStepLabel = "Analyzing RP Chat Log against Lorebook for Delta State Updates..."
+                    busyStepLabel = "Analyzing RP Chat Log against Lorebook for Delta State Updates...",
+                    aiTaskProgress = AiTaskProgress(
+                        taskKey = "CHAT_DELTA",
+                        title = "Chat-to-Delta Analysis",
+                        phaseIndex = 0,
+                        totalPhases = 2,
+                        phaseSteps = listOf(
+                            AiPhaseStep("Parse", completed = false, active = true),
+                            AiPhaseStep("Extract", completed = false, active = false)
+                        ),
+                        rangeLabel = "Scanning chat transcript for canon changes…",
+                        progressFraction = 0.35f
+                    )
                 )
             }
-            val res = GeminiLoreService.analyzeChatHistoryDelta(
-                project = active,
-                chatLogText = chatLog,
-                useMockMode = _uiState.value.useMockAiMode
-            )
-            res.fold(
-                onSuccess = { proposals ->
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            deltaProposals = proposals,
-                            statusBannerMessage = "Extracted ${proposals.size} Lorebook Delta Update(s) from Chat Log!"
+            try {
+                _uiState.update {
+                    it.copy(
+                        aiTaskProgress = it.aiTaskProgress?.copy(
+                            phaseIndex = 1,
+                            phaseSteps = listOf(
+                                AiPhaseStep("Parse", completed = true, active = false),
+                                AiPhaseStep("Extract", completed = false, active = true)
+                            ),
+                            rangeLabel = "Matching deltas against ${active.lorebook.entries.size} entries",
+                            progressFraction = 0.7f
                         )
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            errorBannerMessage = err.localizedMessage ?: "Delta analysis failed."
-                        )
-                    }
+                    )
                 }
-            )
+                val res = GeminiLoreService.analyzeChatHistoryDelta(
+                    project = active,
+                    chatLogText = chatLog,
+                    useMockMode = _uiState.value.useMockAiMode
+                )
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
+                res.fold(
+                    onSuccess = { proposals ->
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                deltaProposals = proposals,
+                                statusBannerMessage = "Extracted ${proposals.size} Lorebook Delta Update(s) from Chat Log!"
+                            )
+                        }
+                        recordAiActionInArchitectHistory(
+                            projectId = active.id,
+                            actionTitle = "Chat-to-Delta Analysis",
+                            responseSummary = "Extracted ${proposals.size} candidate update(s) for review.",
+                            reasoningText = reasoning,
+                            diffSummary = proposals.take(8).joinToString("\n") { p ->
+                                "• [${p.updateType.label}] ${p.targetEntryTitle}: ${p.changeSummary.take(140)}"
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) return@fold
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                errorBannerMessage = err.localizedMessage ?: "Delta analysis failed."
+                            )
+                        }
+                    }
+                )
+            } finally {
+                stopBackgroundAiTask()
+                _uiState.update {
+                    if (it.aiTaskProgress?.taskKey == "CHAT_DELTA") it.copy(aiTaskProgress = null) else it
+                }
+            }
         }
     }
 
@@ -6925,8 +7063,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         if (proposal.isApplied) return
 
         val currentEntries = active.lorebook.entries
+        var linkedUid: Int? = proposal.targetEntryUid
         val updatedEntries = if (proposal.updateType == DeltaUpdateType.CREATE_NEW_ENTRY || proposal.targetEntryUid == null) {
             val nextUid = (currentEntries.maxOfOrNull { it.uid } ?: 100) + 1
+            linkedUid = nextUid
             val newEntry = STEntry(
                 uid = nextUid,
                 comment = proposal.targetEntryTitle,
@@ -6954,10 +7094,35 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        val sourceRef = _uiState.value.chatHistoryDeltaSourceRef.trim()
+        val nextOrder = (active.timelineEvents.maxOfOrNull { it.sequenceOrder } ?: -1) + 1
+        val timelineEvent = CanonTimelineEngine.fromDeltaProposal(
+            proposal = proposal,
+            sourceTurnRef = sourceRef,
+            nextOrder = nextOrder,
+            linkedEntryUid = linkedUid
+        )
+        val baseRev = active.revision
+
         commitProjectMutation(
-            active.copy(lorebook = active.lorebook.copy(entries = updatedEntries)),
-            "Applied Chat Delta to '${proposal.targetEntryTitle}'!",
+            active.copy(
+                lorebook = active.lorebook.copy(entries = updatedEntries),
+                timelineEvents = CanonTimelineEngine.normalizeSequence(active.timelineEvents + timelineEvent)
+            ),
+            "Applied Chat Delta & logged to Canon Timeline: '${proposal.targetEntryTitle}'!",
             immediatePersist = true
+        )
+        recordReviewReceipt(
+            ProjectReviewReceipt(
+                worldId = active.id,
+                origin = ReviewOrigin.TIMELINE,
+                outcome = ReviewOutcome.APPLIED,
+                summary = "Applied Chat Delta '${proposal.targetEntryTitle}'" + if (sourceRef.isNotBlank()) " ($sourceRef)" else "",
+                targetIds = listOfNotNull(linkedUid?.let { "entry:$it" }, timelineEvent.id),
+                baseRevision = baseRev,
+                resultRevision = baseRev + 1,
+                itemCount = 1
+            )
         )
         _uiState.update { state ->
             state.copy(
