@@ -85,8 +85,12 @@ fun CreateCompositionScreen(
     val palette = LoreMasterThemeTokens.colors
     val project = uiState.activeProject
     var showTableRead by rememberSaveable(project?.id) { mutableStateOf(false) }
+    var showLorebookTableRead by rememberSaveable(project?.id) { mutableStateOf(false) }
     if (project != null && showTableRead) {
         TableReadDialog(project, viewModel) { showTableRead = false }
+    }
+    if (project != null && showLorebookTableRead) {
+        LorebookTableReadDialog(project, viewModel) { showLorebookTableRead = false }
     }
 
     LazyColumn(
@@ -243,9 +247,20 @@ fun CreateCompositionScreen(
             )
         }
 
-        item {
+        if (project != null) item {
             CreateActionLineCard(
                 indexNumber = "04",
+                title = "Lorebook Table Read",
+                subtitle = "Answer guided worldbuilding questions, then send pillars & ideas to Forge",
+                icon = Icons.Default.AutoAwesome,
+                testTag = "create_line_lorebook_table_read",
+                onClick = { showLorebookTableRead = true }
+            )
+        }
+
+        item {
+            CreateActionLineCard(
+                indexNumber = "05",
                 title = "Build with AI Forge",
                 subtitle = "Seed → Blueprint → Batch → Compile",
                 icon = Icons.Default.AutoAwesome,

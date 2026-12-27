@@ -25,6 +25,8 @@ import com.example.model.PremiseWizardState
 import com.example.model.SpeculativeIntensity
 import com.example.model.SpeculativeMode
 import com.example.model.StoryPillar
+import com.example.model.LorebookTableReadDraft
+import com.example.model.LorebookTableReadQuestion
 import com.example.model.STCharacterFilter
 import com.example.model.STEntry
 import com.example.model.TableReadDraft
@@ -5414,6 +5416,67 @@ ${wizard.conflict}
             jsonInstructionSuffix = """{"suggestions":{"ROLE":"...","DESCRIPTION":"...","PERSONALITY":"...","SCENARIO":"...","GREETING":"...","VOICE":"...","AGENDA":"..."},"followUpQuestion":"optional question"}"""
         )
         return parseTableReadAiJson(extractSafeJsonObject(raw))
+    }
+
+    data class LorebookTableReadAiResult(
+        val suggestions: Map<LorebookTableReadQuestion, String>,
+        val followUpQuestion: String = ""
+    )
+
+    internal fun parseLorebookTableReadAiJson(json: JSONObject): LorebookTableReadAiResult {
+        val sugObj = json.optJSONObject("suggestions")
+        val suggestions = if (sugObj != null) {
+            LorebookTableReadQuestion.entries.mapNotNull { question ->
+                val matchingKey = sugObj.keys().asSequence().firstOrNull { it.equals(question.name, ignoreCase = true) }
+                val value = matchingKey?.let { sugObj.optString(it) }?.trim().orEmpty()
+                if (value.isNotBlank()) question to value else null
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val followUp = json.optString("followUpQuestion", "").trim()
+        return LorebookTableReadAiResult(suggestions = suggestions, followUpQuestion = followUp)
+    }
+
+    suspend fun assistLorebookTableReadDraft(project: UniverseProject, draft: LorebookTableReadDraft): LorebookTableReadAiResult {
+        val unlockedBlanks = LorebookTableReadQuestion.entries.filter {
+            it !in draft.lockedFields && draft.answers[it].isNullOrBlank()
+        }
+        if (unlockedBlanks.isEmpty()) {
+            return LorebookTableReadAiResult(emptyMap(), "")
+        }
+        val prompt = buildString {
+            appendLine("World: ${project.name} (${project.genre})")
+            if (project.description.isNotBlank()) {
+                appendLine("Existing description: ${project.description.take(800)}")
+            }
+            appendLine("Interview mode: ${draft.mode.label}")
+            appendLine("\nAuthor answers (immutable):")
+            draft.answers.entries
+                .filter { it.value.isNotBlank() }
+                .sortedBy { it.key.ordinal }
+                .forEach { (q, a) -> appendLine("- ${q.name}: ${a.take(600)}") }
+            if (draft.lockedFields.isNotEmpty()) {
+                appendLine("\nLocked fields (do not fill or alter): ${draft.lockedFields.joinToString { it.name }}")
+            }
+            appendLine("\nUnlocked blank fields eligible for suggestions: ${unlockedBlanks.joinToString { it.name }}")
+        }
+        val raw = executeModelCall(
+            taskTitle = "Lorebook Table Read · ${draft.mode.label}",
+            systemInstruction = "You assist an author planning a new lorebook in a guided Table Read interview. " +
+                "Suggest concise, grounded drafts ONLY for the listed unlocked blank fields. " +
+                "Never overwrite existing author answers and never fill locked fields. " +
+                "Preserve deliberate blanks when a field is not needed yet. " +
+                "Keep player choices open in SCENE_HOOKS. " +
+                "Format PILLARS and STARTER_ENTRIES as short newline-separated items. " +
+                "Optionally provide one brief followUpQuestion. Return empty suggestions if nothing needs suggesting.",
+            userPrompt = prompt,
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.5f,
+            jsonInstructionSuffix = """{"suggestions":{"WORLD_RULES":"...","LOCATIONS":"...","FACTIONS":"...","SCENE_HOOKS":"...","PILLARS":"- ...","STARTER_ENTRIES":"- ...","TONE_AND_AVOID":"..."},"followUpQuestion":"optional question"}"""
+        )
+        return parseLorebookTableReadAiJson(extractSafeJsonObject(raw))
     }
 }
 

@@ -82,6 +82,8 @@ import com.example.model.STEntry
 import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
 import com.example.model.UniverseProject
+import com.example.model.LorebookTableReadDraft
+import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
 import com.example.model.ProjectReviewReceipt
 import com.example.model.ReviewOrigin
@@ -310,6 +312,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var recoveryJob: Job? = null
     private var reviewReceiptsJob: Job? = null
     private var tableReadAiJob: Job? = null
+    private var lorebookTableReadAiJob: Job? = null
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
     private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
@@ -2064,6 +2067,157 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun recordCommitReceiptWhenConfirmed(
+        worldId: String,
+        baseRevision: Long,
+        save: Pair<Long, Job>,
+        origin: ReviewOrigin,
+        summary: String,
+        targetIds: List<String> = emptyList(),
+        itemCount: Int = 1
+    ) {
+        viewModelScope.launch {
+            save.second.join()
+            val confirmed = (saveCoordinator.saveStates.value[worldId]?.durableRevision ?: 0L) >= save.first
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = worldId,
+                    origin = origin,
+                    outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                    summary = summary,
+                    targetIds = targetIds,
+                    baseRevision = baseRevision,
+                    resultRevision = if (confirmed) save.first else null,
+                    itemCount = itemCount,
+                    errorDetail = if (confirmed) null else "Save could not be confirmed"
+                )
+            )
+        }
+    }
+
+    fun loadLorebookTableReadDraft(worldId: String): LorebookTableReadDraft {
+        val stored = prefs.getString("lorebook_table_read_$worldId", null) ?: return LorebookTableReadDraft()
+        return LorebookTableReadDraft.deserializeFromJson(stored) ?: LorebookTableReadDraft()
+    }
+
+    fun saveLorebookTableReadDraft(worldId: String, draft: LorebookTableReadDraft) {
+        prefs.edit().putString("lorebook_table_read_$worldId", draft.serializeToJson()).apply()
+    }
+
+    fun cancelLorebookTableReadAiAssist() {
+        lorebookTableReadAiJob?.cancel()
+        lorebookTableReadAiJob = null
+    }
+
+    fun requestLorebookTableReadAiAssist(
+        worldId: String,
+        draft: LorebookTableReadDraft,
+        onResult: (Result<LorebookTableReadDraft>) -> Unit
+    ) {
+        lorebookTableReadAiJob?.cancel()
+        val project = _uiState.value.projects.find { it.id == worldId }
+        if (project == null) {
+            onResult(Result.failure(IllegalStateException("World is no longer available.")))
+            return
+        }
+        lorebookTableReadAiJob = viewModelScope.launch {
+            try {
+                val aiResult = withContext(Dispatchers.IO) {
+                    GeminiLoreService.assistLorebookTableReadDraft(project, draft)
+                }
+                if (_uiState.value.activeProject?.id != worldId) {
+                    onResult(Result.failure(CancellationException("Active world changed.")))
+                    return@launch
+                }
+                val merged = draft.mergeAiSuggestions(aiResult.suggestions, aiResult.followUpQuestion)
+                saveLorebookTableReadDraft(worldId, merged)
+                onResult(Result.success(merged))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onResult(Result.failure(error))
+            }
+        }
+    }
+
+    fun commitLorebookTableReadToForge(
+        base: ProjectReviewBase,
+        draft: LorebookTableReadDraft,
+        onResult: (Boolean) -> Unit
+    ) {
+        val project = _uiState.value.activeProject
+        val handoff = draft.toForgeHandoff()
+        if (project == null || handoff == null || !base.matches(project)) {
+            if (project != null && handoff != null && !base.matches(project)) {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = ReviewOutcome.CONFLICT,
+                        summary = "Blocked stale Lorebook Table Read handoff",
+                        targetIds = listOf(draft.id),
+                        baseRevision = base.revision,
+                        itemCount = maxOf(1, handoff.pillars.size),
+                        errorDetail = "World moved to revision ${project.revision}"
+                    )
+                )
+            }
+            _uiState.update { it.copy(errorBannerMessage = "The world changed. Reopen the review before sending to Forge.") }
+            onResult(false)
+            return
+        }
+
+        val candidate = base.prepare(project, listOf(handoff)) { world, brief ->
+            val existingById = world.wizardState.storyPillars.map { it.id }.toSet()
+            val existingByTitle = world.wizardState.storyPillars.map { it.title.lowercase() }.toSet()
+            val mergedPillars = world.wizardState.storyPillars + brief.pillars.filter {
+                it.id !in existingById && it.title.lowercase() !in existingByTitle
+            }
+            val enabledModules = (world.forgeConfig.enabledModules + mergedPillars.map { it.targetModule }).distinct()
+            world.copy(
+                wizardState = world.wizardState.copy(
+                    freeformScenario = brief.premiseSummary,
+                    hardRules = brief.hardRules.ifBlank { world.wizardState.hardRules },
+                    mustInclude = brief.mustInclude.ifBlank { world.wizardState.mustInclude },
+                    vibes = brief.vibes.ifBlank { world.wizardState.vibes },
+                    storyPillars = mergedPillars
+                ),
+                forgeConfig = world.forgeConfig.copy(enabledModules = enabledModules)
+            )
+        } ?: run { onResult(false); return }
+
+        val save = commitProjectMutation(candidate, "Prepared Forge from Lorebook Table Read", immediatePersist = true)
+            ?: run { onResult(false); return }
+
+        viewModelScope.launch {
+            save.second.join()
+            val confirmed = (saveCoordinator.saveStates.value[project.id]?.durableRevision ?: 0L) >= save.first
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = project.id,
+                    origin = ReviewOrigin.TABLE_READ,
+                    outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                    summary = "Sent Lorebook Table Read (${handoff.pillars.size} pillar(s)) to Forge",
+                    targetIds = listOf(draft.id),
+                    baseRevision = base.revision,
+                    resultRevision = if (confirmed) save.first else null,
+                    itemCount = maxOf(1, handoff.pillars.size),
+                    errorDetail = if (confirmed) null else "Forge handoff save could not be confirmed"
+                )
+            )
+            if (confirmed && loadLorebookTableReadDraft(project.id) == draft) {
+                prefs.edit().remove("lorebook_table_read_${project.id}").apply()
+            }
+            if (confirmed && _uiState.value.activeProject?.id == project.id) {
+                _uiState.update { it.copy(rawIdeaInput = handoff.premiseSummary, forgeStage = 0) }
+                setMainTab(MainWorkspaceTab.FORGE)
+            } else if (!confirmed) {
+                _uiState.update { it.copy(errorBannerMessage = "The Forge handoff could not be confirmed. Your Table Read draft is available to retry.") }
+            }
+            onResult(confirmed)
+        }
+    }
+
     fun loadTableReadDraft(worldId: String): TableReadDraft {
         val stored = prefs.getString("table_read_$worldId", null) ?: return TableReadDraft()
         return TableReadDraft.deserializeFromJson(stored) ?: TableReadDraft()
@@ -3179,11 +3333,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         pushAuditUndoSnapshot(active, "Optimal Book Settings")
-        commitProjectMutation(
+        val save = commitProjectMutation(
             updated,
             toastMessage = "Applied optimal ${_uiState.value.auditProfile.shortLabel} book settings (Undo available)",
             immediatePersist = true
         )
+        if (save != null) {
+            recordCommitReceiptWhenConfirmed(
+                worldId = active.id,
+                baseRevision = active.revision,
+                save = save,
+                origin = ReviewOrigin.AUDIT,
+                summary = "Applied optimal ${_uiState.value.auditProfile.shortLabel} book settings"
+            )
+        }
     }
 
     fun repairSingleCanonIssue(issue: CanonIssue) {
@@ -3191,7 +3354,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, issue)
         if (repaired == active) return
         pushAuditUndoSnapshot(active, issue.targetTitle)
-        commitProjectMutation(repaired, "Applied fix on '${issue.targetTitle}' (Undo available)", immediatePersist = true)
+        val save = commitProjectMutation(repaired, "Applied fix on '${issue.targetTitle}' (Undo available)", immediatePersist = true)
+        if (save != null) {
+            recordCommitReceiptWhenConfirmed(
+                worldId = active.id,
+                baseRevision = active.revision,
+                save = save,
+                origin = ReviewOrigin.AUDIT,
+                summary = "Audit fix on '${issue.targetTitle}'",
+                targetIds = listOf(issue.targetUid.toString())
+            )
+        }
     }
 
     fun deleteRedundantAuditEntry(issue: CanonIssue) {
@@ -3200,7 +3373,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val repaired = CrossRefAndAuditEngine.repairCanonIssue(active, deleteIssue)
         if (repaired == active) return
         pushAuditUndoSnapshot(active, "Delete duplicate (${issue.targetTitle})")
-        commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}' (Undo available)", immediatePersist = true)
+        val save = commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}' (Undo available)", immediatePersist = true)
+        if (save != null) {
+            recordCommitReceiptWhenConfirmed(
+                worldId = active.id,
+                baseRevision = active.revision,
+                save = save,
+                origin = ReviewOrigin.AUDIT,
+                summary = "Deleted duplicate '${issue.targetTitle}'",
+                targetIds = listOf(issue.targetUid.toString())
+            )
+        }
     }
 
     fun suggestOrganization() {
@@ -3271,6 +3454,15 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val saved = commitProjectMutation(updated, "Updated ${changed.size} folders (Undo available)", immediatePersist = true)
         if (saved != null) {
             pushAuditUndoSnapshot(project, label)
+            recordCommitReceiptWhenConfirmed(
+                worldId = project.id,
+                baseRevision = project.revision,
+                save = saved,
+                origin = ReviewOrigin.ORGANIZATION,
+                summary = label,
+                targetIds = changed.map { it.toString() },
+                itemCount = changed.size
+            )
             _uiState.update { current ->
                 current.copy(organizationReview = current.activeProject?.let {
                     review.copy(project = it, suggestions = review.suggestions.filterNot { suggestion -> suggestion.entry.uid in changed })
@@ -3389,11 +3581,21 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
             if (appliedCount > 0) {
                 pushAuditUndoSnapshot(initial, "$appliedCount Safe Setting Fix(es)")
-                commitProjectMutation(
+                val save = commitProjectMutation(
                     repaired,
                     "Applied $appliedCount safe setting fix(es) — entry prose untouched (Undo available)",
                     immediatePersist = true
                 )
+                if (save != null) {
+                    recordCommitReceiptWhenConfirmed(
+                        worldId = initial.id,
+                        baseRevision = initial.revision,
+                        save = save,
+                        origin = ReviewOrigin.AUDIT,
+                        summary = "Applied $appliedCount safe Audit fix(es)",
+                        itemCount = appliedCount
+                    )
+                }
             } else {
                 _uiState.update { it.copy(statusBannerMessage = "All safe settings are already applied.") }
             }
@@ -4895,7 +5097,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         if (updated == active) return
         pushAuditUndoSnapshot(active, "Recursion fix (${alert.targetTitle})")
-        commitProjectMutation(updated, "Applied recursion fix on '${alert.targetTitle}' (Undo available)", immediatePersist = true)
+        val save = commitProjectMutation(updated, "Applied recursion fix on '${alert.targetTitle}' (Undo available)", immediatePersist = true)
+        if (save != null) {
+            recordCommitReceiptWhenConfirmed(
+                worldId = active.id,
+                baseRevision = active.revision,
+                save = save,
+                origin = ReviewOrigin.AUDIT,
+                summary = "Applied recursion fix on '${alert.targetTitle}'",
+                targetIds = listOf(alert.targetUid.toString())
+            )
+        }
     }
 
     // --- Multi-Turn Trigger Sandbox & Simulator Drawer ---

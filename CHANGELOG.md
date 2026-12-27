@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.21]
+
+### Added
+- Create → Lorebook Table Read guides worldbuilding with Quick/Deep modes, field locks, optional AI suggestions, and a reviewed handoff that sends approved Story Pillars and starter ideas to AI Forge.
+- Durable review receipts now also record Suggest Organization folder updates and Audit/Recursion fixes in the world's Review History.
+
 ## [1.0.20]
 
 ### Added

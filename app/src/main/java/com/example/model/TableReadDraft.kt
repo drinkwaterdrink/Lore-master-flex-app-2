@@ -129,3 +129,178 @@ data class TableReadDraft(
         }.getOrNull()
     }
 }
+
+enum class LorebookTableReadQuestion(val prompt: String, val label: String) {
+    PREMISE("What is the core premise and central tension of this world?", "Premise"),
+    WORLD_RULES("What hard rules, magic/tech limits, or physics govern this setting?", "World rules"),
+    LOCATIONS("What key locations or landmarks anchor scenes?", "Locations"),
+    FACTIONS("Who holds power, and what factions or groups collide?", "Factions"),
+    SCENE_HOOKS("What opening hooks or dilemmas draw characters into action?", "Scene hooks"),
+    PILLARS("List 2–5 story pillars (one per line) that define this lorebook.", "Story pillars"),
+    STARTER_ENTRIES("List starter entry ideas (one per line) to seed into Forge.", "Starter entries"),
+    TONE_AND_AVOID("What tone/atmosphere fits best, and what clichés should be avoided?", "Tone & avoid")
+}
+
+data class LorebookTableReadHandoff(
+    val premiseSummary: String,
+    val hardRules: String,
+    val mustInclude: String,
+    val vibes: String,
+    val pillars: List<StoryPillar>,
+    val starterIdeas: List<String>
+)
+
+data class LorebookTableReadDraft(
+    val id: String = UUID.randomUUID().toString(),
+    val answers: Map<LorebookTableReadQuestion, String> = emptyMap(),
+    val mode: TableReadMode = TableReadMode.QUICK,
+    val lockedFields: Set<LorebookTableReadQuestion> = emptySet(),
+    val aiSuggestions: Map<LorebookTableReadQuestion, String> = emptyMap(),
+    val lastFollowUpQuestion: String = ""
+) {
+    fun toggleLock(field: LorebookTableReadQuestion): LorebookTableReadDraft {
+        val nowLocked = field !in lockedFields
+        return copy(
+            lockedFields = if (nowLocked) lockedFields + field else lockedFields - field,
+            aiSuggestions = if (nowLocked) aiSuggestions - field else aiSuggestions
+        )
+    }
+
+    fun mergeAiSuggestions(proposed: Map<LorebookTableReadQuestion, String>, followUp: String = ""): LorebookTableReadDraft {
+        val filtered = proposed.entries
+            .filter { (field, value) ->
+                field !in lockedFields && answers[field].isNullOrBlank() && value.isNotBlank()
+            }
+            .associate { (field, value) -> field to value.trim() }
+        return copy(
+            aiSuggestions = aiSuggestions + filtered,
+            lastFollowUpQuestion = followUp.trim().ifBlank { lastFollowUpQuestion }
+        )
+    }
+
+    fun acceptSuggestion(field: LorebookTableReadQuestion): LorebookTableReadDraft {
+        if (field in lockedFields) return this
+        val suggestion = aiSuggestions[field]?.takeIf { it.isNotBlank() } ?: return this
+        return copy(
+            answers = answers + (field to suggestion),
+            aiSuggestions = aiSuggestions - field
+        )
+    }
+
+    fun dismissSuggestion(field: LorebookTableReadQuestion): LorebookTableReadDraft =
+        copy(aiSuggestions = aiSuggestions - field)
+
+    fun toForgeHandoff(): LorebookTableReadHandoff? {
+        val premise = answers[LorebookTableReadQuestion.PREMISE]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        fun cleanLines(raw: String?): List<String> =
+            raw.orEmpty()
+                .lines()
+                .map { it.trim().replaceFirst(Regex("^([-*•]|\\d+[.)])\\s*"), "").trim() }
+                .filter { it.isNotBlank() }
+
+        val explicitPillars = cleanLines(answers[LorebookTableReadQuestion.PILLARS]).mapIndexed { idx, line ->
+            StoryPillar(
+                id = "${id}_pillar_$idx",
+                title = line.take(64),
+                categoryHint = "PILLAR",
+                content = line,
+                targetModule = ForgeModule.FOUNDATION
+            )
+        }
+        val pillars = explicitPillars.ifEmpty {
+            listOfNotNull(
+                answers[LorebookTableReadQuestion.WORLD_RULES]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    StoryPillar(id = "${id}_rules", title = "World Rules", categoryHint = "RULES", content = it, targetModule = ForgeModule.FOUNDATION)
+                },
+                answers[LorebookTableReadQuestion.LOCATIONS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    StoryPillar(id = "${id}_locations", title = "Key Locations", categoryHint = "LOCATIONS", content = it, targetModule = ForgeModule.LOCATIONS)
+                },
+                answers[LorebookTableReadQuestion.FACTIONS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    StoryPillar(id = "${id}_factions", title = "Factions & Power", categoryHint = "FACTIONS", content = it, targetModule = ForgeModule.FACTIONS)
+                },
+                answers[LorebookTableReadQuestion.SCENE_HOOKS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    StoryPillar(id = "${id}_hooks", title = "Scene Hooks", categoryHint = "HOOKS", content = it, targetModule = ForgeModule.DYNAMICS)
+                }
+            )
+        }
+        val starterIdeas = cleanLines(answers[LorebookTableReadQuestion.STARTER_ENTRIES])
+        val premiseSummary = buildString {
+            appendLine(premise)
+            answers[LorebookTableReadQuestion.LOCATIONS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                appendLine("\nLocations: $it")
+            }
+            answers[LorebookTableReadQuestion.FACTIONS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                appendLine("\nFactions: $it")
+            }
+            answers[LorebookTableReadQuestion.SCENE_HOOKS]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                appendLine("\nScene hooks: $it")
+            }
+            if (starterIdeas.isNotEmpty()) {
+                appendLine("\nStarter ideas: ${starterIdeas.joinToString("; ")}")
+            }
+        }.trim()
+
+        return LorebookTableReadHandoff(
+            premiseSummary = premiseSummary,
+            hardRules = answers[LorebookTableReadQuestion.WORLD_RULES]?.trim().orEmpty(),
+            mustInclude = starterIdeas.joinToString(", "),
+            vibes = answers[LorebookTableReadQuestion.TONE_AND_AVOID]?.trim().orEmpty(),
+            pillars = pillars,
+            starterIdeas = starterIdeas
+        )
+    }
+
+    fun serializeToJson(): String {
+        val obj = JSONObject()
+            .put("id", id)
+            .put("mode", mode.name)
+        answers.forEach { (question, answer) -> obj.put(question.name, answer) }
+        if (lockedFields.isNotEmpty()) {
+            obj.put("lockedFields", JSONArray(lockedFields.map { it.name }))
+        }
+        if (aiSuggestions.isNotEmpty()) {
+            val suggestionsObj = JSONObject()
+            aiSuggestions.forEach { (question, value) -> suggestionsObj.put(question.name, value) }
+            obj.put("aiSuggestions", suggestionsObj)
+        }
+        if (lastFollowUpQuestion.isNotBlank()) {
+            obj.put("lastFollowUpQuestion", lastFollowUpQuestion)
+        }
+        return obj.toString()
+    }
+
+    companion object {
+        fun deserializeFromJson(raw: String): LorebookTableReadDraft? = runCatching {
+            val obj = JSONObject(raw)
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val mode = obj.optString("mode")
+                .takeIf { it.isNotBlank() }
+                ?.let { rawMode -> runCatching { TableReadMode.valueOf(rawMode) }.getOrNull() }
+                ?: TableReadMode.QUICK
+            val answers = LorebookTableReadQuestion.entries
+                .filter { obj.has(it.name) && !obj.isNull(it.name) }
+                .associateWith { obj.optString(it.name) }
+            val lockedFields = obj.optJSONArray("lockedFields")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val name = arr.optString(idx)
+                    LorebookTableReadQuestion.entries.find { it.name == name }
+                }.toSet()
+            } ?: emptySet()
+            val aiSuggestions = obj.optJSONObject("aiSuggestions")?.let { sugObj ->
+                LorebookTableReadQuestion.entries.mapNotNull { q ->
+                    val v = sugObj.optString(q.name).trim()
+                    if (v.isNotBlank()) q to v else null
+                }.toMap()
+            } ?: emptyMap()
+            val followUp = obj.optString("lastFollowUpQuestion", "").trim()
+            LorebookTableReadDraft(
+                id = id,
+                answers = answers,
+                mode = mode,
+                lockedFields = lockedFields,
+                aiSuggestions = aiSuggestions,
+                lastFollowUpQuestion = followUp
+            )
+        }.getOrNull()
+    }
+}

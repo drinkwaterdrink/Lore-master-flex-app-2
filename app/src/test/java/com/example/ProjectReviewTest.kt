@@ -1,6 +1,9 @@
 package com.example
 
 import com.example.ai.GeminiLoreService
+import com.example.model.ForgeModule
+import com.example.model.LorebookTableReadDraft
+import com.example.model.LorebookTableReadQuestion
 import com.example.model.ProjectReviewBase
 import com.example.model.TableReadDraft
 import com.example.model.TableReadMode
@@ -117,5 +120,91 @@ class ProjectReviewTest {
         )
         assertEquals(mapOf(TableReadQuestion.ROLE to "Smuggler"), parsed.suggestions)
         assertEquals("What debt do they owe?", parsed.followUpQuestion)
+    }
+
+    @Test
+    fun lorebookTableReadPreservesAuthorAnswersAndLockedBlanks() {
+        val draft = LorebookTableReadDraft(
+            id = "lb-ai",
+            answers = mapOf(LorebookTableReadQuestion.PREMISE to "A flooded library city."),
+            lockedFields = setOf(LorebookTableReadQuestion.WORLD_RULES)
+        ).mergeAiSuggestions(
+            proposed = mapOf(
+                LorebookTableReadQuestion.PREMISE to "Different premise",
+                LorebookTableReadQuestion.WORLD_RULES to "No fire magic",
+                LorebookTableReadQuestion.FACTIONS to "  Bellkeepers vs. Divers  "
+            ),
+            followUp = "Who controls the locks?"
+        )
+
+        assertEquals("A flooded library city.", draft.answers[LorebookTableReadQuestion.PREMISE])
+        assertEquals(mapOf(LorebookTableReadQuestion.FACTIONS to "Bellkeepers vs. Divers"), draft.aiSuggestions)
+        assertFalse(LorebookTableReadQuestion.WORLD_RULES in draft.aiSuggestions)
+        assertEquals("Who controls the locks?", draft.lastFollowUpQuestion)
+
+        val accepted = draft.acceptSuggestion(LorebookTableReadQuestion.FACTIONS)
+        assertTrue(accepted.aiSuggestions.isEmpty())
+        assertEquals("Bellkeepers vs. Divers", accepted.answers[LorebookTableReadQuestion.FACTIONS])
+    }
+
+    @Test
+    fun lorebookTableReadToForgeHandoffBuildsPillarsAndStarterIdeas() {
+        assertNull(LorebookTableReadDraft().toForgeHandoff())
+
+        val explicit = LorebookTableReadDraft(
+            id = "lb-1",
+            answers = mapOf(
+                LorebookTableReadQuestion.PREMISE to "Sunken archive city.",
+                LorebookTableReadQuestion.PILLARS to "- Flooded Vaults\n2. Ink Guilds",
+                LorebookTableReadQuestion.STARTER_ENTRIES to "- The Tide Gate\n- Guild Ledger"
+            )
+        )
+        val explicitHandoff = checkNotNull(explicit.toForgeHandoff())
+        assertEquals(listOf("Flooded Vaults", "Ink Guilds"), explicitHandoff.pillars.map { it.title })
+        assertEquals(listOf("The Tide Gate", "Guild Ledger"), explicitHandoff.starterIdeas)
+
+        val fallback = LorebookTableReadDraft(
+            id = "lb-2",
+            answers = mapOf(
+                LorebookTableReadQuestion.PREMISE to "Sunken archive city.",
+                LorebookTableReadQuestion.LOCATIONS to "The Brass Cistern",
+                LorebookTableReadQuestion.FACTIONS to "The Bellkeepers"
+            )
+        )
+        val fallbackHandoff = checkNotNull(fallback.toForgeHandoff())
+        assertEquals(listOf(ForgeModule.LOCATIONS, ForgeModule.FACTIONS), fallbackHandoff.pillars.map { it.targetModule })
+    }
+
+    @Test
+    fun lorebookTableReadJsonRoundTrips() {
+        val original = LorebookTableReadDraft(
+            id = "lb-json",
+            answers = mapOf(LorebookTableReadQuestion.PREMISE to "Skyships over salt flats"),
+            mode = TableReadMode.DEEP,
+            lockedFields = setOf(LorebookTableReadQuestion.TONE_AND_AVOID),
+            aiSuggestions = mapOf(LorebookTableReadQuestion.LOCATIONS to "Salt Spire"),
+            lastFollowUpQuestion = "What powers the hulls?"
+        )
+        assertEquals(original, LorebookTableReadDraft.deserializeFromJson(original.serializeToJson()))
+    }
+
+    @Test
+    fun parseLorebookTableReadAiJsonFiltersUnknownAndBlankFields() {
+        val parsed = GeminiLoreService.parseLorebookTableReadAiJson(
+            JSONObject(
+                """
+                {
+                  "suggestions": {
+                    "locations": " Glass Dock ",
+                    "FACTIONS": "   ",
+                    "UNKNOWN": "Ignored"
+                  },
+                  "followUpQuestion": " Who taxes the harbor? "
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals(mapOf(LorebookTableReadQuestion.LOCATIONS to "Glass Dock"), parsed.suggestions)
+        assertEquals("Who taxes the harbor?", parsed.followUpQuestion)
     }
 }
