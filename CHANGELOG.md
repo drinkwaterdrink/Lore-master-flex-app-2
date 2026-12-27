@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.33]
+
+### Added
+- **Full AI Action History in World Architect**: AI Deep Audit, Suggest Organization, Character & Lorebook Table Read AI, World Overview AI, Writing Studio, and Entry Enhancement now record their reasoning trace, response summary, and diffs directly in the World Architect chat history.
+- **Copy Reasoning & Reasoning Text Size Slider**: Added a one-tap **Copy** button on both live and saved reasoning traces, matched default reasoning text size to regular agent text (`108%`), and added a **Reasoning Text Size** slider in Prompt Studio.
+- **Background AI Execution**: Added `AiBackgroundService` (`dataSync` Foreground Service) so active AI tasks continue running when LoreMaster Flex is minimized on Android.
+
+### Improved
+- **Faster AI Deep Audit**: Compacted serialized entry payloads (omitting default/empty fields), raised batch capacity, and added bounded parallel batch execution (`3` concurrent batches after batch 1) to cut audit wait times on large 250-entry lorebooks.
+
 ## [1.0.32]
 
 ### Added

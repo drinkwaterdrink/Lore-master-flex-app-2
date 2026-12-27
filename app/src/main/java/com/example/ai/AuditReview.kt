@@ -43,29 +43,56 @@ internal object AuditGuide {
 }
 
 internal object AuditReview {
-    const val BATCH_CHARS = 18000
+    const val BATCH_CHARS = 28000
 
     fun describe(entry: STEntry): String = JSONObject()
-        .put("uid", entry.uid).put("title", entry.comment).put("folder", entry.folder).put("body", entry.content)
-        .put("keys", JSONArray(entry.key)).put("secondary", JSONArray(entry.keysecondary))
-        .put("selective", entry.selective).put("logic", entry.selectiveLogic)
-        .put("constant", entry.constant).put("disabled", entry.disable).put("regex", entry.useRegex)
-        .put("scanDepth", entry.scanDepth).put("wholeWords", entry.matchWholeWords).put("caseSensitive", entry.caseSensitive)
-        .put("position", entry.position).put("depth", entry.depth).put("role", entry.role).put("order", entry.order)
-        .put("group", entry.group).put("weight", entry.groupWeight).put("override", entry.groupOverride)
-        .put("scoring", entry.useGroupScoring).put("probability", if (entry.useProbability) entry.probability else 100)
-        .put("sticky", entry.sticky).put("cooldown", entry.cooldown).put("delay", entry.delay)
-        .put("excludeGreeting", entry.excludeGreeting).put("vectorized", entry.vectorized)
-        .put("ignoreBudget", entry.ignoreBudget).put("preventRecursion", entry.preventRecursion)
-        .put("excludeRecursion", entry.excludeRecursion).put("delayUntilRecursion", entry.delayUntilRecursion)
-        .put("estimatedTokens", entry.estimateTokens()).toString()
+        .put("uid", entry.uid)
+        .put("title", entry.comment)
+        .apply { if (entry.folder.isNotBlank()) put("folder", entry.folder) }
+        .put("body", entry.content)
+        .put("keys", JSONArray(entry.key))
+        .apply {
+            if (entry.keysecondary.isNotEmpty()) put("secondary", JSONArray(entry.keysecondary))
+            if (!entry.selective) put("selective", false)
+            if (entry.selectiveLogic != 0) put("logic", entry.selectiveLogic)
+            if (entry.constant) put("constant", true)
+            if (entry.disable) put("disabled", true)
+            if (entry.useRegex) put("regex", true)
+            if (entry.scanDepth != null) put("scanDepth", entry.scanDepth)
+            if (entry.matchWholeWords != null) put("wholeWords", entry.matchWholeWords)
+            if (entry.caseSensitive != null) put("caseSensitive", entry.caseSensitive)
+        }
+        .put("position", entry.position)
+        .apply {
+            if (entry.depth != 4) put("depth", entry.depth)
+            if (entry.role != 0) put("role", entry.role)
+        }
+        .put("order", entry.order)
+        .apply {
+            if (entry.group.isNotBlank()) put("group", entry.group)
+            if (entry.groupWeight != 100) put("weight", entry.groupWeight)
+            if (entry.groupOverride) put("override", true)
+            if (entry.useGroupScoring != null) put("scoring", entry.useGroupScoring)
+            if (entry.useProbability && entry.probability != 100) put("probability", entry.probability)
+            if (entry.sticky != 0) put("sticky", entry.sticky)
+            if (entry.cooldown != 0) put("cooldown", entry.cooldown)
+            if (entry.delay != 0) put("delay", entry.delay)
+            if (entry.excludeGreeting) put("excludeGreeting", true)
+            if (entry.vectorized) put("vectorized", true)
+            if (entry.ignoreBudget) put("ignoreBudget", true)
+            if (entry.preventRecursion) put("preventRecursion", true)
+            if (entry.excludeRecursion) put("excludeRecursion", true)
+            if (entry.delayUntilRecursion) put("delayUntilRecursion", true)
+        }
+        .put("estimatedTokens", entry.estimateTokens())
+        .toString()
 
     fun batches(entries: List<STEntry>): List<List<STEntry>> {
         val result = mutableListOf<MutableList<STEntry>>()
         var size = 0
         for (entry in entries) {
             val length = describe(entry).length
-            if (result.isEmpty() || size + length > BATCH_CHARS || result.last().size >= 16) {
+            if (result.isEmpty() || size + length > BATCH_CHARS || result.last().size >= 24) {
                 result.add(mutableListOf())
                 size = 0
             }
@@ -86,7 +113,7 @@ internal object AuditReview {
                 val other = matches.firstOrNull { it.first != batch && it.second.content != entry.content }?.second
                 if (other != null) {
                     val cost = describe(other).length + describe(entry).length
-                    if (result.isEmpty() || size + cost > BATCH_CHARS || result.last().size >= 12) {
+                    if (result.isEmpty() || size + cost > BATCH_CHARS || result.last().size >= 16) {
                         result.add(mutableListOf())
                         size = 0
                     }

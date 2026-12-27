@@ -83,4 +83,21 @@ class AuditReviewTest {
         assertTrue(ActivationSimulatorEngine.simulateActivation(book, "citadel", isGreetingTurn = true).activatedSteps.isEmpty())
         assertEquals(1, ActivationSimulatorEngine.simulateActivation(book, "citadel").activatedSteps.size)
     }
+
+    @Test fun describeOmitsDefaultNoiseAndPreservesNonDefaultFields() {
+        val defaultJson = AuditReview.describe(scenes.first())
+        assertTrue(defaultJson.contains("\"uid\":0"))
+        assertTrue(defaultJson.contains("\"title\":\"Arc / Scene 0\""))
+        assertTrue(defaultJson.contains("\"estimatedTokens\""))
+        assertFalse(defaultJson.contains("\"constant\""))
+        assertFalse(defaultJson.contains("\"excludeGreeting\""))
+        assertFalse(defaultJson.contains("\"sticky\""))
+
+        val custom = scenes.first().copy(constant = true, excludeGreeting = true, sticky = 3, group = "deck")
+        val customJson = AuditReview.describe(custom)
+        assertTrue(customJson.contains("\"constant\":true"))
+        assertTrue(customJson.contains("\"excludeGreeting\":true"))
+        assertTrue(customJson.contains("\"sticky\":3"))
+        assertTrue(customJson.contains("\"group\":\"deck\""))
+    }
 }

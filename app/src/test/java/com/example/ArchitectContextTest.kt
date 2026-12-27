@@ -3,6 +3,7 @@ package com.example
 import com.example.model.AiProviderType
 import com.example.model.ArchitectContextBuilder
 import com.example.model.ArchitectContextScope
+import com.example.model.ArchitectPromptSettings
 import com.example.model.CharacterCardV2
 import com.example.model.ConnectionProfile
 import com.example.model.STEntry
@@ -75,5 +76,11 @@ class ArchitectContextTest {
         assertTrue(prompt.contains("Quote verbatim"))
         assertTrue(prompt.contains("established canon"))
         assertTrue(prompt.contains("two competing plausible interpretations"))
+    }
+
+    @Test
+    fun reasoningFontSizeMatchesAgentTextSizeByDefault() {
+        val defaults = ArchitectPromptSettings()
+        assertTrue(kotlin.math.abs(defaults.reasoningFontSizeScale - defaults.fontSizeScale) < 0.001f)
     }
 }

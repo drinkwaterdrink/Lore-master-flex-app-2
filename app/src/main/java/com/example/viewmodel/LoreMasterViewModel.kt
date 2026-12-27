@@ -127,9 +127,13 @@ import com.example.model.RemoteModelInfo
 import com.example.model.SimulatorTurn
 import com.example.model.TargetPlatform
 import com.example.model.UniversalExportTarget
+import com.example.service.AiBackgroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,7 +141,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -410,12 +417,16 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_AI_AUDITOR_SYSTEM_PROMPT.trimIndent()
         val savedCanonExpanderPrompt = prefs.getString("stage_prompt_canon_expander", null)
             ?.takeIf { it.isNotBlank() } ?: DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT.trimIndent()
+        val savedFontSizeScale = prefs.getFloat("architect_font_size_scale", 1.08f)
+        val savedReasoningFontSizeScale = prefs.getFloat("architect_reasoning_font_size_scale", savedFontSizeScale)
         val loadedPromptSettings = ArchitectPromptSettings(
             personaPreset = savedPreset,
             personaPrompt = savedPersonaPrompt,
             systemPromptInstructions = savedSysInstructions,
             prefillText = savedPrefillText,
             prefillPlacement = savedPlacement,
+            fontSizeScale = savedFontSizeScale,
+            reasoningFontSizeScale = savedReasoningFontSizeScale,
             seedReaderPrompt = savedSeedReaderPrompt,
             blueprintArchitectPrompt = savedBlueprintArchitectPrompt,
             batchForgerPrompt = savedBatchForgerPrompt,
@@ -2069,38 +2080,59 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val entry = _uiState.value.activeEntry ?: return
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Enhancing '${entry.comment}'", "Mode: $mode")
             _uiState.update { it.copy(isBusy = true, busyStepLabel = "AI Refining '${entry.comment}'...") }
-            val result = GeminiLoreService.enhanceEntryContent(active, entry, mode, _uiState.value.useMockAiMode)
-            result.fold(
-                onSuccess = { enhanced ->
-                    if (mode == "FIX_KEYS") {
-                        updateEntry(enhanced)
-                        _uiState.update {
-                            it.copy(
-                                isBusy = false,
-                                statusBannerMessage = "Updated trigger keywords for '${entry.comment}'"
-                            )
+            try {
+                val result = GeminiLoreService.enhanceEntryContent(active, entry, mode, _uiState.value.useMockAiMode)
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
+                result.fold(
+                    onSuccess = { enhanced ->
+                        val diffText = buildString {
+                            if (mode == "FIX_KEYS") {
+                                appendLine("Keys: ${entry.key.joinToString(", ")} → ${enhanced.key.joinToString(", ")}")
+                            } else {
+                                appendLine("Before: ${entry.content.take(180).replace("\n", " ")}")
+                                append("After: ${enhanced.content.take(180).replace("\n", " ")}")
+                            }
                         }
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                isBusy = false,
-                                pendingEnhancedEntry = enhanced,
-                                statusBannerMessage = "AI Enhancement ready — review and Accept below"
-                            )
-                        }
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
-                    _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            errorBannerMessage = err.localizedMessage ?: "Enhancement failed."
+                        recordAiActionInArchitectHistory(
+                            projectId = active.id,
+                            actionTitle = "AI Entry Enhancement ($mode) · ${entry.comment}",
+                            responseSummary = if (mode == "FIX_KEYS") "Updated trigger keywords for '${entry.comment}'." else "Prepared prose enhancement for '${entry.comment}'.",
+                            reasoningText = reasoning,
+                            diffSummary = diffText
                         )
+                        if (mode == "FIX_KEYS") {
+                            updateEntry(enhanced)
+                            _uiState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    statusBannerMessage = "Updated trigger keywords for '${entry.comment}'"
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isBusy = false,
+                                    pendingEnhancedEntry = enhanced,
+                                    statusBannerMessage = "AI Enhancement ready — review and Accept below"
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) return@fold
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                errorBannerMessage = err.localizedMessage ?: "Enhancement failed."
+                            )
+                        }
                     }
-                }
-            )
+                )
+            } finally {
+                stopBackgroundAiTask()
+            }
         }
     }
 
@@ -2235,21 +2267,36 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         lorebookTableReadAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Lorebook Table Read AI", "Suggesting world details…")
             try {
                 val aiResult = withContext(Dispatchers.IO) {
                     GeminiLoreService.assistLorebookTableReadDraft(project, draft)
                 }
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
                 if (_uiState.value.activeProject?.id != worldId) {
                     onResult(Result.failure(CancellationException("Active world changed.")))
                     return@launch
                 }
                 val merged = draft.mergeAiSuggestions(aiResult.suggestions, aiResult.followUpQuestion)
                 saveLorebookTableReadDraft(worldId, merged)
+                val diffLines = aiResult.suggestions.entries.take(8).joinToString("\n") { (k, v) ->
+                    "• ${k.name}: ${v.take(120).replace("\n", " ")}"
+                }
+                recordAiActionInArchitectHistory(
+                    projectId = worldId,
+                    actionTitle = "Lorebook Table Read AI Assist",
+                    responseSummary = "Generated ${aiResult.suggestions.size} suggestion(s)" +
+                        if (aiResult.followUpQuestion.isNotBlank()) "\nFollow-up: ${aiResult.followUpQuestion}" else "",
+                    reasoningText = reasoning,
+                    diffSummary = diffLines
+                )
                 onResult(Result.success(merged))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onResult(Result.failure(error))
+            } finally {
+                stopBackgroundAiTask()
             }
         }
     }
@@ -2371,21 +2418,36 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         tableReadAiJob = viewModelScope.launch {
+            startBackgroundAiTask("Character Table Read AI", "Suggesting character details…")
             try {
                 val aiResult = withContext(Dispatchers.IO) {
                     GeminiLoreService.assistTableReadDraft(project, draft)
                 }
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
                 if (_uiState.value.activeProject?.id != worldId) {
                     onResult(Result.failure(CancellationException("Active world changed.")))
                     return@launch
                 }
                 val merged = draft.mergeAiSuggestions(aiResult.suggestions, aiResult.followUpQuestion)
                 saveTableReadDraft(worldId, merged)
+                val diffLines = aiResult.suggestions.entries.take(8).joinToString("\n") { (k, v) ->
+                    "• ${k.name}: ${v.take(120).replace("\n", " ")}"
+                }
+                recordAiActionInArchitectHistory(
+                    projectId = worldId,
+                    actionTitle = "Character Table Read AI Assist",
+                    responseSummary = "Generated ${aiResult.suggestions.size} suggestion(s)" +
+                        if (aiResult.followUpQuestion.isNotBlank()) "\nFollow-up: ${aiResult.followUpQuestion}" else "",
+                    reasoningText = reasoning,
+                    diffSummary = diffLines
+                )
                 onResult(Result.success(merged))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 onResult(Result.failure(error))
+            } finally {
+                stopBackgroundAiTask()
             }
         }
     }
@@ -3615,6 +3677,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 current.activeConnectionProfile == provider && !current.useMockAiMode
         }
         activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            startBackgroundAiTask("AI Folder Organization", "Preparing folder review…")
             _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing folder review…", errorBannerMessage = null) }
             try {
                 val batches = withContext(Dispatchers.Default) {
@@ -3625,13 +3688,19 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     })
                 }
                 val suggestions = mutableListOf<FolderSuggestion>()
+                val reasoningTraces = mutableListOf<String>()
                 var incomplete = 0
                 var reviewed = 0
                 for ((index, batch) in batches.withIndex()) {
                     if (!isCurrent()) return@launch
-                    _uiState.update { it.copy(busyStepLabel = "Suggest folders · ${index + 1} of ${batches.size}") }
+                    val stepLabel = "Suggest folders · ${index + 1} of ${batches.size}"
+                    _uiState.update { it.copy(busyStepLabel = stepLabel) }
+                    updateBackgroundAiTask("AI Folder Organization", stepLabel)
                     try {
                         suggestions.addAll(GeminiLoreService.suggestLorebookFolders(profile, batch))
+                        GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
+                            reasoningTraces.add("--- Batch ${index + 1} ---\n$it")
+                        }
                         reviewed += batch.size
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -3646,8 +3715,20 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 if (isCurrent()) {
                     val review = OrganizationReview(project, suggestions.toList(), reviewed, batches.sumOf { it.size }, incomplete)
                     _uiState.update { it.copy(organizationReview = review) }
+                    val diffLines = suggestions.take(15).joinToString("\n") { s ->
+                        "• #${s.entry.uid} ${s.entry.comment}: '${s.entry.folder.ifBlank { "(root)" }}' → '${s.suggestedFolder}'"
+                    } + if (suggestions.size > 15) "\n…and ${suggestions.size - 15} more" else ""
+                    recordAiActionInArchitectHistory(
+                        projectId = project.id,
+                        actionTitle = "AI Suggest Organization",
+                        responseSummary = "Reviewed $reviewed of ${batches.sumOf { it.size }} entries · ${suggestions.size} folder suggestion(s)" +
+                            if (incomplete > 0) " ($incomplete incomplete batch(es))" else "",
+                        reasoningText = reasoningTraces.joinToString("\n\n"),
+                        diffSummary = diffLines
+                    )
                 }
             } finally {
+                stopBackgroundAiTask()
                 if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
                     _uiState.update { it.copy(isBusy = false, busyStepLabel = "") }
                 }
@@ -3702,6 +3783,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             retryFailed && it.project == active && it.runtime == profile && it.providerId == state.activeProfileId
         }
         activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            startBackgroundAiTask("AI Deep Audit", "Preparing review…")
             _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing review…", errorBannerMessage = null) }
             try {
                 val eligible = active.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
@@ -3711,39 +3793,105 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
                 val failed = mutableSetOf<Int>()
                 val findings = previous?.issues.orEmpty().toMutableList()
+                val reasoningTraces = mutableListOf<String>()
                 fun isCurrent(): Boolean {
                     val current = _uiState.value
                     return current.activeProject == active && current.auditProfile == profile &&
                         current.activeConnectionProfile == provider && !current.useMockAiMode
                 }
-                for ((number, batch) in batches.withIndex()) {
-                    if (previous != null && number !in previous.failedBatches) continue
+
+                val pendingIndices = batches.indices.filter { number ->
+                    previous == null || number in previous.failedBatches
+                }
+                var fastFail = false
+                if (pendingIndices.isNotEmpty() && previous == null && pendingIndices.first() == 0) {
                     if (!isCurrent()) return@launch
-                    val entryReview = number < primary.size
-                    val phase = if (entryReview) AuditPhase.ENTRY_REVIEW else AuditPhase.COMPARISON
-                    val label = if (entryReview) "Review entries · ${number + 1} of ${primary.size}"
-                        else "Compare related entries · ${number - primary.size + 1} of ${comparisons.size}"
+                    val label = "Review entries · 1 of ${primary.size}"
                     _uiState.update { it.copy(busyStepLabel = label) }
+                    updateBackgroundAiTask("AI Deep Audit", label)
                     try {
-                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batch, index, phase))
+                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batches[0], index, AuditPhase.ENTRY_REVIEW))
+                        GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
+                            reasoningTraces.add("--- Batch 1/${batches.size} ---\n$it")
+                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (error: Exception) {
-                        failed.add(number)
-                        if (number == 0 && findings.isEmpty() && previous == null) {
-                            failed.addAll(batches.indices)
-                            break
+                    } catch (_: Exception) {
+                        failed.addAll(batches.indices)
+                        fastFail = true
+                    }
+                }
+
+                if (!fastFail) {
+                    val remaining = if (previous == null && pendingIndices.firstOrNull() == 0) pendingIndices.drop(1) else pendingIndices
+                    val totalPending = remaining.size + if (previous == null && pendingIndices.firstOrNull() == 0) 1 else 0
+                    val completedCount = AtomicInteger(if (previous == null && pendingIndices.firstOrNull() == 0) 1 else 0)
+                    val semaphore = Semaphore(3)
+                    val batchResults = coroutineScope {
+                        remaining.map { number ->
+                            async {
+                                semaphore.withPermit {
+                                    if (!isCurrent()) return@withPermit Triple(number, emptyList<CanonIssue>(), "")
+                                    val entryReview = number < primary.size
+                                    val phase = if (entryReview) AuditPhase.ENTRY_REVIEW else AuditPhase.COMPARISON
+                                    val doneNow = completedCount.incrementAndGet()
+                                    val label = if (entryReview) {
+                                        "Review entries · batch ${number + 1}/${primary.size} ($doneNow/$totalPending)"
+                                    } else {
+                                        "Compare entries · batch ${number - primary.size + 1}/${comparisons.size} ($doneNow/$totalPending)"
+                                    }
+                                    _uiState.update { it.copy(busyStepLabel = label) }
+                                    updateBackgroundAiTask("AI Deep Audit", label)
+                                    try {
+                                        val batchIssues = GeminiLoreService.reviewAuditBatch(active, profile, batches[number], index, phase)
+                                        val trace = GeminiLoreService.currentReasoningSnapshot()
+                                        Triple(number, batchIssues, trace)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        Triple(number, null, "")
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    batchResults.sortedBy { it.first }.forEach { (number, batchIssues, trace) ->
+                        if (batchIssues == null) {
+                            failed.add(number)
+                        } else {
+                            findings.addAll(batchIssues)
+                            if (trace.isNotBlank()) {
+                                reasoningTraces.add("--- Batch ${number + 1}/${batches.size} ---\n$trace")
+                            }
                         }
                     }
                 }
+
                 if (!isCurrent()) return@launch
+                val dedupedFindings = findings.distinctBy { finding -> finding.stableDismissKey }
                 val reviewed = eligible.size - failed.filter { it < primary.size }.sumOf { batches[it].size }
                 val skipped = active.lorebook.entries.size - eligible.size
-                val summary = "${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${findings.distinctBy { it.stableDismissKey }.size} AI suggestions" +
+                val summary = "${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${dedupedFindings.size} AI suggestions" +
                     if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry."
                 _uiState.update { it.copy(auditReport = AuditReport(active, profile, state.activeProfileId,
-                    findings.distinctBy { finding -> finding.stableDismissKey }, failed, summary)) }
+                    dedupedFindings, failed, summary)) }
+
+                val diffSummary = if (dedupedFindings.isEmpty()) {
+                    "No issues flagged."
+                } else {
+                    dedupedFindings.take(12).joinToString("\n") { issue ->
+                        "• [${issue.category.name}] ${issue.targetTitle}: ${issue.proposedFixSummary.take(140)}"
+                    } + if (dedupedFindings.size > 12) "\n…and ${dedupedFindings.size - 12} more" else ""
+                }
+                recordAiActionInArchitectHistory(
+                    projectId = active.id,
+                    actionTitle = "AI Deep Audit (${profile.label})",
+                    responseSummary = summary,
+                    reasoningText = reasoningTraces.joinToString("\n\n"),
+                    diffSummary = diffSummary
+                )
             } finally {
+                stopBackgroundAiTask()
                 if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
                     _uiState.update { it.copy(isBusy = false, busyStepLabel = "") }
                 }
@@ -3950,10 +4098,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         writingStudioJob?.cancel()
         _uiState.update { it.copy(isRunningWritingStudio = true, pendingWritingEdit = null, errorBannerMessage = null) }
         writingStudioJob = viewModelScope.launch {
+            startBackgroundAiTask("Writing Studio (${pass.label})", "Refining '${entry.comment}'…")
             try {
                 val (revised, summary) = withContext(Dispatchers.IO) {
                     GeminiLoreService.runWritingStudioPass(active, entry, selectedText, pass, customInstruction)
                 }
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
                 val current = _uiState.value.activeProject
                 if (current?.id != active.id) {
                     _uiState.update { it.copy(isRunningWritingStudio = false) }
@@ -3981,6 +4131,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     proposedText = revised,
                     changeSummary = summary
                 )
+                recordAiActionInArchitectHistory(
+                    projectId = active.id,
+                    actionTitle = "Writing Studio (${pass.label}) · #${entry.uid} ${entry.comment}",
+                    responseSummary = if (edit == null) "No edits needed." else summary,
+                    reasoningText = reasoning,
+                    diffSummary = if (edit == null) "" else "Before: ${selectedText.take(180).replace("\n", " ")}\nAfter: ${revised.take(180).replace("\n", " ")}"
+                )
                 if (edit == null) {
                     _uiState.update {
                         it.copy(
@@ -4006,6 +4163,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         errorBannerMessage = error.localizedMessage ?: "Writing Studio request failed."
                     )
                 }
+            } finally {
+                stopBackgroundAiTask()
             }
         }
     }
@@ -4155,14 +4314,23 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         worldOverviewAiJob?.cancel()
         _uiState.update { it.copy(isDraftingWorldOverview = true, errorBannerMessage = null) }
         worldOverviewAiJob = viewModelScope.launch {
+            startBackgroundAiTask("World Overview AI", "Reconciling world overview…")
             try {
                 val reconciled = withContext(Dispatchers.IO) {
                     GeminiLoreService.reconcileWorldOverview(active, localDraft)
                 }
+                val reasoning = GeminiLoreService.currentReasoningSnapshot()
                 _uiState.update { current ->
                     if (current.activeProject?.id != active.id) current
                     else current.copy(worldOverviewDraft = reconciled, isDraftingWorldOverview = false)
                 }
+                recordAiActionInArchitectHistory(
+                    projectId = active.id,
+                    actionTitle = "AI Reconcile World Overview",
+                    responseSummary = "Reconciled premise, tone, and ${reconciled.pillars.size} Story Pillar(s).",
+                    reasoningText = reasoning,
+                    diffSummary = "Premise: ${reconciled.premise.take(200).replace("\n", " ")}\nPillars: ${reconciled.pillars.take(5).joinToString("; ") { it.title }}"
+                )
             } catch (cancelled: CancellationException) {
                 _uiState.update { it.copy(isDraftingWorldOverview = false) }
                 throw cancelled
@@ -4173,6 +4341,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         errorBannerMessage = error.localizedMessage ?: "AI overview failed. Local draft is still available."
                     )
                 }
+            } finally {
+                stopBackgroundAiTask()
             }
         }
     }
@@ -4307,6 +4477,51 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val missingBuiltins = builtinDefaults.filter { b -> loaded.none { it.id == b.id } }
             missingBuiltins + loaded
         }.getOrDefault(builtinDefaults)
+    }
+
+    private fun startBackgroundAiTask(title: String, detail: String = "") {
+        AiBackgroundService.start(getApplication(), title, detail)
+    }
+
+    private fun updateBackgroundAiTask(title: String, detail: String = "") {
+        AiBackgroundService.update(getApplication(), title, detail)
+    }
+
+    private fun stopBackgroundAiTask() {
+        AiBackgroundService.stop(getApplication())
+    }
+
+    private fun recordAiActionInArchitectHistory(
+        projectId: String,
+        actionTitle: String,
+        responseSummary: String,
+        reasoningText: String,
+        diffSummary: String = ""
+    ) {
+        val body = buildString {
+            appendLine("**[$actionTitle]**")
+            if (responseSummary.isNotBlank()) {
+                appendLine(responseSummary.trim())
+            }
+            if (diffSummary.isNotBlank()) {
+                appendLine()
+                appendLine("**Diff / Changes:**")
+                append(diffSummary.trim())
+            }
+        }.trim()
+        val msg = ArchitectMessage(
+            isUser = false,
+            text = body,
+            reasoningText = reasoningText.trim()
+        )
+        if (_uiState.value.activeProjectId == projectId) {
+            val updated = _uiState.value.architectMessages + msg
+            saveWorldArchitectHistory(projectId, updated)
+            _uiState.update { it.copy(architectMessages = updated) }
+        } else {
+            val existing = loadWorldArchitectHistory(projectId)
+            saveWorldArchitectHistory(projectId, existing + msg)
+        }
     }
 
     private fun saveWorldArchitectHistory(projectId: String, messages: List<ArchitectMessage>) {
@@ -4458,6 +4673,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             .putString("architect_system_instructions_v2", settings.systemPromptInstructions)
             .putString("architect_prefill_text", settings.prefillText)
             .putString("architect_prefill_placement", settings.prefillPlacement.name)
+            .putFloat("architect_font_size_scale", settings.fontSizeScale)
+            .putFloat("architect_reasoning_font_size_scale", settings.reasoningFontSizeScale)
             .putString("stage_prompt_seed_reader", settings.seedReaderPrompt)
             .putString("stage_prompt_blueprint_architect", settings.blueprintArchitectPrompt)
             .putString("stage_prompt_batch_forger", settings.batchForgerPrompt)
@@ -4543,77 +4760,82 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            val res = GeminiLoreService.askArchitectCoPilot(
-                project = active,
-                activeEntry = _uiState.value.activeEntry,
-                activeCard = _uiState.value.activeCard,
-                userPrompt = prompt,
-                useMockMode = isMockMode,
-                promptSettings = promptSettings
-            )
-            ensureActive()
-            res.fold(
-                onSuccess = { replyMsg ->
-                    _uiState.update {
-                        if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
-                        val updated = it.architectMessages + replyMsg.copy(
-                            proposalProjectId = activeProjId,
-                            proposalRevision = active.revision
-                        )
-                        saveWorldArchitectHistory(activeProjId, updated)
-                        it.copy(
-                            isBusy = false,
-                            architectMessages = updated
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
-                    if (isMockMode) {
-                        val fallback = GeminiLoreService.askArchitectCoPilot(
-                            project = active,
-                            activeEntry = _uiState.value.activeEntry,
-                            activeCard = _uiState.value.activeCard,
-                            userPrompt = prompt,
-                            useMockMode = true,
-                            promptSettings = promptSettings
-                        ).getOrNull()
-                        ensureActive()
+            startBackgroundAiTask("World Architect", "Thinking…")
+            try {
+                val res = GeminiLoreService.askArchitectCoPilot(
+                    project = active,
+                    activeEntry = _uiState.value.activeEntry,
+                    activeCard = _uiState.value.activeCard,
+                    userPrompt = prompt,
+                    useMockMode = isMockMode,
+                    promptSettings = promptSettings
+                )
+                ensureActive()
+                res.fold(
+                    onSuccess = { replyMsg ->
                         _uiState.update {
                             if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
-                            val updated = if (fallback != null) {
-                                it.architectMessages + fallback.copy(
-                                    proposalProjectId = activeProjId,
-                                    proposalRevision = active.revision
+                            val updated = it.architectMessages + replyMsg.copy(
+                                proposalProjectId = activeProjId,
+                                proposalRevision = active.revision
+                            )
+                            saveWorldArchitectHistory(activeProjId, updated)
+                            it.copy(
+                                isBusy = false,
+                                architectMessages = updated
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) return@fold
+                        if (isMockMode) {
+                            val fallback = GeminiLoreService.askArchitectCoPilot(
+                                project = active,
+                                activeEntry = _uiState.value.activeEntry,
+                                activeCard = _uiState.value.activeCard,
+                                userPrompt = prompt,
+                                useMockMode = true,
+                                promptSettings = promptSettings
+                            ).getOrNull()
+                            ensureActive()
+                            _uiState.update {
+                                if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
+                                val updated = if (fallback != null) {
+                                    it.architectMessages + fallback.copy(
+                                        proposalProjectId = activeProjId,
+                                        proposalRevision = active.revision
+                                    )
+                                } else it.architectMessages
+                                saveWorldArchitectHistory(activeProjId, updated)
+                                it.copy(
+                                    isBusy = false,
+                                    architectMessages = updated,
+                                    errorBannerMessage = err.localizedMessage
                                 )
-                            } else it.architectMessages
-                            saveWorldArchitectHistory(activeProjId, updated)
-                            it.copy(
-                                isBusy = false,
-                                architectMessages = updated,
-                                errorBannerMessage = err.localizedMessage
+                            }
+                        } else {
+                            val errMsg = err.localizedMessage ?: "Live AI provider request failed."
+                            val errorReply = ArchitectMessage(
+                                isUser = false,
+                                text = "⚠️ **Live AI Provider Error**: $errMsg\n\nNo changes were proposed or applied. Check your API key/model in **Connection Profiles**, retry your prompt, or toggle **Synth** mode if you want offline deterministic proposals.",
+                                reasoningText = "Provider call failed in Live AI mode; preserved user prompt without substituting synthetic mock output."
                             )
-                        }
-                    } else {
-                        val errMsg = err.localizedMessage ?: "Live AI provider request failed."
-                        val errorReply = ArchitectMessage(
-                            isUser = false,
-                            text = "⚠️ **Live AI Provider Error**: $errMsg\n\nNo changes were proposed or applied. Check your API key/model in **Connection Profiles**, retry your prompt, or toggle **Synth** mode if you want offline deterministic proposals.",
-                            reasoningText = "Provider call failed in Live AI mode; preserved user prompt without substituting synthetic mock output."
-                        )
-                        _uiState.update {
-                            if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
-                            val updated = it.architectMessages + errorReply
-                            saveWorldArchitectHistory(activeProjId, updated)
-                            it.copy(
-                                isBusy = false,
-                                architectMessages = updated,
-                                errorBannerMessage = errMsg
-                            )
+                            _uiState.update {
+                                if (it.activeProject?.id != activeProjId) return@update it.copy(isBusy = false)
+                                val updated = it.architectMessages + errorReply
+                                saveWorldArchitectHistory(activeProjId, updated)
+                                it.copy(
+                                    isBusy = false,
+                                    architectMessages = updated,
+                                    errorBannerMessage = errMsg
+                                )
+                            }
                         }
                     }
-                }
-            )
+                )
+            } finally {
+                stopBackgroundAiTask()
+            }
         }
     }
 

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
@@ -97,7 +98,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1763,6 +1766,9 @@ fun LiveArchitectCoPilotDialog(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 // Live Animated Thinking / Processing Banner inside the Chat Screen
+                val clipboardManager = LocalClipboardManager.current
+                val reasoningTextSize = (14f * uiState.architectPromptSettings.reasoningFontSizeScale).sp
+                val reasoningLineHeight = (reasoningTextSize.value * 1.45f).sp
                 if (uiState.isBusy || telemetry.thinkingStreamText.isNotBlank()) {
                     var isLiveReasoningTall by remember { mutableStateOf(false) }
                     val liveReasoningScroll = rememberScrollState()
@@ -1863,6 +1869,35 @@ fun LiveArchitectCoPilotDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (showLiveReasoningExpanded && telemetry.thinkingStreamText.isNotBlank()) {
+                                        var liveCopied by remember { mutableStateOf(false) }
+                                        LaunchedEffect(liveCopied) {
+                                            if (liveCopied) {
+                                                delay(1500)
+                                                liveCopied = false
+                                            }
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clickable {
+                                                    clipboardManager.setText(AnnotatedString(telemetry.thinkingStreamText))
+                                                    liveCopied = true
+                                                }
+                                                .testTag("copy_live_reasoning_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (liveCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                                contentDescription = "Copy Reasoning",
+                                                tint = if (liveCopied) palette.eucalyptusNote else palette.copperPrimary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = if (liveCopied) "Copied" else "Copy",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (liveCopied) palette.eucalyptusNote else palette.copperPrimary
+                                            )
+                                        }
                                         Text(
                                             text = if (isLiveReasoningTall) "Compact" else "⤢ Tall",
                                             style = MaterialTheme.typography.labelSmall,
@@ -1919,7 +1954,11 @@ fun LiveArchitectCoPilotDialog(
                                 ) {
                                     Text(
                                         text = telemetry.thinkingStreamText,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = reasoningTextSize,
+                                            lineHeight = reasoningLineHeight
+                                        ),
                                         color = palette.textSecondary
                                     )
                                 }
@@ -2004,17 +2043,52 @@ fun LiveArchitectCoPilotDialog(
                                                         fontWeight = FontWeight.SemiBold,
                                                         fontSize = 11.sp
                                                     ),
-                                                    color = palette.copperPrimary
+                                                    color = palette.copperPrimary,
+                                                    modifier = Modifier.weight(1f)
                                                 )
-                                                if (isMsgReasoningOpen) {
-                                                    Text(
-                                                        text = if (isMsgReasoningTall) "Compact" else "⤢ Tall",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = palette.eucalyptusNote,
-                                                        modifier = Modifier.clickable {
-                                                            isMsgReasoningTall = !isMsgReasoningTall
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    var msgCopied by remember(msg.id) { mutableStateOf(false) }
+                                                    LaunchedEffect(msgCopied) {
+                                                        if (msgCopied) {
+                                                            delay(1500)
+                                                            msgCopied = false
                                                         }
-                                                    )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                        modifier = Modifier
+                                                            .clickable {
+                                                                clipboardManager.setText(AnnotatedString(msg.reasoningText))
+                                                                msgCopied = true
+                                                            }
+                                                            .testTag("copy_msg_reasoning_${msg.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (msgCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                                            contentDescription = "Copy Reasoning",
+                                                            tint = if (msgCopied) palette.eucalyptusNote else palette.copperPrimary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (msgCopied) "Copied" else "Copy",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (msgCopied) palette.eucalyptusNote else palette.copperPrimary
+                                                        )
+                                                    }
+                                                    if (isMsgReasoningOpen) {
+                                                        Text(
+                                                            text = if (isMsgReasoningTall) "Compact" else "⤢ Tall",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = palette.eucalyptusNote,
+                                                            modifier = Modifier.clickable {
+                                                                isMsgReasoningTall = !isMsgReasoningTall
+                                                            }
+                                                        )
+                                                    }
                                                 }
                                             }
                                             if (isMsgReasoningOpen) {
@@ -2030,8 +2104,10 @@ fun LiveArchitectCoPilotDialog(
                                                 ) {
                                                     Text(
                                                         text = msg.reasoningText,
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontFamily = JetBrainsMonoFontFamily
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = reasoningTextSize,
+                                                            lineHeight = reasoningLineHeight
                                                         ),
                                                         color = palette.textSecondary
                                                     )
@@ -2466,6 +2542,7 @@ fun ArchitectPromptStudioModal(
     var savedPersonaTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedPersonaTemplates) }
     var savedSystemTemplates by remember(currentSettings) { mutableStateOf(currentSettings.savedSystemTemplates) }
     var fontSizeScale by remember(currentSettings) { mutableStateOf(currentSettings.fontSizeScale) }
+    var reasoningFontSizeScale by remember(currentSettings) { mutableStateOf(currentSettings.reasoningFontSizeScale) }
     var showDiffExplanation by remember(currentSettings) { mutableStateOf(currentSettings.showDiffExplanation) }
     var seedReaderPromptText by remember(currentSettings) { mutableStateOf(currentSettings.seedReaderPrompt) }
     var blueprintArchitectPromptText by remember(currentSettings) { mutableStateOf(currentSettings.blueprintArchitectPrompt) }
@@ -2521,6 +2598,7 @@ fun ArchitectPromptStudioModal(
                                     prefillText = defaults.prefillText
                                     prefillPlacement = defaults.prefillPlacement
                                     fontSizeScale = defaults.fontSizeScale
+                                    reasoningFontSizeScale = defaults.reasoningFontSizeScale
                                     showDiffExplanation = defaults.showDiffExplanation
                                     seedReaderPromptText = defaults.seedReaderPrompt
                                     blueprintArchitectPromptText = defaults.blueprintArchitectPrompt
@@ -3200,6 +3278,58 @@ fun ArchitectPromptStudioModal(
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
+                                val reasoningPercent = (reasoningFontSizeScale * 100).toInt()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "REASONING TEXT SIZE",
+                                        style = InstrumentTypeScale.MonoBadge,
+                                        color = palette.accentCopper
+                                    )
+                                    Text(
+                                        text = "$reasoningPercent%",
+                                        style = InstrumentTypeScale.MonoCode.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.accentCopper
+                                    )
+                                }
+                                Text(
+                                    text = "Matches regular agent text by default (108%). Drag to resize reasoning traces.",
+                                    style = InstrumentTypeScale.CaptionLabel,
+                                    color = palette.textSecondary
+                                )
+                                Slider(
+                                    value = reasoningFontSizeScale,
+                                    onValueChange = { reasoningFontSizeScale = it },
+                                    valueRange = 0.8f..1.6f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = palette.accentCopper,
+                                        activeTrackColor = palette.accentCopper
+                                    ),
+                                    modifier = Modifier.testTag("reasoning_font_size_slider")
+                                )
+                                Surface(
+                                    color = palette.bgWell,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.borderHairline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Preview: Reasoning trace text at $reasoningPercent%",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = (14f * reasoningFontSizeScale).sp,
+                                            lineHeight = (14f * reasoningFontSizeScale * 1.45f).sp
+                                        ),
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
                                 Text(
                                     text = "PROPOSAL DIFF EXPLANATIONS",
                                     style = InstrumentTypeScale.MonoBadge,
@@ -3277,6 +3407,7 @@ fun ArchitectPromptStudioModal(
                                                             savedPersonaTemplates = savedPersonaTemplates,
                                                             savedSystemTemplates = savedSystemTemplates,
                                                             fontSizeScale = fontSizeScale,
+                                                            reasoningFontSizeScale = reasoningFontSizeScale,
                                                             showDiffExplanation = showDiffExplanation,
                                                             seedReaderPrompt = seedReaderPromptText,
                                                             blueprintArchitectPrompt = blueprintArchitectPromptText,
@@ -3488,6 +3619,7 @@ fun ArchitectPromptStudioModal(
                                         savedPersonaTemplates = savedPersonaTemplates,
                                         savedSystemTemplates = savedSystemTemplates,
                                         fontSizeScale = fontSizeScale,
+                                        reasoningFontSizeScale = reasoningFontSizeScale,
                                         showDiffExplanation = showDiffExplanation,
                                         seedReaderPrompt = seedReaderPromptText,
                                         blueprintArchitectPrompt = blueprintArchitectPromptText,

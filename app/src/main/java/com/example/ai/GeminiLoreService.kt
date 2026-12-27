@@ -343,7 +343,15 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         }
     }
 
+    @Volatile
+    var lastCompletedReasoningText: String = ""
+        private set
+
+    fun currentReasoningSnapshot(): String =
+        _reasoningTelemetry.value.reasoningText.ifBlank { lastCompletedReasoningText }
+
     private fun beginTelemetry(taskTitle: String, initialStep: String) {
+        lastCompletedReasoningText = ""
         val profile = activeProfile
         val badge = "${profile.providerType.label} • ${profile.modelId.ifBlank { profile.providerType.defaultModel }}"
         _reasoningTelemetry.value = AiReasoningTelemetry(
@@ -381,6 +389,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
     }
 
     fun endTelemetry() {
+        lastCompletedReasoningText = _reasoningTelemetry.value.reasoningText
         _reasoningTelemetry.update { it.copy(isGenerating = false) }
     }
 

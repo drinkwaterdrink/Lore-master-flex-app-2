@@ -1347,6 +1347,7 @@ data class ArchitectPromptSettings(
     val savedPersonaTemplates: List<SavedArchitectPromptTemplate> = DEFAULT_SAVED_PERSONA_TEMPLATES,
     val savedSystemTemplates: List<SavedArchitectPromptTemplate> = DEFAULT_SAVED_SYSTEM_TEMPLATES,
     val fontSizeScale: Float = 1.08f,
+    val reasoningFontSizeScale: Float = 1.08f,
     val showDiffExplanation: Boolean = true,
     val seedReaderPrompt: String = DEFAULT_SEED_READER_SYSTEM_PROMPT.trimIndent(),
     val blueprintArchitectPrompt: String = DEFAULT_BLUEPRINT_ARCHITECT_SYSTEM_PROMPT.trimIndent(),
