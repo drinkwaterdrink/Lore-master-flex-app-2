@@ -27,6 +27,8 @@ import com.example.model.SpeculativeMode
 import com.example.model.StoryPillar
 import com.example.model.STCharacterFilter
 import com.example.model.STEntry
+import com.example.model.TableReadDraft
+import com.example.model.TableReadQuestion
 import com.example.model.UniverseProject
 import com.example.model.WorldDnaAnalysis
 import com.example.model.WorldDnaEntity
@@ -5351,6 +5353,67 @@ ${wizard.conflict}
                 summary = "Extracted ${extractedEntries.size} keyword-triggered Lorebook entries from '${card.name}' and slimmed permanent card description."
             )
         }
+    }
+
+    data class TableReadAiResult(
+        val suggestions: Map<TableReadQuestion, String>,
+        val followUpQuestion: String = ""
+    )
+
+    internal fun parseTableReadAiJson(json: JSONObject): TableReadAiResult {
+        val sugObj = json.optJSONObject("suggestions")
+        val suggestions = if (sugObj != null) {
+            TableReadQuestion.entries.mapNotNull { question ->
+                val matchingKey = sugObj.keys().asSequence().firstOrNull { it.equals(question.name, ignoreCase = true) }
+                val value = matchingKey?.let { sugObj.optString(it) }?.trim().orEmpty()
+                if (value.isNotBlank()) question to value else null
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val followUp = json.optString("followUpQuestion", "").trim()
+        return TableReadAiResult(suggestions = suggestions, followUpQuestion = followUp)
+    }
+
+    suspend fun assistTableReadDraft(project: UniverseProject, draft: TableReadDraft): TableReadAiResult {
+        val unlockedBlanks = TableReadQuestion.entries.filter {
+            it !in draft.lockedFields && draft.answers[it].isNullOrBlank()
+        }
+        if (unlockedBlanks.isEmpty()) {
+            return TableReadAiResult(emptyMap(), "")
+        }
+        val prompt = buildString {
+            appendLine("World: ${project.name} (${project.genre})")
+            if (project.description.isNotBlank()) {
+                appendLine("Premise: ${project.description.take(800)}")
+            }
+            appendLine("Interview mode: ${draft.mode.label}")
+            appendLine("\nAuthor answers (immutable):")
+            draft.answers.entries
+                .filter { it.value.isNotBlank() }
+                .sortedBy { it.key.ordinal }
+                .forEach { (q, a) -> appendLine("- ${q.name}: ${a.take(600)}") }
+            if (draft.lockedFields.isNotEmpty()) {
+                appendLine("\nLocked fields (do not fill or alter): ${draft.lockedFields.joinToString { it.name }}")
+            }
+            appendLine("\nUnlocked blank fields eligible for suggestions: ${unlockedBlanks.joinToString { it.name }}")
+        }
+        val raw = executeModelCall(
+            taskTitle = "Table Read · ${draft.mode.label}",
+            systemInstruction = "You assist an author building a character card in a guided Table Read interview. " +
+                "Suggest concise, grounded drafts ONLY for the listed unlocked blank fields. " +
+                "Never overwrite existing author answers and never fill locked fields. " +
+                "Preserve deliberate blanks when a field is not needed yet. " +
+                "Keep player actions and choices open in SCENARIO and GREETING. " +
+                "Optionally provide one brief followUpQuestion to help the author refine the character. " +
+                "Return empty suggestions if nothing needs suggesting.",
+            userPrompt = prompt,
+            firebaseModelProvider = { dnaModel },
+            expectJson = true,
+            temperatureOverride = 0.5f,
+            jsonInstructionSuffix = """{"suggestions":{"ROLE":"...","DESCRIPTION":"...","PERSONALITY":"...","SCENARIO":"...","GREETING":"...","VOICE":"...","AGENDA":"..."},"followUpQuestion":"optional question"}"""
+        )
+        return parseTableReadAiJson(extractSafeJsonObject(raw))
     }
 }
 

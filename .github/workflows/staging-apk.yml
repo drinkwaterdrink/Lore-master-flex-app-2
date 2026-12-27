@@ -1,8 +1,8 @@
-name: Staging-Codex Android APK
+name: Staging Android APK
 
 on:
   push:
-    branches: [Staging-Codex]
+    branches: [Staging-Codex, Staging-Antigravity]
 
 permissions:
   contents: read
@@ -117,7 +117,7 @@ jobs:
           mv "LoreMaster-Flex-Staging-v$VERSION.apk" "$apk"
 
           {
-            printf 'Android build %s\n\nBranch: Staging-Codex\n\nCommit: %s\n\nSigning SHA-256: %s\n\n' "$BUILD" "$GITHUB_SHA" "$FINGERPRINT"
+            printf 'Android build %s\n\nBranch: %s\n\nCommit: %s\n\nSigning SHA-256: %s\n\n' "$BUILD" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$FINGERPRINT"
             awk -v heading="## [$VERSION]" '
               index($0, heading) == 1 { active=1; next }
               active && /^## / { exit }

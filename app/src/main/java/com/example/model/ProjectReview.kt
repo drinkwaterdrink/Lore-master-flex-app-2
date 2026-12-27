@@ -1,5 +1,35 @@
 package com.example.model
 
+import java.util.UUID
+
+enum class ReviewOrigin(val label: String) {
+    ARCHITECT("World Architect"),
+    TABLE_READ("Table Read"),
+    AUDIT("Audit"),
+    ORGANIZATION("Organization")
+}
+
+enum class ReviewOutcome(val label: String) {
+    APPLIED("Applied"),
+    FAILED("Failed"),
+    CONFLICT("Conflict")
+}
+
+/** Durable record of a review decision or blocked mutation for a world. */
+data class ProjectReviewReceipt(
+    val id: String = UUID.randomUUID().toString(),
+    val worldId: String,
+    val origin: ReviewOrigin,
+    val outcome: ReviewOutcome,
+    val summary: String,
+    val targetIds: List<String> = emptyList(),
+    val baseRevision: Long,
+    val resultRevision: Long? = null,
+    val itemCount: Int = 1,
+    val errorDetail: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 /** The world state shown when the author reviewed a change. */
 data class ProjectReviewBase(val worldId: String, val revision: Long) {
     constructor(project: UniverseProject) : this(project.id, project.revision)

@@ -117,6 +117,7 @@ import com.example.model.ConnectionProfile
 import com.example.model.DeltaUpdateType
 import com.example.model.NanoGptModelFilter
 import com.example.model.RemoteModelInfo
+import com.example.model.ReviewOutcome
 import com.example.model.SavedArchitectPromptTemplate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1290,6 +1291,7 @@ fun LiveArchitectCoPilotDialog(
     // Keep live reasoning stream collapsed by default so chat replies & diff cards get 80%+ of screen height
     var showLiveReasoningExpanded by remember { mutableStateOf(false) }
     var showPromptStudioModal by remember { mutableStateOf(false) }
+    var showReviewHistoryDialog by remember { mutableStateOf(false) }
 
     val activeProject = uiState.activeProject
     val activeCard = uiState.activeCard
@@ -1434,6 +1436,29 @@ fun LiveArchitectCoPilotDialog(
                                         color = palette.accentCopper
                                     )
                                 }
+                            }
+                        }
+
+                        // Review History Button
+                        Surface(
+                            color = palette.surface1,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, palette.borderStrong),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clickable { showReviewHistoryDialog = true }
+                                .testTag("architect_review_history_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            ) {
+                                val count = uiState.reviewReceipts.size
+                                Text(
+                                    text = if (count > 0) "History ($count)" else "History",
+                                    style = InstrumentTypeScale.CaptionLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.textSecondary
+                                )
                             }
                         }
 
@@ -2052,6 +2077,75 @@ fun LiveArchitectCoPilotDialog(
                     showPromptStudioModal = false
                 },
                 onDismiss = { showPromptStudioModal = false }
+            )
+        }
+
+        if (showReviewHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showReviewHistoryDialog = false },
+                title = { Text("Review History") },
+                text = {
+                    val receipts = uiState.reviewReceipts
+                    if (receipts.isEmpty()) {
+                        Text("No review receipts recorded for this world yet.")
+                    } else {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            receipts.forEach { receipt ->
+                                val outcomeColor = when (receipt.outcome) {
+                                    ReviewOutcome.APPLIED -> palette.accentCopper
+                                    ReviewOutcome.CONFLICT -> AmberWarning
+                                    ReviewOutcome.FAILED -> MaterialTheme.colorScheme.error
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.borderStrong),
+                                    color = palette.surface1,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                "${receipt.origin.label} · ${receipt.outcome.label}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = outcomeColor
+                                            )
+                                            val revLabel = receipt.resultRevision?.let {
+                                                "rev ${receipt.baseRevision} → $it"
+                                            } ?: "base rev ${receipt.baseRevision}"
+                                            Text(
+                                                revLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                        Text(receipt.summary, style = MaterialTheme.typography.bodySmall)
+                                        if (!receipt.errorDetail.isNullOrBlank()) {
+                                            Text(
+                                                receipt.errorDetail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = outcomeColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showReviewHistoryDialog = false }) {
+                        Text("Close")
+                    }
+                }
             )
         }
     }

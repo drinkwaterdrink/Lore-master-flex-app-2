@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.20]
+
+### Added
+- Durable Room-backed review receipts (`History` in World Architect) record applied, conflicted, and failed Architect and Table Read reviews per world across restarts.
+- Create → Character Table Read adds optional AI-assisted suggestions, Quick/Deep interview modes, and per-field locks that preserve author answers and deliberate blanks until explicitly accepted.
+
+### Changed
+- Staging APK workflow now builds and publishes from `Staging-Antigravity` as well as `Staging-Codex` with dynamic branch attribution in release notes.
+
 ## [1.0.19]
 
 ### Added

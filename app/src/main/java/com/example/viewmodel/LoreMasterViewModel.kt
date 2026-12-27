@@ -23,8 +23,11 @@ import com.example.data.ExportValidationReport
 import com.example.data.LorebookAndCardCodec
 import com.example.data.ProjectSaveCoordinator
 import com.example.data.AssetRepository
+import com.example.data.ReviewReceiptRepository
 import com.example.data.UniverseDatabase
 import com.example.data.UniverseRepository
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.domain.ActivationSimulatorEngine
 import com.example.domain.CrossRefAndAuditEngine
 import java.util.UUID
@@ -80,6 +83,9 @@ import com.example.model.STLorebookRoot
 import com.example.model.SimulationResult
 import com.example.model.UniverseProject
 import com.example.model.ProjectReviewBase
+import com.example.model.ProjectReviewReceipt
+import com.example.model.ReviewOrigin
+import com.example.model.ReviewOutcome
 import com.example.model.TableReadDraft
 import com.example.model.TableReadQuestion
 import com.example.model.WorldDnaAnalysis
@@ -255,7 +261,8 @@ data class LoreMasterUiState(
     ),
     // Undo / Redo availability
     val canUndo: Boolean = false,
-    val canRedo: Boolean = false
+    val canRedo: Boolean = false,
+    val reviewReceipts: List<ProjectReviewReceipt> = emptyList()
 ) {
     val activeProject: UniverseProject?
         get() = projects.find { it.id == activeProjectId }
@@ -285,9 +292,9 @@ private data class AuditScanResults(
 
 class LoreMasterViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = UniverseRepository(
-        UniverseDatabase.getInstance(application).universeDao()
-    )
+    private val database = UniverseDatabase.getInstance(application)
+    private val repository = UniverseRepository(database.universeDao())
+    private val reviewReceiptRepository = ReviewReceiptRepository(database.reviewReceiptDao())
     private val saveCoordinator = ProjectSaveCoordinator(
         application,
         repository,
@@ -301,6 +308,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<LoreMasterUiState> = _uiState.asStateFlow()
 
     private var recoveryJob: Job? = null
+    private var reviewReceiptsJob: Job? = null
+    private var tableReadAiJob: Job? = null
     private val undoStack = ArrayDeque<UniverseProject>()
     private val redoStack = ArrayDeque<UniverseProject>()
     private val auditUndoStack = ArrayDeque<Pair<UniverseProject, String>>()
@@ -314,6 +323,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private var lastAnalyzedProjectKey: String? = null
 
     init {
+        viewModelScope.launch {
+            _uiState.map { it.activeProject?.id }.distinctUntilChanged().collect { worldId ->
+                observeReviewReceiptsForWorld(worldId)
+            }
+        }
         val savedDarkTheme = prefs.getBoolean("is_dark_theme", true)
         val savedAuditProfileName = prefs.getString("audit_runtime_profile", AuditRuntimeProfile.SILLYTAVERN.name)
             ?: AuditRuntimeProfile.SILLYTAVERN.name
@@ -1544,6 +1558,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             try {
                 if (!saveCoordinator.deleteProject(projectId)) return@launch
+                reviewReceiptRepository.deleteForWorld(projectId)
                 undoStack.removeAll { it.id == projectId }
                 redoStack.removeAll { it.id == projectId }
                 val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
@@ -2028,26 +2043,90 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(selectedCardId = cardId) }
     }
 
+    private fun observeReviewReceiptsForWorld(worldId: String?) {
+        reviewReceiptsJob?.cancel()
+        if (worldId == null) {
+            _uiState.update { it.copy(reviewReceipts = emptyList()) }
+            return
+        }
+        reviewReceiptsJob = viewModelScope.launch {
+            reviewReceiptRepository.observeReceipts(worldId).collect { receipts ->
+                _uiState.update { state ->
+                    if (state.activeProject?.id == worldId) state.copy(reviewReceipts = receipts) else state
+                }
+            }
+        }
+    }
+
+    private fun recordReviewReceipt(receipt: ProjectReviewReceipt) {
+        viewModelScope.launch {
+            runCatching { reviewReceiptRepository.recordReceipt(receipt) }
+        }
+    }
+
     fun loadTableReadDraft(worldId: String): TableReadDraft {
         val stored = prefs.getString("table_read_$worldId", null) ?: return TableReadDraft()
-        return runCatching {
-            val obj = JSONObject(stored)
-            val answers = TableReadQuestion.entries.filter { obj.has(it.name) }
-                .associateWith { obj.getString(it.name) }
-            TableReadDraft(obj.getString("id"), answers)
-        }.getOrDefault(TableReadDraft())
+        return TableReadDraft.deserializeFromJson(stored) ?: TableReadDraft()
     }
 
     fun saveTableReadDraft(worldId: String, draft: TableReadDraft) {
-        val obj = JSONObject().put("id", draft.id)
-        draft.answers.forEach { (question, answer) -> obj.put(question.name, answer) }
-        prefs.edit().putString("table_read_$worldId", obj.toString()).apply()
+        prefs.edit().putString("table_read_$worldId", draft.serializeToJson()).apply()
+    }
+
+    fun cancelTableReadAiAssist() {
+        tableReadAiJob?.cancel()
+        tableReadAiJob = null
+    }
+
+    fun requestTableReadAiAssist(
+        worldId: String,
+        draft: TableReadDraft,
+        onResult: (Result<TableReadDraft>) -> Unit
+    ) {
+        tableReadAiJob?.cancel()
+        val project = _uiState.value.projects.find { it.id == worldId }
+        if (project == null) {
+            onResult(Result.failure(IllegalStateException("World is no longer available.")))
+            return
+        }
+        tableReadAiJob = viewModelScope.launch {
+            try {
+                val aiResult = withContext(Dispatchers.IO) {
+                    GeminiLoreService.assistTableReadDraft(project, draft)
+                }
+                if (_uiState.value.activeProject?.id != worldId) {
+                    onResult(Result.failure(CancellationException("Active world changed.")))
+                    return@launch
+                }
+                val merged = draft.mergeAiSuggestions(aiResult.suggestions, aiResult.followUpQuestion)
+                saveTableReadDraft(worldId, merged)
+                onResult(Result.success(merged))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onResult(Result.failure(error))
+            }
+        }
     }
 
     fun commitTableReadCard(base: ProjectReviewBase, draft: TableReadDraft, onResult: (Boolean) -> Unit) {
         val project = _uiState.value.activeProject
         val card = draft.toCard()
         if (project == null || card == null || !base.matches(project)) {
+            if (project != null && card != null && !base.matches(project)) {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = ReviewOutcome.CONFLICT,
+                        summary = "Blocked stale Table Read save for '${card.name}'",
+                        targetIds = listOf(card.id),
+                        baseRevision = base.revision,
+                        itemCount = 1,
+                        errorDetail = "World moved to revision ${project.revision}"
+                    )
+                )
+            }
             _uiState.update { it.copy(errorBannerMessage = "The world changed. Reopen the review before saving this draft.") }
             onResult(false)
             return
@@ -2070,6 +2149,33 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             } else existing != null && persisted
             val current = _uiState.value.projects.find { it.id == project.id }
             val saved = confirmed && current?.characterCards?.any { it.id == card.id } == true
+            if (saved) {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = ReviewOutcome.APPLIED,
+                        summary = "Created character card '${card.name}' via Table Read",
+                        targetIds = listOf(card.id),
+                        baseRevision = base.revision,
+                        resultRevision = save?.first ?: project.revision,
+                        itemCount = 1
+                    )
+                )
+            } else {
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = project.id,
+                        origin = ReviewOrigin.TABLE_READ,
+                        outcome = ReviewOutcome.FAILED,
+                        summary = "Failed to confirm Table Read card '${card.name}'",
+                        targetIds = listOf(card.id),
+                        baseRevision = base.revision,
+                        itemCount = 1,
+                        errorDetail = "Card save could not be confirmed"
+                    )
+                )
+            }
             if (saved && loadTableReadDraft(project.id) == draft) {
                 prefs.edit().remove("table_read_${project.id}").apply()
             }
@@ -3825,7 +3931,22 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     private fun applyArchitectSelection(message: ArchitectMessage, proposals: List<ArchitectProposal>) {
         if (proposals.isEmpty()) return
         val active = _uiState.value.activeProject ?: return
+        val targetIds = proposals.mapNotNull {
+            it.targetCardId ?: it.proposedCard?.id ?: it.targetEntryUid?.toString() ?: it.proposedEntry?.uid?.toString()
+        }.distinct()
         if (!message.matchesProposalBase(active)) {
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.ARCHITECT,
+                    outcome = ReviewOutcome.CONFLICT,
+                    summary = "Blocked stale Architect selection (${proposals.size})",
+                    targetIds = targetIds,
+                    baseRevision = message.proposalRevision ?: active.revision,
+                    itemCount = proposals.size,
+                    errorDetail = "World moved to revision ${active.revision}"
+                )
+            )
             _uiState.update {
                 it.copy(errorBannerMessage = "This world changed since review. Ask Architect for a fresh proposal.")
             }
@@ -3833,6 +3954,18 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
         val candidate = message.reviewBase?.prepare(active, proposals, ::prepareArchitectChange)
         if (candidate == null) {
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.ARCHITECT,
+                    outcome = ReviewOutcome.FAILED,
+                    summary = "Rejected invalid Architect selection (${proposals.size})",
+                    targetIds = targetIds,
+                    baseRevision = active.revision,
+                    itemCount = proposals.size,
+                    errorDetail = "Selection had a missing, unchanged, or unsupported change"
+                )
+            )
             _uiState.update {
                 it.copy(errorBannerMessage = "The selection has a missing, unchanged or unsupported change. Nothing was applied. Use Audit or Forge directly for automatic repairs or recommendations.")
             }
@@ -3841,7 +3974,24 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val selectedIds = proposals.map { it.id }.toSet()
         val label = if (proposals.size == 1) "Applied ${proposals.single().title}"
             else "Applied ${proposals.size} Architect proposals"
-        val (revision, _) = commitProjectMutation(candidate, label, immediatePersist = true) ?: return
+        val (revision, saveJob) = commitProjectMutation(candidate, label, immediatePersist = true) ?: return
+        viewModelScope.launch {
+            saveJob.join()
+            val confirmed = (saveCoordinator.saveStates.value[active.id]?.durableRevision ?: 0L) >= revision
+            recordReviewReceipt(
+                ProjectReviewReceipt(
+                    worldId = active.id,
+                    origin = ReviewOrigin.ARCHITECT,
+                    outcome = if (confirmed) ReviewOutcome.APPLIED else ReviewOutcome.FAILED,
+                    summary = label,
+                    targetIds = targetIds,
+                    baseRevision = active.revision,
+                    resultRevision = if (confirmed) revision else null,
+                    itemCount = proposals.size,
+                    errorDetail = if (confirmed) null else "Save could not be confirmed"
+                )
+            )
+        }
         _uiState.update { state ->
             val updatedMsgs = state.architectMessages.map { msg ->
                 if (msg.id != message.id) msg else msg.copy(
