@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.23]
+
+### Fixed
+- Fixed `CanonIssue.entryUid` reference in Audit review receipts so the build compiles cleanly and publishes Lorebook Table Read → Forge handoff and Audit/Organization review receipts from 1.0.21–1.0.22.
+
 ## [1.0.22]
 
 ### Fixed

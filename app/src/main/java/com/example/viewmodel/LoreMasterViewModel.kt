@@ -3362,7 +3362,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 save = save,
                 origin = ReviewOrigin.AUDIT,
                 summary = "Audit fix on '${issue.targetTitle}'",
-                targetIds = listOf(issue.targetUid.toString())
+                targetIds = listOfNotNull(issue.entryUid?.toString(), issue.cardId)
             )
         }
     }
@@ -3381,7 +3381,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 save = save,
                 origin = ReviewOrigin.AUDIT,
                 summary = "Deleted duplicate '${issue.targetTitle}'",
-                targetIds = listOf(issue.targetUid.toString())
+                targetIds = listOfNotNull(issue.entryUid?.toString(), issue.cardId)
             )
         }
     }
