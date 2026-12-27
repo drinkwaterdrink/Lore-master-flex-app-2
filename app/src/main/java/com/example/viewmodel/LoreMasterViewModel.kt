@@ -12,6 +12,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiReasoningTelemetry
+import com.example.ai.AuditReview
 import com.example.ai.GeminiLoreService
 import com.example.ai.isFirebaseAvailable
 import com.example.data.ExportValidationReport
@@ -145,6 +146,15 @@ data class PreparedUniversalExport(
             source.revision == project.revision && source.lorebook == project.lorebook
 }
 
+data class AuditReport(
+    val project: UniverseProject,
+    val runtime: AuditRuntimeProfile,
+    val providerId: String,
+    val issues: List<CanonIssue>,
+    val failedBatches: Set<Int>,
+    val summary: String
+)
+
 data class LoreMasterUiState(
     val projects: List<UniverseProject> = emptyList(),
     val activeProjectId: String = "",
@@ -208,6 +218,7 @@ data class LoreMasterUiState(
     val crossRefMentions: List<CrossRefMention> = emptyList(),
     val canonIssues: List<CanonIssue> = emptyList(),
     val recursionAlerts: List<RecursionLinterAlert> = emptyList(),
+    val auditReport: AuditReport? = null,
     val auditProfile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN,
     val auditIncludeStyleChecks: Boolean = false,
     val auditBookHealth: AuditBookHealthSummary? = null,
@@ -3021,47 +3032,64 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         commitProjectMutation(repaired, "Deleted redundant duplicate from '${issue.targetTitle}' (Undo available)", immediatePersist = true)
     }
 
-    fun runAiDeepAuditScan() {
-        val active = _uiState.value.activeProject ?: return
-        val options = AuditOptions(
-            profile = _uiState.value.auditProfile,
-            includeStyleChecks = _uiState.value.auditIncludeStyleChecks
-        )
-        activeAiJob?.cancel()
-        activeAiJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyStepLabel = "AI Auditor (${options.profile.shortLabel}) scanning for contradictions, duplicates, tags & keys..."
-                )
-            }
-            val aiIssues = GeminiLoreService.runAiDeepAudit(active, _uiState.value.useMockAiMode, options)
-                .getOrElse { err ->
-                    if (err is CancellationException) return@launch
-                    withContext(Dispatchers.Default) {
-                        GeminiLoreService.synthesizeSmartDeepAuditIssues(active, options)
+    fun runAiDeepAuditScan(retryFailed: Boolean = false) {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        if (state.isBusy) return
+        if (state.useMockAiMode) {
+            _uiState.update { it.copy(errorBannerMessage = "Local checks are active. Switch to Live AI in Settings for semantic review.") }
+            return
+        }
+        val profile = state.auditProfile
+        val provider = state.activeConnectionProfile
+        val previous = state.auditReport?.takeIf {
+            retryFailed && it.project == active && it.runtime == profile && it.providerId == state.activeProfileId
+        }
+        activeAiJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            _uiState.update { it.copy(isBusy = true, busyStepLabel = "Preparing review…", errorBannerMessage = null) }
+            try {
+                val eligible = active.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
+                val primary = withContext(Dispatchers.Default) { AuditReview.batches(eligible) }
+                val comparisons = withContext(Dispatchers.Default) { AuditReview.comparisons(primary) }
+                val batches = primary + comparisons
+                val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
+                val failed = mutableSetOf<Int>()
+                val findings = previous?.issues.orEmpty().toMutableList()
+                fun isCurrent(): Boolean {
+                    val current = _uiState.value
+                    return current.activeProject == active && current.auditProfile == profile &&
+                        current.activeConnectionProfile == provider && !current.useMockAiMode
+                }
+                for ((number, batch) in batches.withIndex()) {
+                    if (previous != null && number !in previous.failedBatches) continue
+                    if (!isCurrent()) return@launch
+                    _uiState.update { it.copy(busyStepLabel = (if (number < primary.size) "Review entries" else "Compare related entries") + " · batch ${number + 1} of ${batches.size}") }
+                    try {
+                        findings.addAll(GeminiLoreService.reviewAuditBatch(active, profile, batch, index))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failed.add(number)
+                        if (number == 0 && findings.isEmpty() && previous == null) {
+                            failed.addAll(batches.indices)
+                            break
+                        }
                     }
                 }
-            val merged = withContext(Dispatchers.Default) {
-                val baseIssues = CrossRefAndAuditEngine.runCanonAudit(active, options)
-                (aiIssues + baseIssues)
-                    .distinctBy { "${it.category.name}_${it.entryUid}_${it.secondaryEntryUid}_${it.autoFixAction}" }
-                    .sortedWith(compareBy({ it.impactTier.rank }, { it.subgroup.ordinal }, { it.severity.ordinal }))
-            }
-
-            val contradictionCount = merged.count { it.category == IssueCategory.CONTRADICTION }
-            val redundantCount = merged.count { it.category == IssueCategory.REDUNDANT_ENTRY }
-            val tagCount = merged.count { it.category == IssueCategory.MISCATEGORIZED_TAG }
-            val keyCount = merged.count { it.category == IssueCategory.BROAD_KEY || it.category == IssueCategory.NO_KEYWORDS }
-
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    canonIssues = merged,
-                    statusBannerMessage = "AI Deep Audit complete: $contradictionCount contradiction(s), $redundantCount duplicate pair(s), $tagCount tag issue(s), $keyCount keyword issue(s)."
-                )
+                if (!isCurrent()) return@launch
+                val reviewed = eligible.size - failed.filter { it < primary.size }.sumOf { batches[it].size }
+                val skipped = active.lorebook.entries.size - eligible.size
+                val summary = "${provider.providerType.shortTag} · $reviewed of ${eligible.size} eligible entries reviewed · $skipped disabled or dividers · ${comparisons.size - failed.count { it >= primary.size }} of ${comparisons.size} comparison batches · ${findings.distinctBy { it.stableDismissKey }.size} AI suggestions" +
+                    if (failed.isEmpty()) "" else "\n${failed.size} batches incomplete. Check provider access, context limits or response format, then retry."
+                _uiState.update { it.copy(auditReport = AuditReport(active, profile, state.activeProfileId,
+                    findings.distinctBy { finding -> finding.stableDismissKey }, failed, summary)) }
+            } finally {
+                if (activeAiJob == coroutineContext[Job] || activeAiJob == null) {
+                    _uiState.update { it.copy(isBusy = false, busyStepLabel = "") }
+                }
             }
         }
+        activeAiJob?.start()
     }
 
     /**
@@ -4320,7 +4348,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         wizardState = PremiseWizardState(
                             genre = importedCard?.tags?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Imported Universe",
                             freeformScenario = derivedDesc,
-                            conflict = derivedDesc
+                            conflict = derivedDesc,
+                            hardRules = ""
                         )
                     )
                     undoStack.clear()

@@ -190,7 +190,21 @@ fun CanonAndGraphScreen(
 ) {
     val project = uiState.activeProject ?: return
     val mentions = uiState.crossRefMentions
-    val issues = uiState.canonIssues
+    val report = uiState.auditReport?.takeIf {
+        it.project == project && it.runtime == uiState.auditProfile && it.providerId == uiState.activeProfileId
+    }
+    val issues = uiState.canonIssues + report?.issues.orEmpty()
+    var auditQuestion by remember(project, uiState.auditProfile) { mutableStateOf<com.example.ui.components.UnifiedAuditRow?>(null) }
+    var greetingTest by remember(project, uiState.auditProfile) { mutableStateOf(false) }
+    if (auditQuestion != null || greetingTest) {
+        androidx.compose.runtime.key(project, uiState.auditProfile, uiState.activeProfileId, uiState.useMockAiMode) {
+            AuditConsultation(project, uiState.auditProfile, auditQuestion,
+                uiState.activeConnectionProfile.providerType.shortTag, uiState.useMockAiMode, uiState.isBusy) {
+                auditQuestion = null
+                greetingTest = false
+            }
+        }
+    }
     val recursionAlerts = uiState.recursionAlerts
     val dismissedKeys = uiState.dismissedAuditKeys
     var activeReviewDialog by remember { mutableStateOf<StructuredReviewDialogState?>(null) }
@@ -365,7 +379,14 @@ fun CanonAndGraphScreen(
                 isBusy = uiState.isBusy,
                 onSelectProfile = viewModel::setAuditRuntimeProfile,
                 onToggleStyleChecks = viewModel::toggleAuditStyleChecks,
-                onRunAiDeepAudit = viewModel::runAiDeepAuditScan,
+                onRunAiDeepAudit = { viewModel.runAiDeepAuditScan() },
+                onAskAudit = { auditQuestion = it },
+                onGreetingTest = { greetingTest = true },
+                auditSummary = report?.summary,
+                providerLabel = if (uiState.useMockAiMode) "a live provider (currently offline)" else uiState.activeConnectionProfile.providerType.shortTag,
+                onRetryAudit = if (report?.failedBatches?.isNotEmpty() == true) {
+                    { viewModel.runAiDeepAuditScan(retryFailed = true) }
+                } else null,
                 onApplyAllSafeSettings = viewModel::repairAllSafeAuditIssues,
                 onApplyOptimalBookSettings = viewModel::applyOptimalBookSettings,
                 onUndoLastAuditFix = viewModel::undoLastAuditFix,

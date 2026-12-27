@@ -432,7 +432,7 @@ data class STEntry(
         if (sceneEventType.isNotEmpty() || sticky >= 6 && position == 3 || lowerGroup == "events" || lowerTitle.contains("event:") || lowerTitle.contains("[evt]")) {
             return EntryTemplateType.SCENE_EVENT
         }
-        if (lowerTitle.contains("[npc]") || lowerTitle.contains("[char]") || lowerTitle.contains("[character]") || lowerContent.contains("(character)") || lowerContent.contains("role(") || lowerContent.contains("personality(") || lowerGroup == "characters" || lowerGroup == "cast" || position == 1 && !lowerGroup.contains("faction") && !lowerTitle.contains("[fac]")) {
+        if (lowerTitle.contains("[npc]") || lowerTitle.contains("[char]") || lowerTitle.contains("[character]") || lowerContent.contains("(character)") || lowerContent.contains("role(") || lowerContent.contains("personality(") || lowerGroup == "characters" || lowerGroup == "cast") {
             return EntryTemplateType.CHARACTER
         }
         if (lowerTitle.contains("[fac]") || lowerTitle.contains("[faction]") || lowerContent.contains("leadership(") || lowerContent.contains("territory(") || lowerGroup == "factions" || lowerTitle.contains("synod") || lowerTitle.contains("guild") || lowerTitle.contains("order") || lowerTitle.contains("house")) {

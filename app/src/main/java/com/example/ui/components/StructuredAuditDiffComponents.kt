@@ -149,6 +149,10 @@ fun UnifiedAuditDashboard(
     onSelectProfile: (AuditRuntimeProfile) -> Unit,
     onToggleStyleChecks: (Boolean) -> Unit,
     onRunAiDeepAudit: () -> Unit,
+    onGreetingTest: () -> Unit,
+    auditSummary: String?,
+    onRetryAudit: (() -> Unit)?,
+    providerLabel: String,
     onApplyAllSafeSettings: () -> Unit,
     onApplyOptimalBookSettings: () -> Unit,
     onUndoLastAuditFix: () -> Unit,
@@ -158,6 +162,7 @@ fun UnifiedAuditDashboard(
     onApplyCrossRef: (CrossRefMention) -> Unit,
     onDismissIssue: (String) -> Unit,
     onClearDismissed: () -> Unit,
+    onAskAudit: (UnifiedAuditRow) -> Unit,
     onOpenEntryInCodex: (Int) -> Unit,
     onOpenCardInCodex: (String) -> Unit,
     onOpenReviewDialog: (StructuredReviewDialogState) -> Unit,
@@ -442,6 +447,14 @@ fun UnifiedAuditDashboard(
                     }
                 }
 
+                Text("Deep Audit sends eligible entries and author rules to $providerLabel in multiple requests. Related entries may be compared again.",
+                    style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                auditSummary?.let { Text(it, color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium) }
+                if (onRetryAudit != null) {
+                    TextButton(onClick = onRetryAudit, enabled = !isBusy) { Text("Retry incomplete batches") }
+                }
+                TextButton(onClick = onGreetingTest) { Text("Test opening greeting") }
+
                 if (lastAuditActionLabel != null && canUndoAuditFix) {
                     Text(
                         text = "Last change: $lastAuditActionLabel • Text edits & merges are always review-gated.",
@@ -585,6 +598,7 @@ fun UnifiedAuditDashboard(
                     onDeleteRedundantIssue = onDeleteRedundantIssue,
                     onApplyRecursionAlert = onApplyRecursionAlert,
                     onDismissIssue = onDismissIssue,
+                    onAskAudit = onAskAudit,
                     onOpenEntryInCodex = onOpenEntryInCodex,
                     onOpenCardInCodex = onOpenCardInCodex,
                     onOpenReviewDialog = onOpenReviewDialog
@@ -603,6 +617,7 @@ fun UnifiedAuditDashboard(
                     onDeleteRedundantIssue = onDeleteRedundantIssue,
                     onApplyRecursionAlert = onApplyRecursionAlert,
                     onDismissIssue = onDismissIssue,
+                    onAskAudit = onAskAudit,
                     onOpenEntryInCodex = onOpenEntryInCodex,
                     onOpenCardInCodex = onOpenCardInCodex,
                     onOpenReviewDialog = onOpenReviewDialog
@@ -621,6 +636,7 @@ fun UnifiedAuditDashboard(
                     onDeleteRedundantIssue = onDeleteRedundantIssue,
                     onApplyRecursionAlert = onApplyRecursionAlert,
                     onDismissIssue = onDismissIssue,
+                    onAskAudit = onAskAudit,
                     onOpenEntryInCodex = onOpenEntryInCodex,
                     onOpenCardInCodex = onOpenCardInCodex,
                     onOpenReviewDialog = onOpenReviewDialog
@@ -955,6 +971,7 @@ private fun ImpactTierAccordion(
     onDeleteRedundantIssue: (CanonIssue) -> Unit,
     onApplyRecursionAlert: (RecursionLinterAlert) -> Unit,
     onDismissIssue: (String) -> Unit,
+    onAskAudit: (UnifiedAuditRow) -> Unit,
     onOpenEntryInCodex: (Int) -> Unit,
     onOpenCardInCodex: (String) -> Unit,
     onOpenReviewDialog: (StructuredReviewDialogState) -> Unit
@@ -1059,6 +1076,7 @@ private fun ImpactTierAccordion(
 
                             visibleRows.forEach { row ->
                                 CleanAuditIssueCard(
+                                    onAskAudit = { onAskAudit(row) },
                                     row = row,
                                     accent = accent,
                                     project = project,
@@ -1137,6 +1155,7 @@ private fun ImpactTierAccordion(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CleanAuditIssueCard(
+    onAskAudit: () -> Unit,
     row: UnifiedAuditRow,
     accent: Color,
     project: UniverseProject,
@@ -1337,6 +1356,9 @@ private fun CleanAuditIssueCard(
                     }
                 }
 
+                if (row.fixSafety == AuditFixSafety.ADVISORY && row.entryUidToOpen != null) {
+                    TextButton(onClick = onAskAudit) { Text("Ask AI") }
+                }
                 if (row.fixSafety != AuditFixSafety.ADVISORY) {
                     TextButton(onClick = { showInlinePreview = !showInlinePreview }) {
                         Text(

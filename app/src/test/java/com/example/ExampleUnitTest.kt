@@ -805,16 +805,8 @@ class ExampleUnitTest {
         assertTrue(fixedDoorKeys.contains("The Prague Door"))
         assertFalse(fixedDoorKeys.any { it.contains("(") || it == "..." })
 
-        // 3. Redundant / duplicate entry detected and merged cleanly
-        val redundantIssue = issues.firstOrNull {
-            it.category == com.example.model.IssueCategory.REDUNDANT_ENTRY &&
-                ((it.entryUid == 1001 && it.secondaryEntryUid == 1002) || (it.entryUid == 1002 && it.secondaryEntryUid == 1001))
-        }
-        assertNotNull("Expected REDUNDANT_ENTRY issue for duplicate Prague Door entries", redundantIssue)
-        val afterMerge = com.example.domain.CrossRefAndAuditEngine.repairCanonIssue(afterKeyFix, redundantIssue!!)
-        val remainingDoorEntries = afterMerge.lorebook.entries.filter { it.comment.contains("Prague Door") }
-        assertEquals("Duplicate entry should be removed after merge", 1, remainingDoorEntries.size)
-        assertTrue("Merged entry should combine unique lore details", remainingDoorEntries.first().content.contains("three bronze keys"))
+        assertFalse("Different facts about one doorway are complementary",
+            issues.any { it.category == IssueCategory.REDUNDANT_ENTRY })
     }
 
     @Test
@@ -1037,7 +1029,7 @@ class ExampleUnitTest {
             project,
             AuditOptions(profile = AuditRuntimeProfile.LUMIVERSE, includeStyleChecks = false)
         )
-        assertTrue("Lumiverse profile should check excludeGreeting on non-constant entries", lumiIssuesOff.any { it.category == IssueCategory.GREETING_OVERFLOW })
+        assertFalse("A missing greeting cannot justify excluding it", lumiIssuesOff.any { it.category == IssueCategory.GREETING_OVERFLOW })
         val lumiRecAlerts = RecursionLinterEngine.auditRecursionAlerts(project, AuditRuntimeProfile.LUMIVERSE)
         assertTrue("Lumiverse profile should offer <wi-exclude> for high fan-out hubs", lumiRecAlerts.any { it.quickFixAction == "WI_EXCLUDE" })
 

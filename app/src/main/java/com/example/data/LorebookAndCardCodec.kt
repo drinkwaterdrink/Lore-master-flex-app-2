@@ -107,9 +107,6 @@ object LorebookAndCardCodec {
                     }
                 }
             }
-            if (entry.classifyType() == EntryTemplateType.CHARACTER && entry.estimateTokens() > 320) {
-                warnings.add("'$label' is an oversized NPC entry (~${entry.estimateTokens()} tokens). Consider the 3-Part Split (Identity ~50t, Presence ~200t, Secrets).")
-            }
             if (entry.group.isNotBlank() && entry.groupOverride && entry.order <= 0) {
                 warnings.add("'$label' uses Group Override without an explicit priority Order.")
             }

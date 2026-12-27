@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.13]
+
+### Fixed
+- Shared title paths, shared keys and matching introductions no longer generate merge/delete prompts. Identical text is grouped for manual review.
+- Position 1 no longer classifies entries as characters. Size advice includes the configured budget. Length alone no longer proposes excluding greetings.
+- Deep Audit omits the starter template's sample hard rules from imported worlds.
+
+### Added
+- Runtime-specific audit guide and editable reviewer instructions. Multi-request review of full eligible entries, targeted cross-batch comparisons, coverage reporting and retry for incomplete batches.
+- Ask AI for advisory entries and test opening greetings locally. AI findings require matching source quotes and are advisory only.
+
 ## [1.0.12]
 
 ### Fixed

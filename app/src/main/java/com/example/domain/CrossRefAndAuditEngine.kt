@@ -761,19 +761,21 @@ object CrossRefAndAuditEngine {
 
             // Heavy single-trigger entry (> 500 tokens) — strictly ADVISORY, never wipes prose!
             if (tokenEstimate > 500) {
-                val isNpc = detectedType == EntryTemplateType.CHARACTER
+                val explicitCharacter = entry.comment.trimStart().substringBefore("]").lowercase() in
+                    setOf("[npc", "[character", "[char") && "]" in entry.comment
+                val budget = project.lorebook.tokenBudget
+                val share = if (budget > 0) {
+                    java.lang.String.format(java.util.Locale.ROOT, "%.1f%% of the %,d-token book budget", tokenEstimate * 100.0 / budget, budget)
+                } else "no fixed book budget"
+                val mode = if (entry.constant) "Constant" else "Conditional"
                 issues.add(
                     CanonIssue(
-                        severity = IssueSeverity.MAJOR,
-                        category = if (isNpc) IssueCategory.OVERSIZED_NPC else IssueCategory.HEAVY_ENTRY,
+                        severity = IssueSeverity.MINOR,
+                        category = if (explicitCharacter) IssueCategory.OVERSIZED_NPC else IssueCategory.HEAVY_ENTRY,
                         targetTitle = title,
                         entryUid = entry.uid,
-                        description = "Heavy single-trigger entry (~${tokenEstimate}t). In SillyTavern/Lumiverse, atomic entries (~100–300t) prevent a passing mention from consuming a huge chunk of your turn budget.",
-                        proposedFixSummary = if (isNpc) {
-                            "Open in Codex to trim or manually split into Identity / Active Presence / Secrets."
-                        } else {
-                            "Open in Codex to break this entry into focused, atomic sub-entries."
-                        },
+                        description = "$mode · about $tokenEstimate tokens when included ($share). Actual cost depends on the host and tokenizer.",
+                        proposedFixSummary = "Keep related details together. Test for unwanted activations before splitting sections that need different triggers.",
                         autoFixAction = "ADVISORY_ONLY",
                         impactTier = AuditImpactTier.MEDIUM,
                         subgroup = AuditSubgroup.TOKEN_BUDGET,
@@ -857,29 +859,6 @@ object CrossRefAndAuditEngine {
                         impactTier = AuditImpactTier.MEDIUM,
                         subgroup = AuditSubgroup.TIMING_PLACEMENT,
                         fixSafety = AuditFixSafety.SAFE_SETTING
-                    )
-                )
-            }
-
-            // Lumiverse-Only Greeting Protection
-            if (options.profile == AuditRuntimeProfile.LUMIVERSE &&
-                tokenEstimate > 220 &&
-                !entry.excludeGreeting &&
-                !entry.constant
-            ) {
-                issues.add(
-                    CanonIssue(
-                        severity = IssueSeverity.MINOR,
-                        category = IssueCategory.GREETING_OVERFLOW,
-                        targetTitle = title,
-                        entryUid = entry.uid,
-                        description = "Heavy entry (~${tokenEstimate}t) without Lumiverse 'excludeGreeting' can trigger on Turn 0 greeting text.",
-                        proposedFixSummary = "Enable excludeGreeting = true.",
-                        autoFixAction = "ENABLE_EXCLUDE_GREETING",
-                        impactTier = AuditImpactTier.MEDIUM,
-                        subgroup = AuditSubgroup.TIMING_PLACEMENT,
-                        fixSafety = AuditFixSafety.SAFE_SETTING,
-                        runtimeScope = AuditRuntimeProfile.LUMIVERSE
                     )
                 )
             }
@@ -1426,13 +1405,13 @@ object CrossRefAndAuditEngine {
                 "Scanning > 10 messages per entry pulls old, finished plotlines back into context and increases processing overhead. Optimal global scan depth is 2–6 messages."
 
             IssueCategory.HEAVY_ENTRY, IssueCategory.OVERSIZED_NPC ->
-                "SillyTavern best practice favors atomic ~100–300 token entries so passing mentions don't consume half your World Info budget. This is advisory only—open Codex to trim or split on your own terms."
+                "Length alone does not establish a problem. Check how often the entry appears and what else fits."
 
             IssueCategory.CONTRADICTION ->
                 "Conflicting facts across entries confuse the LLM into hallucinating inconsistent canon. Review the proposed reconciliation carefully before applying."
 
             IssueCategory.REDUNDANT_ENTRY, IssueCategory.DUPLICATE_ENTRY ->
-                "Duplicate entries covering the same subject fire together and waste double tokens. Review the diff to merge unique details or remove the redundant entry."
+                "Identical text can serve different triggers, states or viewpoints. Compare activation conditions before changing either entry."
 
             IssueCategory.MISCATEGORIZED_TAG ->
                 "This entry's bracketed title tag doesn't match its actual subject (for example, a Location or Artifact tagged as [NPC]). Updating the title keeps your Codex organized without altering Inclusion Groups."

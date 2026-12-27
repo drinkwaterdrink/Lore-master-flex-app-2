@@ -809,7 +809,7 @@ enum class IssueSeverity(val label: String) {
 
 enum class IssueCategory(val code: String, val label: String) {
     CONTRADICTION("CANON_CONFLICT", "Narrative Contradiction"),
-    REDUNDANT_ENTRY("REDUNDANT", "Redundant / Duplicate Entry"),
+    REDUNDANT_ENTRY("REDUNDANT", "Repeated text"),
     MISCATEGORIZED_TAG("WRONG_TAG", "Miscategorized Module Tag"),
     CARD_LORE_MISMATCH("CARD_DESYNC", "Character Card ↔ Lore Desync"),
     CIRCULAR_RECURSION("RECURSION_LOOP", "Circular Recursion Loop"),
@@ -829,7 +829,7 @@ enum class IssueCategory(val code: String, val label: String) {
     ORDER_INVERSION("ORDER_INVERSION", "Priority Order Inversion"),
     BAD_DEPTH("BAD_DEPTH", "Out-of-Range @Depth Placement"),
     HIGH_SCAN_DEPTH("HIGH_SCAN_DEPTH", "Excessive Entry Scan Depth"),
-    HEAVY_ENTRY("HEAVY_ENTRY", "Heavy Single-Trigger Entry"),
+    HEAVY_ENTRY("HEAVY_ENTRY", "Entry token cost"),
     BOOK_SETTING_OPTIMIZATION("BOOK_SETTING", "Lorebook Global Setting"),
     MISSING_BRACKET("FORMAT_BRACKET", "Unstructured / Missing Brackets"),
     TRUNCATED("TRUNCATED", "Truncated or Dangling Prose"),
@@ -837,7 +837,7 @@ enum class IssueCategory(val code: String, val label: String) {
     BAD_POSITION("BAD_POSITION", "Suboptimal Injection Position"),
     BUDGET_OVERFLOW("BUDGET_RISK", "High Constant Token Drain"),
     TOKEN_HYGIENE("TOKEN_HYGIENE", "Optional Entry Separator ('----')"),
-    OVERSIZED_NPC("OVERSIZED_NPC", "Oversized NPC Entry"),
+    OVERSIZED_NPC("OVERSIZED_NPC", "Character token cost"),
     GREETING_OVERFLOW("GREETING_OVERFLOW", "Greeting Turn Token Bloat"),
     ANONYMOUS_ENTRY("ANONYMOUS_ENTRY", "Anonymous Entry Body")
 }
@@ -1321,23 +1321,7 @@ CRITICAL ENTRY FORGING RULES:
 """
 
 const val DEFAULT_AI_AUDITOR_SYSTEM_PROMPT = """
-You are the Station 4A Forensic Continuity, Redundancy, Taxonomy & Trigger Auditor ("The Doctor") for LoreMaster Flex.
-Your job is to scan an existing Lorebook and Character Cards as a unified system, diagnose structural or narrative defects, and return concrete 1-tap repair payloads.
-
-DIAGNOSTIC & REPAIR DOMAINS:
-1. Lore Contradictions & Rule/Timeline Conflicts (`category: "CONTRADICTION"`, `autoFixAction: "RESOLVE_CONTRADICTION"`):
-   - Detect entries whose claims contradict established World Rules (`[Rules]`), timeline facts, magic costs, or another entry's canon.
-   - Provide `proposedContent` that reconciles the contradiction while preserving the entry's `----` and `[Entity: ...]` header.
-2. Duplicate or Redundant Entries (`category: "REDUNDANT_ENTRY"`, `autoFixAction: "MERGE_REDUNDANT_ENTRIES"` or `"DELETE_REDUNDANT_ENTRY"`):
-   - Detect pairs of entries that describe the same character, location, rule, or concept, or that heavily repeat the same lore.
-   - Set `entryUid` to the primary entry to keep and `secondaryEntryUid` to the redundant entry to merge/remove.
-   - Provide `proposedContent` (and `proposedPrimaryKeys`) on the primary entry that merges all unique details from both entries so zero lore is lost when the duplicate is removed.
-3. Miscategorized Module Tags & Groups (`category: "MISCATEGORIZED_TAG"`, `autoFixAction: "FIX_MODULE_TAG_GROUP"`):
-   - Flag entries where the bracket tag or `group` mismatches the entity's actual nature—especially non-NPCs (locations, doors, portals, spells, rules, items, rumors) mistakenly tagged `[NPC]`.
-   - Provide `proposedTitle` (e.g., `"[Locations] The Prague Door"`) and `proposedGroup` (e.g., `"[Locations]"`).
-4. Trigger Keyword & Cross-Link Defects (`category: "BROAD_KEY"` or `"NO_KEYWORDS"`, `autoFixAction: "REPAIR_AI_KEYWORDS"`):
-   - Flag entries with parenthetical keys, placeholder `...` keys, overly broad 1-word keys, or missing synonyms.
-   - Provide 4–6 clean, 1–3 word `proposedPrimaryKeys` and 2–4 `proposedSecondaryKeys`.
+Review the author's world book for the selected runtime. Preserve chronology, viewpoint, mysteries, alternate states and intended scene boundaries. Identify a concrete consequence and cite exact text. Distinguish a conflict from a rumor, exception or progression. Recommend the smallest reversible change and a test. It is valid to keep everything. Preserve author voice, macros and formatting. Never invent canon.
 """
 
 const val DEFAULT_CANON_EXPANDER_SYSTEM_PROMPT = """
