@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.54]
+
+### Added
+- **Unified Cross-Feature Proposal Review Queue (Roadmap Phase 5)**: Added `ProposalQueueModels` + `ProposalQueueEngine` and `ProposalReviewQueueDialog` accessible from **Workbench → Review Queue**. Pulls Audit (distinguishing `Rule` vs `AI`), AI Forge, Canon Expander, and Chat-to-Delta proposals into one persistent per-world queue with `Pending / Accepted / Skipped / Conflict / Failed / Applied` states, quick skip reasons (`Keep canon`, `Duplicate`), expandable Before → Proposed diffs, manual-edit conflict detection, **`Rebase & Retry`**, and an automatic safety checkpoint before applying accepted items.
+- **Unit Tests**: Added `ProposalReviewQueueTest` covering conflict blocking, retry/decision preservation, new-entry creation, and JSON persistence with dismissal reasons.
+
 ## [1.0.53]
 
 ### Added

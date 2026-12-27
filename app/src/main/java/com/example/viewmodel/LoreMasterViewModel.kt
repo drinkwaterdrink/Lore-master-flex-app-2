@@ -128,6 +128,10 @@ import com.example.model.DeltaUpdateType
 import com.example.model.ExportHistoryRecord
 import com.example.model.ImportConflictStrategy
 import com.example.model.PendingSmartImportPreview
+import com.example.model.ProposalQueueEngine
+import com.example.model.ProposalQueueStatus
+import com.example.model.ProposalSource
+import com.example.model.QueuedProposalItem
 import com.example.model.SmartImportEngine
 import com.example.model.TimelineConflictState
 import com.example.model.TimelineEventKind
@@ -310,6 +314,7 @@ data class LoreMasterUiState(
     val worldCheckpoints: List<WorldCheckpoint> = emptyList(),
     val pendingSmartImport: PendingSmartImportPreview? = null,
     val exportHistory: List<ExportHistoryRecord> = emptyList(),
+    val proposalQueue: List<QueuedProposalItem> = emptyList(),
     // Test Lab saved regression tests & Prompt Inspector
     val simulatorSeed: Long = 0L,
     val savedActivationTests: List<SavedActivationTestCase> = emptyList(),
@@ -1787,6 +1792,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 prefs.edit().remove("saved_activation_tests_$projectId").apply()
                 prefs.edit().remove("saved_codex_searches_$projectId").apply()
                 prefs.edit().remove("export_history_$projectId").apply()
+                prefs.edit().remove("proposal_queue_$projectId").apply()
                 undoStack.removeAll { it.id == projectId }
                 redoStack.removeAll { it.id == projectId }
                 val hasBackup = saveCoordinator.loadPendingEmergencySnapshots().isNotEmpty()
@@ -2348,6 +2354,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     worldCheckpoints = emptyList(),
                     pendingSmartImport = null,
                     exportHistory = emptyList(),
+                    proposalQueue = emptyList(),
                     savedActivationTests = emptyList(),
                     activationTestResults = emptyMap(),
                     inspectedPromptTrace = null,
@@ -2370,10 +2377,14 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val storedExports = prefs.getString("export_history_$worldId", null)
             ?.let { ExportHistoryRecord.deserializeListFromJson(it) }
             .orEmpty()
+        val storedQueue = prefs.getString("proposal_queue_$worldId", null)
+            ?.let { ProposalQueueEngine.deserializeListFromJson(it) }
+            .orEmpty()
         _uiState.update {
             it.copy(
                 pendingSmartImport = null,
                 exportHistory = storedExports,
+                proposalQueue = storedQueue,
                 savedActivationTests = storedTests,
                 activationTestResults = emptyMap(),
                 inspectedPromptTrace = null,
@@ -2596,6 +2607,202 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 )
             )
         }
+    }
+
+    private fun persistProposalQueue(worldId: String, items: List<QueuedProposalItem>) {
+        val capped = items.take(60)
+        prefs.edit().putString("proposal_queue_$worldId", ProposalQueueEngine.serializeListToJson(capped)).apply()
+        _uiState.update { state ->
+            if (state.activeProject?.id == worldId) state.copy(proposalQueue = capped) else state
+        }
+    }
+
+    fun syncActiveProposalsIntoQueue() {
+        val state = _uiState.value
+        val active = state.activeProject ?: return
+        val existingKeys = state.proposalQueue
+            .map { Triple(it.source, it.title, it.targetEntryUid) }
+            .toMutableSet()
+        val additions = mutableListOf<QueuedProposalItem>()
+        fun tryAdd(item: QueuedProposalItem) {
+            val key = Triple(item.source, item.title, item.targetEntryUid)
+            if (existingKeys.add(key)) additions.add(item)
+        }
+
+        state.deltaProposals.filterNot { it.isApplied }.forEach { delta ->
+            val currentBody = delta.targetEntryUid?.let { uid -> active.lorebook.entries.find { it.uid == uid }?.content }.orEmpty()
+            tryAdd(
+                QueuedProposalItem(
+                    worldId = active.id,
+                    source = ProposalSource.CHAT_DELTA,
+                    title = delta.targetEntryTitle,
+                    summary = delta.changeSummary,
+                    targetEntryUid = delta.targetEntryUid,
+                    targetEntryTitle = delta.targetEntryTitle,
+                    beforeText = currentBody,
+                    afterText = delta.proposedFullContent,
+                    proposedKeys = delta.proposedKeys,
+                    baseRevision = active.revision
+                )
+            )
+        }
+        state.canonProfile?.suggestions.orEmpty().forEach { sug ->
+            if (sug.draftContent.isNotBlank()) {
+                tryAdd(
+                    QueuedProposalItem(
+                        worldId = active.id,
+                        source = ProposalSource.CANON_EXPANDER,
+                        title = sug.title,
+                        summary = sug.rationale,
+                        targetEntryTitle = sug.title,
+                        afterText = sug.draftContent,
+                        proposedKeys = sug.primaryKeys,
+                        baseRevision = active.revision
+                    )
+                )
+            }
+        }
+        active.activeBlueprint?.plannedEntries.orEmpty()
+            .filter { it.isForged && it.forgedContent.isNotBlank() }
+            .forEach { plan ->
+                tryAdd(
+                    QueuedProposalItem(
+                        worldId = active.id,
+                        source = ProposalSource.FORGE,
+                        title = plan.title,
+                        summary = plan.briefDirective.take(140),
+                        targetEntryTitle = plan.title,
+                        afterText = plan.forgedContent,
+                        proposedKeys = plan.primaryKeys,
+                        baseRevision = active.revision
+                    )
+                )
+            }
+        state.auditReport?.takeIf { it.project.id == active.id }?.issues.orEmpty()
+            .filter { it.stableDismissKey !in state.dismissedAuditKeys }
+            .take(15)
+            .forEach { issue ->
+                val currentBody = issue.entryUid?.let { uid -> active.lorebook.entries.find { it.uid == uid }?.content }.orEmpty()
+                tryAdd(
+                    QueuedProposalItem(
+                        worldId = active.id,
+                        source = if (issue.isAiDetected) ProposalSource.AUDIT_AI else ProposalSource.AUDIT_DETERMINISTIC,
+                        title = issue.targetTitle,
+                        summary = issue.proposedFixSummary,
+                        targetEntryUid = issue.entryUid,
+                        targetEntryTitle = issue.targetTitle,
+                        beforeText = currentBody,
+                        baseRevision = active.revision
+                    )
+                )
+            }
+
+        if (additions.isEmpty()) {
+            _uiState.update { it.copy(statusBannerMessage = "Review queue is already up to date.") }
+            return
+        }
+        persistProposalQueue(active.id, additions + state.proposalQueue)
+        _uiState.update { it.copy(statusBannerMessage = "Added ${additions.size} proposal(s) to Review Queue.") }
+    }
+
+    fun setProposalQueueItemStatus(itemId: String, status: ProposalQueueStatus, dismissalReason: String = "") {
+        val active = _uiState.value.activeProject ?: return
+        val now = System.currentTimeMillis()
+        val updated = _uiState.value.proposalQueue.map { item ->
+            if (item.id == itemId) {
+                item.copy(status = status, dismissalReason = dismissalReason, updatedAt = now)
+            } else item
+        }
+        persistProposalQueue(active.id, updated)
+    }
+
+    fun rebaseConflictedQueueItem(itemId: String) {
+        val active = _uiState.value.activeProject ?: return
+        val now = System.currentTimeMillis()
+        val updated = _uiState.value.proposalQueue.map { item ->
+            if (item.id == itemId) {
+                val latestBody = item.targetEntryUid?.let { uid -> active.lorebook.entries.find { it.uid == uid }?.content }.orEmpty()
+                item.copy(
+                    beforeText = latestBody,
+                    baseRevision = active.revision,
+                    status = ProposalQueueStatus.PENDING,
+                    errorDetail = "",
+                    updatedAt = now
+                )
+            } else item
+        }
+        persistProposalQueue(active.id, updated)
+    }
+
+    fun applyAcceptedQueuedProposals() {
+        val active = _uiState.value.activeProject ?: return
+        val queue = _uiState.value.proposalQueue
+        val acceptedCount = queue.count { it.status == ProposalQueueStatus.ACCEPTED }
+        if (acceptedCount == 0) return
+
+        viewModelScope.launch {
+            val safetyJson = withContext(Dispatchers.Default) {
+                LorebookAndCardCodec.serializeProject(active)
+            }
+            val safetyCp = WorldCheckpoint(
+                worldId = active.id,
+                label = "Auto before batch review ($acceptedCount items)",
+                origin = "AUTO_BEFORE_RESTORE",
+                revision = active.revision,
+                entryCount = active.lorebook.entries.size,
+                cardCount = active.characterCards.size,
+                timelineCount = active.timelineEvents.size,
+                snapshotJson = safetyJson
+            )
+            val updatedCheckpoints = withContext(Dispatchers.IO) {
+                worldCheckpointStore.saveCheckpoint(safetyCp)
+            }
+            val (nextProject, nextQueue) = ProposalQueueEngine.applyAcceptedItems(active, queue)
+            val appliedNow = nextQueue.count {
+                it.status == ProposalQueueStatus.APPLIED &&
+                    queue.find { q -> q.id == it.id }?.status == ProposalQueueStatus.ACCEPTED
+            }
+            val blockedNow = nextQueue.count {
+                (it.status == ProposalQueueStatus.CONFLICT || it.status == ProposalQueueStatus.FAILED) &&
+                    queue.find { q -> q.id == it.id }?.status == ProposalQueueStatus.ACCEPTED
+            }
+            persistProposalQueue(active.id, nextQueue)
+            val baseRev = active.revision
+            if (appliedNow > 0) {
+                commitProjectMutation(
+                    nextProject,
+                    "Applied $appliedNow queued proposal(s)" + if (blockedNow > 0) " ($blockedNow conflicted/failed)" else "",
+                    immediatePersist = true
+                )
+                recordReviewReceipt(
+                    ProjectReviewReceipt(
+                        worldId = active.id,
+                        origin = ReviewOrigin.ARCHITECT,
+                        outcome = if (blockedNow == 0) ReviewOutcome.APPLIED else ReviewOutcome.CONFLICT,
+                        summary = "Batch review applied $appliedNow item(s), $blockedNow blocked",
+                        targetIds = listOf(safetyCp.id),
+                        baseRevision = baseRev,
+                        resultRevision = baseRev + 1,
+                        itemCount = appliedNow
+                    )
+                )
+            } else {
+                _uiState.update {
+                    it.copy(errorBannerMessage = "$blockedNow proposal(s) could not be applied due to conflicts or missing text.")
+                }
+            }
+            _uiState.update { state ->
+                if (state.activeProject?.id == active.id) state.copy(worldCheckpoints = updatedCheckpoints) else state
+            }
+        }
+    }
+
+    fun clearFinishedQueueItems() {
+        val active = _uiState.value.activeProject ?: return
+        val remaining = _uiState.value.proposalQueue.filterNot {
+            it.status == ProposalQueueStatus.APPLIED || it.status == ProposalQueueStatus.SKIPPED
+        }
+        persistProposalQueue(active.id, remaining)
     }
 
     fun deleteWorldCheckpoint(checkpointId: String) {
@@ -7549,6 +7756,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 deltaProposals = proposals,
                                 statusBannerMessage = "Extracted ${proposals.size} Lorebook Delta Update(s) from Chat Log!"
                             )
+                        }
+                        if (proposals.isNotEmpty()) {
+                            syncActiveProposalsIntoQueue()
                         }
                         recordAiActionInArchitectHistory(
                             projectId = active.id,

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.ProjectReviewBase
 import com.example.ui.components.InstrumentActionButton
 import com.example.ui.components.InstrumentSurfaceCard
+import com.example.ui.components.ProposalReviewQueueDialog
 import com.example.ui.components.WorldHistoryDialog
 import com.example.ui.theme.InstrumentTypeScale
 import com.example.ui.theme.LoreMasterThemeTokens
@@ -102,6 +103,7 @@ fun DeskScreen(
 
     var showEditMetaModal by remember { mutableStateOf(false) }
     var showWorldHistoryDialog by remember { mutableStateOf(false) }
+    var showReviewQueueDialog by remember { mutableStateOf(false) }
 
     val billboardShape = RoundedCornerShape(
         topStart = 12.dp,
@@ -715,7 +717,71 @@ fun DeskScreen(
             }
         }
 
-        // 7. `WORLD HISTORY` Durable Checkpoints Card
+        // 7. `REVIEW QUEUE` Unified Proposal Queue Card
+        item {
+            PrototypeSectionCut(label = "REVIEW QUEUE")
+            val pendingQ = uiState.proposalQueue.count { it.status == com.example.model.ProposalQueueStatus.PENDING }
+            val acceptedQ = uiState.proposalQueue.count { it.status == com.example.model.ProposalQueueStatus.ACCEPTED }
+            val conflictQ = uiState.proposalQueue.count {
+                it.status == com.example.model.ProposalQueueStatus.CONFLICT || it.status == com.example.model.ProposalQueueStatus.FAILED
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(palette.surface1)
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(13.dp))
+                    .clickable {
+                        if (uiState.proposalQueue.isEmpty()) viewModel.syncActiveProposalsIntoQueue()
+                        showReviewQueueDialog = true
+                    }
+                    .padding(15.dp)
+                    .testTag("desk_review_queue_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (conflictQ > 0) palette.dangerSoft else palette.accentCopperSoft)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (conflictQ > 0) "$conflictQ CONFLICTS" else "BATCH REVIEW",
+                            style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                            color = if (conflictQ > 0) palette.semanticDanger else palette.accentCopper
+                        )
+                    }
+                    Text(
+                        text = "$pendingQ PENDING · $acceptedQ READY",
+                        style = InstrumentTypeScale.MonoBadge.copy(fontSize = 10.sp),
+                        color = palette.textMuted
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Unified Proposal Review Queue",
+                    style = InstrumentTypeScale.SectionTitle.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp
+                    ),
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Review Audit, Forge, Canon Expander, and Chat-to-Delta proposals side by side with conflict guards.",
+                    style = InstrumentTypeScale.CaptionLabel.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    color = palette.textSecondary
+                )
+            }
+        }
+
+        // 8. `WORLD HISTORY` Durable Checkpoints Card
         item {
             PrototypeSectionCut(label = "WORLD HISTORY")
 
@@ -793,6 +859,18 @@ fun DeskScreen(
             onRestoreAsCopy = { id -> viewModel.restoreWorldCheckpointAsCopy(id) },
             onRestoreSingleEntry = { cpId, uid -> viewModel.restoreSingleEntryFromCheckpoint(cpId, uid) },
             onDeleteCheckpoint = { id -> viewModel.deleteWorldCheckpoint(id) }
+        )
+    }
+
+    if (showReviewQueueDialog) {
+        ProposalReviewQueueDialog(
+            items = uiState.proposalQueue,
+            onDismiss = { showReviewQueueDialog = false },
+            onSync = viewModel::syncActiveProposalsIntoQueue,
+            onSetStatus = viewModel::setProposalQueueItemStatus,
+            onRebaseConflict = viewModel::rebaseConflictedQueueItem,
+            onApplyAccepted = viewModel::applyAcceptedQueuedProposals,
+            onClearFinished = viewModel::clearFinishedQueueItems
         )
     }
 
