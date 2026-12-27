@@ -38,7 +38,16 @@ jobs:
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" 'platforms;android-36.1' 'build-tools;36.0.0'
       - name: Run Android unit tests and lint
-        run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug
+        shell: bash
+        run: |
+          if ! bash ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain 2>&1 | tee android-checks.log; then
+            { grep -E '^e: |^.+\.kt:[0-9]+: Error:| FAILED$|^> |^\* What went wrong:' android-checks.log || true; } |
+              head -n 15 |
+              while IFS= read -r diagnostic; do
+                printf '::error title=Android checks::%s\n' "${diagnostic//'%'/'%25'}"
+              done
+            exit 1
+          fi
       - name: Restore the original CI signing key
         uses: actions/cache/restore@v4
         with:

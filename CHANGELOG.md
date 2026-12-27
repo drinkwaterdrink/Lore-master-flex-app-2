@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.17]
+
+### Changed
+- Surface Android check failures in GitHub Actions annotations so failed staging builds can be diagnosed from the check summary.
+
 ## [1.0.16]
 
 ### Fixed
