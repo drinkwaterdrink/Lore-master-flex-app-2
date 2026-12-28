@@ -3,6 +3,7 @@ package com.example.ai
 import android.util.Log
 import com.example.model.AiProviderType
 import com.example.model.ArchitectActionType
+import com.example.model.ArchitectContextScope
 import com.example.model.ArchitectMessage
 import com.example.model.ArchitectPrefillPlacement
 import com.example.model.ArchitectPromptSettings
