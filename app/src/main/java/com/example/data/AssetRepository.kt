@@ -58,14 +58,6 @@ class AssetRepository(private val context: Context) {
         return storeAsset(bytes).contentHash
     }
 
-    companion object {
-        private val SHA256_HEX = Regex("^[a-fA-F0-9]{64}$")
-
-        fun isValidContentHash(contentHash: String): Boolean {
-            return SHA256_HEX.matches(contentHash.trim())
-        }
-    }
-
     fun loadAssetBytes(contentHash: String): ByteArray? {
         val cleanHash = contentHash.trim()
         if (!isValidContentHash(cleanHash)) return null
@@ -96,6 +88,12 @@ class AssetRepository(private val context: Context) {
     }
 
     companion object {
+        private val SHA256_HEX = Regex("^[a-fA-F0-9]{64}$")
+
+        fun isValidContentHash(contentHash: String): Boolean {
+            return SHA256_HEX.matches(contentHash.trim())
+        }
+
         fun computeSha256(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val hashBytes = digest.digest(bytes)
