@@ -87,4 +87,53 @@ class ArchitectContextTest {
         assertTrue(defaults.keepScreenAwakeDuringAi)
         assertTrue(defaults.customQuickPrompts.isEmpty())
     }
+
+    @Test
+    fun buildArchitectScopedContextRespectsScopeAndUsesEnabledGenerators() {
+        val worldWithGen = world.copy(
+            forgeConfig = world.forgeConfig.copy(
+                enabledProcedural = setOf(com.example.model.ProceduralSystemType.WEATHER),
+                enabledGenerators = setOf(com.example.model.ProceduralSystemType.RUMORS)
+            )
+        )
+        val idxCtx = com.example.ai.GeminiLoreService.buildArchitectScopedContext(
+            worldWithGen, entryA, card, ArchitectContextScope.WORLD_INDEX, listOf(entryB)
+        )
+        assertFalse(idxCtx.contains("No ship sails after dusk."))
+        assertFalse(idxCtx.contains("Knows every reef."))
+        assertTrue(idxCtx.contains("RUMORS"))
+        assertFalse(idxCtx.contains("Procedural Systems: WEATHER"))
+
+        val entryCtx = com.example.ai.GeminiLoreService.buildArchitectScopedContext(
+            worldWithGen, entryA, card, ArchitectContextScope.CURRENT_ENTRY, listOf(entryB)
+        )
+        assertTrue(entryCtx.contains("No ship sails after dusk."))
+        assertFalse(entryCtx.contains("Knows every reef."))
+
+        val cardCtx = com.example.ai.GeminiLoreService.buildArchitectScopedContext(
+            worldWithGen, entryA, card, ArchitectContextScope.CURRENT_CARD, listOf(entryB)
+        )
+        assertFalse(cardCtx.contains("No ship sails after dusk."))
+        assertTrue(cardCtx.contains("Knows every reef."))
+
+        val selCtx = com.example.ai.GeminiLoreService.buildArchitectScopedContext(
+            worldWithGen, entryA, card, ArchitectContextScope.SELECTED_ENTRIES, listOf(entryB)
+        )
+        assertFalse(selCtx.contains("No ship sails after dusk."))
+        assertTrue(selCtx.contains("The tower rings at midnight."))
+    }
+
+    @Test
+    fun httpRetryHelpersClassifyTransientCodesAndParseRetryAfter() {
+        assertTrue(com.example.ai.GeminiLoreService.shouldRetryHttpCode(429))
+        assertTrue(com.example.ai.GeminiLoreService.shouldRetryHttpCode(502))
+        assertTrue(com.example.ai.GeminiLoreService.shouldRetryHttpCode(503))
+        assertTrue(com.example.ai.GeminiLoreService.shouldRetryHttpCode(504))
+        assertFalse(com.example.ai.GeminiLoreService.shouldRetryHttpCode(400))
+        assertFalse(com.example.ai.GeminiLoreService.shouldRetryHttpCode(401))
+        assertFalse(com.example.ai.GeminiLoreService.shouldRetryHttpCode(404))
+        assertTrue(com.example.ai.GeminiLoreService.parseRetryAfterMs("3") == 3_000L)
+        assertTrue(com.example.ai.GeminiLoreService.parseRetryAfterMs("999") == 15_000L)
+        assertTrue(com.example.ai.GeminiLoreService.parseRetryAfterMs("bad") == null)
+    }
 }

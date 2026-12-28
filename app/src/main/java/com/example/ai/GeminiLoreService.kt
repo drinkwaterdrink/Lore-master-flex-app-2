@@ -605,28 +605,34 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         val reasoningBuilder = StringBuilder()
         val rawNonSseLines = StringBuilder()
 
-        runCatching {
+        val backoffsMs = longArrayOf(1_000L, 4_000L)
+        for (attempt in 0..backoffsMs.size) {
+            coroutineContext.ensureActive()
             val url = URL(endpoint)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 30_000
-                readTimeout = 0 // No forced read timeout; cancellable by user
+                connectTimeout = 15_000
+                readTimeout = 120_000
                 doOutput = true
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
-
-            try {
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload.toString())
-                    writer.flush()
-                }
-                val status = conn.responseCode
-                if (status !in 200..299) {
-                    val errBody = runCatching {
-                        conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                    }.getOrDefault("")
-                    throw IllegalStateException("${profile.providerType.label} HTTP $status: ${errBody.take(260)}")
-                }
+            var retryDelayMs: Long? = null
+            val attemptResult = runCatching {
+                try {
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                        writer.write(payload.toString())
+                        writer.flush()
+                    }
+                    val status = conn.responseCode
+                    if (status !in 200..299) {
+                        val errBody = runCatching {
+                            conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                        }.getOrDefault("")
+                        if (shouldRetryHttpCode(status) && attempt < backoffsMs.size) {
+                            retryDelayMs = parseRetryAfterMs(conn.getHeaderField("Retry-After")) ?: backoffsMs[attempt]
+                        }
+                        throw IllegalStateException("${profile.providerType.label} HTTP $status: ${errBody.take(260)}")
+                    }
 
                 val contentType = conn.contentType.orEmpty()
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
@@ -702,12 +708,21 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                         parseNonStreamOpenAiResponse(body, contentBuilder, reasoningBuilder)
                     }
                 }
-            } finally {
-                runCatching { conn.disconnect() }
+                } finally {
+                    runCatching { conn.disconnect() }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Streaming BYOK attempt encountered issue (${err.message}), retrying non-stream...")
             }
-        }.onFailure { err ->
-            if (err is CancellationException) throw err
-            Log.w(TAG, "Streaming BYOK attempt encountered issue (${err.message}), retrying non-stream...")
+            if (attemptResult.isSuccess) break
+            val waitMs = retryDelayMs
+            if (waitMs != null && contentBuilder.isEmpty()) {
+                appendReasoningStep("Provider temporarily unavailable — retrying (attempt ${attempt + 1}/${backoffsMs.size})...")
+                kotlinx.coroutines.delay(waitMs)
+            } else {
+                break
+            }
         }
 
         if (contentBuilder.isEmpty() && rawNonSseLines.isNotEmpty()) {
@@ -797,33 +812,55 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         }
     }
 
-    private fun postJsonHttp(
+    internal fun shouldRetryHttpCode(code: Int): Boolean =
+        code == 429 || code == 502 || code == 503 || code == 504
+
+    internal fun parseRetryAfterMs(headerValue: String?): Long? {
+        val seconds = headerValue?.trim()?.toLongOrNull() ?: return null
+        if (seconds <= 0L) return null
+        return (seconds * 1_000L).coerceIn(500L, 15_000L)
+    }
+
+    private suspend fun postJsonHttp(
         endpoint: String,
         bodyJson: String,
         headers: Map<String, String>
     ): String {
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 30_000
-            readTimeout = 0 // User-cancellable without artificial timeout
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        try {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
-                it.write(bodyJson)
-                it.flush()
+        val backoffsMs = longArrayOf(1_000L, 4_000L)
+        var lastError: Throwable? = null
+        for (attempt in 0..backoffsMs.size) {
+            coroutineContext.ensureActive()
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 120_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val err = runCatching { conn.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
-                throw IllegalStateException("HTTP $code: ${err.take(240)}")
+            try {
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                    it.write(bodyJson)
+                    it.flush()
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = runCatching { conn.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
+                    if (shouldRetryHttpCode(code) && attempt < backoffsMs.size) {
+                        val waitMs = parseRetryAfterMs(conn.getHeaderField("Retry-After")) ?: backoffsMs[attempt]
+                        appendReasoningStep("Provider returned HTTP $code — retrying (attempt ${attempt + 1}/${backoffsMs.size})...")
+                        lastError = IllegalStateException("HTTP $code: ${err.take(240)}")
+                        kotlinx.coroutines.delay(waitMs)
+                        continue
+                    }
+                    throw IllegalStateException("HTTP $code: ${err.take(240)}")
+                }
+                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                runCatching { conn.disconnect() }
             }
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            runCatching { conn.disconnect() }
         }
+        throw lastError ?: IllegalStateException("HTTP request failed after retries")
     }
 
     /**
@@ -1568,13 +1605,117 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
      * with full power to edit any field of any Character Card (alternateGreetings, firstMes, description,
      * personality, scenario, mesExample, systemPrompt, tags) or any Lorebook Entry.
      */
+    internal fun buildArchitectScopedContext(
+        project: UniverseProject,
+        activeEntry: STEntry?,
+        targetCard: CharacterCardV2?,
+        scope: ArchitectContextScope,
+        selectedEntries: List<STEntry>
+    ): String {
+        val includeEntryBody = scope == ArchitectContextScope.CURRENT_ENTRY || scope == ArchitectContextScope.SELECTED_ENTRIES
+        val includeCardBody = scope == ArchitectContextScope.CURRENT_CARD
+        val focusedEntries = when (scope) {
+            ArchitectContextScope.SELECTED_ENTRIES -> selectedEntries.ifEmpty { listOfNotNull(activeEntry) }
+            ArchitectContextScope.CURRENT_ENTRY -> listOfNotNull(activeEntry)
+            else -> emptyList()
+        }
+        val entrySummary = project.lorebook.entries.joinToString("\n") {
+            "- [UID #${it.uid} | ${it.detectCategoryTag().code} | folder='${it.resolvedLumiverseFolder()}' | pos=${it.position} | ord=${it.order} | const=${it.constant} | group='${it.group}' (override=${it.groupOverride}, weight=${it.groupWeight}) | prob=${it.probability}% | sticky=${it.sticky} | cd=${it.cooldown}] ${it.comment} (keys: ${it.key.joinToString(", ")}${if (it.keysecondary.isNotEmpty()) " | secKeys(logic=${it.selectiveLogic}): ${it.keysecondary.joinToString(", ")}" else ""})"
+        }
+        val cardSummary = project.characterCards.joinToString("\n") {
+            "- [Card ID: ${it.id}] ${it.name} (${it.roleTitle}, Faction: ${it.factionAffiliation}, Alt Greetings: ${it.alternateGreetings.size}, ${it.tokenBreakdownSummary()})"
+        }
+        val pillarsSummary = if (project.wizardState.storyPillars.isEmpty()) {
+            "(No custom story pillars yet)"
+        } else {
+            project.wizardState.storyPillars.joinToString("\n") {
+                "- [Pillar: ${it.categoryHint} → Module: ${it.targetModule.name}] ${it.title}: ${it.content}"
+            }
+        }
+        val toneAxesSummary = project.forgeConfig.toneAxes.entries.joinToString(", ") { "${it.key}=${it.value}" }
+        val taxonomyRules = DynamicPromptBuilder.buildNamingTaxonomyPromptRules(
+            enableSmartNaming = project.forgeConfig.enableSmartNaming,
+            namingStyle = project.forgeConfig.namingStyle,
+            insertSectionHeaders = project.forgeConfig.insertSectionHeaders
+        )
+        return buildString {
+            appendLine("=== ACTIVE UNIVERSE SURFACE STATE (Scope: ${scope.label}) ===")
+            appendLine("Universe: ${project.name} (${project.genre} — ${project.tone})")
+            appendLine("\n[SURFACE 1: premise/* (Seed, Locked Canon & Story Pillars)]")
+            appendLine("- Expansion Mode: ${project.wizardState.expansionMode.name} (${project.wizardState.expansionMode.label})")
+            appendLine("- Realism Gate: ${project.wizardState.speculativeMode.name} (${project.wizardState.speculativeMode.label})")
+            appendLine("- Story Archetype: ${project.wizardState.storyArchetype.ifBlank { project.genre }}")
+            appendLine("- Genre: ${project.wizardState.genre} | Subgenre: ${project.wizardState.subgenre} | Era: ${project.wizardState.era}")
+            appendLine("- Vibes: ${project.wizardState.vibes} | Conflict: ${project.wizardState.conflict} | Strange Factor: ${project.wizardState.strangeFactor}")
+            appendLine("- Protagonist Role: ${project.wizardState.protagonist}")
+            appendLine("- Locked Canon Specifics (${project.wizardState.lockedCanonEntities.size}): ${project.wizardState.lockedCanonEntities.joinToString(", ").ifBlank { "(none)" }}")
+            appendLine("- Hard Rules: ${project.wizardState.hardRules.ifBlank { "(none)" }}")
+            appendLine("- Must Include: ${project.wizardState.mustInclude.ifBlank { "(none)" }} | Avoid: ${project.wizardState.avoid.ifBlank { "(none)" }}")
+            appendLine("- Current Story-Tailored Pillar Categories (${project.wizardState.storyPillars.size}):\n$pillarsSummary")
+
+            appendLine("\n[SURFACE 2: forge/* (Blueprint, Generation Config & Lorebook Root Settings)]")
+            appendLine("- Generation Target: ${project.forgeConfig.generationTarget.name} | Card Concept: ${project.forgeConfig.cardConceptType.name} (${project.forgeConfig.cardConceptType.label})")
+            appendLine("- Target Entry Count: ${project.forgeConfig.targetEntryCount} | Lorebook NPC Count: ${project.forgeConfig.lorebookNpcCount} | Cast Size: ${project.forgeConfig.castSize}")
+            appendLine("- Enabled Modules: ${project.forgeConfig.enabledModules.joinToString(", ") { it.name }}")
+            appendLine("- Procedural Systems: ${project.forgeConfig.enabledGenerators.joinToString(", ") { it.name }} (randomnessLevel=${project.forgeConfig.randomnessLevel}%, contentDensity=${project.forgeConfig.contentDensity.name}, persistenceMode=${project.forgeConfig.persistenceMode.name}, weightDistribution=${project.forgeConfig.weightDistribution.name})")
+            appendLine("- Tone Axes (0..100): $toneAxesSummary")
+            appendLine("- Advanced Mechanics: targetPlatform=${project.forgeConfig.targetPlatform.name}, enableInclusionGroups=${project.forgeConfig.enableInclusionGroups}, enableStateOverrides=${project.forgeConfig.enableStateOverrides}, enableLocationLockBypass=${project.forgeConfig.enableLocationLockBypass}, enableWeightedRandom=${project.forgeConfig.enableWeightedRandom}, enableTemporalTimers=${project.forgeConfig.enableTemporalTimers} (defaultPresenceSticky=${project.forgeConfig.defaultPresenceSticky}, defaultCombatSticky=${project.forgeConfig.defaultCombatSticky}), enableThreeBookSplit=${project.forgeConfig.enableThreeBookSplit}, enableNpcSplit=${project.forgeConfig.enableNpcSplit}, enableTokenDiet=${project.forgeConfig.enableTokenDiet}, enableSmartNaming=${project.forgeConfig.enableSmartNaming} (${project.forgeConfig.namingStyle.name}), insertSectionHeaders=${project.forgeConfig.insertSectionHeaders}, enableMacros=${project.forgeConfig.enableMacros}, enableLumiverseRouting=${project.forgeConfig.enableLumiverseRouting}")
+            appendLine("- Lorebook Root Scanner & Budget: tokenBudget=${project.lorebook.tokenBudget}, effectiveCeiling=${project.lorebook.effectiveTokenCeiling()}, scanDepth=${project.lorebook.scanDepth}, contextPercent=${project.lorebook.settings.contextPercent}%, budgetCap=${project.lorebook.settings.budgetCap}, recursiveScanning=${project.lorebook.recursiveScanning}")
+            project.activeBlueprint?.let { bp ->
+                appendLine("- Active Blueprint Plans (${bp.plannedEntries.size}): ${bp.plannedEntries.joinToString(", ") { it.title }}")
+            }
+
+            appendLine("\n[SURFACE 3: wb/* (Lorebook Entries — ${project.lorebook.entries.size} total)]")
+            appendLine(entrySummary)
+            if (includeEntryBody && focusedEntries.isNotEmpty()) {
+                focusedEntries.forEach { e ->
+                    appendLine("\nFocused Lorebook Entry (UID #${e.uid}): ${e.comment}")
+                    appendLine("- Folder: '${e.resolvedLumiverseFolder()}' | Tags: ${e.resolvedLumiverseTags().joinToString(", ")}")
+                    appendLine("- Keys: ${e.key.joinToString(", ")} | Secondary Keys: ${e.keysecondary.joinToString(", ")} (selective=${e.selective}, selectiveLogic=${e.selectiveLogic}, useRegex=${e.useRegex})")
+                    appendLine("- Injection: constant=${e.constant}, disable=${e.disable}, position=${e.position}, order=${e.order}, depth=${e.depth}, role=${e.role}, outletName='${e.outletName}'")
+                    appendLine("- Mechanics: sticky=${e.sticky}, cooldown=${e.cooldown}, delay=${e.delay}, probability=${e.probability} (useProbability=${e.useProbability})")
+                    appendLine("- Group & Recursion: group='${e.group}', groupOverride=${e.groupOverride}, groupWeight=${e.groupWeight}, preventRecursion=${e.preventRecursion}, excludeRecursion=${e.excludeRecursion}, delayUntilRecursion=${e.delayUntilRecursion}, excludeGreeting=${e.excludeGreeting}, ignoreBudget=${e.ignoreBudget}")
+                    appendLine("- Content:\n${e.content}")
+                }
+            } else {
+                appendLine("\n(Entry bodies omitted per selected scope: ${scope.label})")
+            }
+
+            appendLine("\n[SURFACE 4: char/* (Character Cards — ${project.characterCards.size} total)]")
+            appendLine(cardSummary)
+            if (includeCardBody && targetCard != null) {
+                appendLine("\nActive Character Card (${targetCard.name} — ID: ${targetCard.id} — ${targetCard.tokenBreakdownSummary()}):")
+                appendLine("- Nickname: ${targetCard.nickname} | Role: ${targetCard.roleTitle} | Faction: ${targetCard.factionAffiliation} | Creator: ${targetCard.creator} | Version: ${targetCard.characterVersion}")
+                appendLine("- Tags: ${targetCard.tags.joinToString(", ")} | World Book Link: ${targetCard.worldBookName} | Talkativeness: ${targetCard.talkativeness}")
+                appendLine("- Archetype: ${targetCard.archetype} | Voice Cadence: ${targetCard.voiceCadence} | Hidden Agenda: ${targetCard.hiddenAgenda}")
+                appendLine("- Description:\n${targetCard.description}")
+                appendLine("- Personality:\n${targetCard.personality}")
+                appendLine("- Scenario:\n${targetCard.scenario}")
+                appendLine("- System Prompt: ${targetCard.systemPrompt.ifBlank { "(none)" }} | Post-History Instructions: ${targetCard.postHistoryInstructions.ifBlank { "(none)" }}")
+                appendLine("- Character Depth Prompt (depth=${targetCard.depthPromptDepth}, role=${targetCard.depthPromptRole}): ${targetCard.depthPrompt.ifBlank { "(none)" }}")
+                appendLine("- Opening Greeting (first_mes):\n${targetCard.firstMes}")
+                appendLine("- Example Dialogue (mes_example):\n${targetCard.mesExample.take(600)}")
+                appendLine("- Lumiverse Module: ${targetCard.lumiverseModules.moduleName} (HUD: ${targetCard.lumiverseModules.stateTrackerFields.joinToString(", ")}; Quick Replies: ${targetCard.lumiverseModules.customActions.joinToString(", ") { it.label }})")
+                appendLine("- Existing Alternate Greetings (${targetCard.alternateGreetings.size}):")
+                targetCard.alternateGreetings.forEachIndexed { i, g ->
+                    appendLine("  [${i + 1}] ${g.take(320)}")
+                }
+            } else {
+                appendLine("\n(Card full fields omitted per selected scope: ${scope.label})")
+            }
+            appendLine("\n$taxonomyRules")
+        }
+    }
+
     suspend fun askArchitectCoPilot(
         project: UniverseProject,
         activeEntry: STEntry?,
         activeCard: CharacterCardV2?,
         userPrompt: String,
         useMockMode: Boolean,
-        promptSettings: ArchitectPromptSettings = ArchitectPromptSettings()
+        promptSettings: ArchitectPromptSettings = ArchitectPromptSettings(),
+        scope: ArchitectContextScope = ArchitectContextScope.WORLD_INDEX,
+        selectedEntries: List<STEntry> = emptyList()
     ): Result<ArchitectMessage> {
         val targetCard = activeCard ?: project.characterCards.firstOrNull()
         if (useMockMode) {
@@ -1619,85 +1760,15 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
             )
         }
         return runCatching {
-            val entrySummary = project.lorebook.entries.joinToString("\n") {
-                "- [UID #${it.uid} | ${it.detectCategoryTag().code} | folder='${it.resolvedLumiverseFolder()}' | pos=${it.position} | ord=${it.order} | const=${it.constant} | group='${it.group}' (override=${it.groupOverride}, weight=${it.groupWeight}) | prob=${it.probability}% | sticky=${it.sticky} | cd=${it.cooldown}] ${it.comment} (keys: ${it.key.joinToString(", ")}${if (it.keysecondary.isNotEmpty()) " | secKeys(logic=${it.selectiveLogic}): ${it.keysecondary.joinToString(", ")}" else ""})"
-            }
-            val cardSummary = project.characterCards.joinToString("\n") {
-                "- [Card ID: ${it.id}] ${it.name} (${it.roleTitle}, Faction: ${it.factionAffiliation}, Alt Greetings: ${it.alternateGreetings.size}, ${it.tokenBreakdownSummary()})"
-            }
-            val pillarsSummary = if (project.wizardState.storyPillars.isEmpty()) {
-                "(No custom story pillars yet)"
-            } else {
-                project.wizardState.storyPillars.joinToString("\n") {
-                    "- [Pillar: ${it.categoryHint} → Module: ${it.targetModule.name}] ${it.title}: ${it.content}"
-                }
-            }
-            val toneAxesSummary = project.forgeConfig.toneAxes.entries.joinToString(", ") { "${it.key}=${it.value}" }
-            val taxonomyRules = DynamicPromptBuilder.buildNamingTaxonomyPromptRules(
-                enableSmartNaming = project.forgeConfig.enableSmartNaming,
-                namingStyle = project.forgeConfig.namingStyle,
-                insertSectionHeaders = project.forgeConfig.insertSectionHeaders
+            val scopedContext = buildArchitectScopedContext(
+                project = project,
+                activeEntry = activeEntry,
+                targetCard = targetCard,
+                scope = scope,
+                selectedEntries = selectedEntries
             )
             val fullPrompt = buildString {
-                appendLine("=== ACTIVE UNIVERSE SURFACE STATE ===")
-                appendLine("Universe: ${project.name} (${project.genre} — ${project.tone})")
-                appendLine("\n[SURFACE 1: premise/* (Seed, Locked Canon & Story Pillars)]")
-                appendLine("- Expansion Mode: ${project.wizardState.expansionMode.name} (${project.wizardState.expansionMode.label})")
-                appendLine("- Realism Gate: ${project.wizardState.speculativeMode.name} (${project.wizardState.speculativeMode.label})")
-                appendLine("- Story Archetype: ${project.wizardState.storyArchetype.ifBlank { project.genre }}")
-                appendLine("- Genre: ${project.wizardState.genre} | Subgenre: ${project.wizardState.subgenre} | Era: ${project.wizardState.era}")
-                appendLine("- Vibes: ${project.wizardState.vibes} | Conflict: ${project.wizardState.conflict} | Strange Factor: ${project.wizardState.strangeFactor}")
-                appendLine("- Protagonist Role: ${project.wizardState.protagonist}")
-                appendLine("- Locked Canon Specifics (${project.wizardState.lockedCanonEntities.size}): ${project.wizardState.lockedCanonEntities.joinToString(", ").ifBlank { "(none)" }}")
-                appendLine("- Hard Rules: ${project.wizardState.hardRules.ifBlank { "(none)" }}")
-                appendLine("- Must Include: ${project.wizardState.mustInclude.ifBlank { "(none)" }} | Avoid: ${project.wizardState.avoid.ifBlank { "(none)" }}")
-                appendLine("- Current Story-Tailored Pillar Categories (${project.wizardState.storyPillars.size}):\n$pillarsSummary")
-
-                appendLine("\n[SURFACE 2: forge/* (Blueprint, Generation Config & Lorebook Root Settings)]")
-                appendLine("- Generation Target: ${project.forgeConfig.generationTarget.name} | Card Concept: ${project.forgeConfig.cardConceptType.name} (${project.forgeConfig.cardConceptType.label})")
-                appendLine("- Target Entry Count: ${project.forgeConfig.targetEntryCount} | Lorebook NPC Count: ${project.forgeConfig.lorebookNpcCount} | Cast Size: ${project.forgeConfig.castSize}")
-                appendLine("- Enabled Modules: ${project.forgeConfig.enabledModules.joinToString(", ") { it.name }}")
-                appendLine("- Procedural Systems: ${project.forgeConfig.enabledProcedural.joinToString(", ") { it.name }} (randomnessLevel=${project.forgeConfig.randomnessLevel}%, contentDensity=${project.forgeConfig.contentDensity.name}, persistenceMode=${project.forgeConfig.persistenceMode.name}, weightDistribution=${project.forgeConfig.weightDistribution.name})")
-                appendLine("- Tone Axes (0..100): $toneAxesSummary")
-                appendLine("- Advanced Mechanics: targetPlatform=${project.forgeConfig.targetPlatform.name}, enableInclusionGroups=${project.forgeConfig.enableInclusionGroups}, enableStateOverrides=${project.forgeConfig.enableStateOverrides}, enableLocationLockBypass=${project.forgeConfig.enableLocationLockBypass}, enableWeightedRandom=${project.forgeConfig.enableWeightedRandom}, enableTemporalTimers=${project.forgeConfig.enableTemporalTimers} (defaultPresenceSticky=${project.forgeConfig.defaultPresenceSticky}, defaultCombatSticky=${project.forgeConfig.defaultCombatSticky}), enableThreeBookSplit=${project.forgeConfig.enableThreeBookSplit}, enableNpcSplit=${project.forgeConfig.enableNpcSplit}, enableTokenDiet=${project.forgeConfig.enableTokenDiet}, enableSmartNaming=${project.forgeConfig.enableSmartNaming} (${project.forgeConfig.namingStyle.name}), insertSectionHeaders=${project.forgeConfig.insertSectionHeaders}, enableMacros=${project.forgeConfig.enableMacros}, enableLumiverseRouting=${project.forgeConfig.enableLumiverseRouting}")
-                appendLine("- Lorebook Root Scanner & Budget: tokenBudget=${project.lorebook.tokenBudget}, effectiveCeiling=${project.lorebook.effectiveTokenCeiling()}, scanDepth=${project.lorebook.scanDepth}, contextPercent=${project.lorebook.settings.contextPercent}%, budgetCap=${project.lorebook.settings.budgetCap}, recursiveScanning=${project.lorebook.recursiveScanning}")
-                project.activeBlueprint?.let { bp ->
-                    appendLine("- Active Blueprint Plans (${bp.plannedEntries.size}): ${bp.plannedEntries.joinToString(", ") { it.title }}")
-                }
-
-                appendLine("\n[SURFACE 3: wb/* (Lorebook Entries — ${project.lorebook.entries.size} total)]")
-                appendLine(entrySummary)
-                if (activeEntry != null) {
-                    appendLine("\nCurrently Selected Lorebook Entry (UID #${activeEntry.uid}): ${activeEntry.comment}")
-                    appendLine("- Folder: '${activeEntry.resolvedLumiverseFolder()}' | Tags: ${activeEntry.resolvedLumiverseTags().joinToString(", ")}")
-                    appendLine("- Keys: ${activeEntry.key.joinToString(", ")} | Secondary Keys: ${activeEntry.keysecondary.joinToString(", ")} (selective=${activeEntry.selective}, selectiveLogic=${activeEntry.selectiveLogic}, useRegex=${activeEntry.useRegex})")
-                    appendLine("- Injection: constant=${activeEntry.constant}, disable=${activeEntry.disable}, position=${activeEntry.position}, order=${activeEntry.order}, depth=${activeEntry.depth}, role=${activeEntry.role}, outletName='${activeEntry.outletName}'")
-                    appendLine("- Mechanics: sticky=${activeEntry.sticky}, cooldown=${activeEntry.cooldown}, delay=${activeEntry.delay}, probability=${activeEntry.probability} (useProbability=${activeEntry.useProbability})")
-                    appendLine("- Group & Recursion: group='${activeEntry.group}', groupOverride=${activeEntry.groupOverride}, groupWeight=${activeEntry.groupWeight}, preventRecursion=${activeEntry.preventRecursion}, excludeRecursion=${activeEntry.excludeRecursion}, delayUntilRecursion=${activeEntry.delayUntilRecursion}, excludeGreeting=${activeEntry.excludeGreeting}, ignoreBudget=${activeEntry.ignoreBudget}")
-                    appendLine("- Content:\n${activeEntry.content}")
-                }
-
-                appendLine("\n[SURFACE 4: char/* (Character Cards — ${project.characterCards.size} total)]")
-                appendLine(cardSummary)
-                if (targetCard != null) {
-                    appendLine("\nActive Character Card (${targetCard.name} — ID: ${targetCard.id} — ${targetCard.tokenBreakdownSummary()}):")
-                    appendLine("- Nickname: ${targetCard.nickname} | Role: ${targetCard.roleTitle} | Faction: ${targetCard.factionAffiliation} | Creator: ${targetCard.creator} | Version: ${targetCard.characterVersion}")
-                    appendLine("- Tags: ${targetCard.tags.joinToString(", ")} | World Book Link: ${targetCard.worldBookName} | Talkativeness: ${targetCard.talkativeness}")
-                    appendLine("- Archetype: ${targetCard.archetype} | Voice Cadence: ${targetCard.voiceCadence} | Hidden Agenda: ${targetCard.hiddenAgenda}")
-                    appendLine("- Description:\n${targetCard.description}")
-                    appendLine("- Personality:\n${targetCard.personality}")
-                    appendLine("- Scenario:\n${targetCard.scenario}")
-                    appendLine("- System Prompt: ${targetCard.systemPrompt.ifBlank { "(none)" }} | Post-History Instructions: ${targetCard.postHistoryInstructions.ifBlank { "(none)" }}")
-                    appendLine("- Character Depth Prompt (depth=${targetCard.depthPromptDepth}, role=${targetCard.depthPromptRole}): ${targetCard.depthPrompt.ifBlank { "(none)" }}")
-                    appendLine("- Opening Greeting (first_mes):\n${targetCard.firstMes}")
-                    appendLine("- Example Dialogue (mes_example):\n${targetCard.mesExample.take(600)}")
-                    appendLine("- Lumiverse Module: ${targetCard.lumiverseModules.moduleName} (HUD: ${targetCard.lumiverseModules.stateTrackerFields.joinToString(", ")}; Quick Replies: ${targetCard.lumiverseModules.customActions.joinToString(", ") { it.label }})")
-                    appendLine("- Existing Alternate Greetings (${targetCard.alternateGreetings.size}):")
-                    targetCard.alternateGreetings.forEachIndexed { i, g ->
-                        appendLine("  [${i + 1}] ${g.take(320)}")
-                    }
-                }
-                appendLine("\n$taxonomyRules")
+                appendLine(scopedContext)
                 appendLine(
                     """
                     UNIVERSAL ACTION PROTOCOL (`<<<ARCHITECT_ACTIONS>>>`):

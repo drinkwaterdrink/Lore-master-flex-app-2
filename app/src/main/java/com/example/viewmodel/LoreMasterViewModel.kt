@@ -5058,6 +5058,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    @Deprecated("Use repairAllSafeAuditIssues() — bulk auto-repair only applies safe settings.")
     fun repairAllCriticalAndMajorIssues() {
         repairAllSafeAuditIssues()
     }
@@ -5665,6 +5666,26 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     put("text", msg.text)
                     put("reasoningText", msg.reasoningText)
                     put("timestamp", msg.timestamp)
+                    if (!msg.proposalProjectId.isNullOrBlank()) put("proposalProjectId", msg.proposalProjectId)
+                    if (msg.proposalRevision != null) put("proposalRevision", msg.proposalRevision)
+                    if (msg.proposals.isNotEmpty()) {
+                        val propArr = JSONArray()
+                        msg.proposals.forEach { p ->
+                            propArr.put(
+                                JSONObject().apply {
+                                    put("id", p.id)
+                                    put("actionType", p.actionType.name)
+                                    put("title", p.title)
+                                    put("summary", p.summary)
+                                    if (p.targetEntryUid != null) put("targetEntryUid", p.targetEntryUid)
+                                    if (!p.targetCardId.isNullOrBlank()) put("targetCardId", p.targetCardId)
+                                    put("isApplied", p.isApplied)
+                                    put("isRejected", p.isRejected)
+                                }
+                            )
+                        }
+                        put("proposals", propArr)
+                    }
                 }
             )
         }
@@ -5738,6 +5759,26 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             val list = mutableListOf<ArchitectMessage>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val restoredProposals = obj.optJSONArray("proposals")?.let { propArr ->
+                    buildList {
+                        for (j in 0 until propArr.length()) {
+                            val pObj = propArr.optJSONObject(j) ?: continue
+                            val action = runCatching { ArchitectActionType.valueOf(pObj.optString("actionType")) }.getOrNull() ?: continue
+                            add(
+                                ArchitectProposal(
+                                    id = pObj.optString("id", UUID.randomUUID().toString()),
+                                    actionType = action,
+                                    title = pObj.optString("title", action.label),
+                                    summary = pObj.optString("summary", ""),
+                                    targetEntryUid = if (pObj.has("targetEntryUid") && !pObj.isNull("targetEntryUid")) pObj.optInt("targetEntryUid") else null,
+                                    targetCardId = pObj.optString("targetCardId").takeIf { it.isNotBlank() },
+                                    isApplied = pObj.optBoolean("isApplied", false),
+                                    isRejected = pObj.optBoolean("isRejected", false)
+                                )
+                            )
+                        }
+                    }
+                }.orEmpty()
                 list.add(
                     ArchitectMessage(
                         id = obj.optString("id", UUID.randomUUID().toString()),
@@ -5745,7 +5786,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         text = obj.optString("text", ""),
                         reasoningText = obj.optString("reasoningText", ""),
                         timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                        proposals = emptyList() // Completed proposals are not re-surfaced as pending diffs
+                        proposalProjectId = obj.optString("proposalProjectId").takeIf { it.isNotBlank() },
+                        proposalRevision = if (obj.has("proposalRevision") && !obj.isNull("proposalRevision")) obj.optLong("proposalRevision") else null,
+                        proposals = restoredProposals
                     )
                 )
             }
@@ -5949,13 +5992,17 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         activeAiJob = viewModelScope.launch {
             startBackgroundAiTask("World Architect", "Thinking…")
             try {
+                val currentScope = _uiState.value.architectScope
+                val selectedEntriesList = active.lorebook.entries.filter { it.uid in _uiState.value.multiSelectedEntryUids }
                 val res = GeminiLoreService.askArchitectCoPilot(
                     project = active,
                     activeEntry = _uiState.value.activeEntry,
                     activeCard = _uiState.value.activeCard,
                     userPrompt = prompt,
                     useMockMode = isMockMode,
-                    promptSettings = promptSettings
+                    promptSettings = promptSettings,
+                    scope = currentScope,
+                    selectedEntries = selectedEntriesList
                 )
                 ensureActive()
                 res.fold(
@@ -5982,7 +6029,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 activeCard = _uiState.value.activeCard,
                                 userPrompt = prompt,
                                 useMockMode = true,
-                                promptSettings = promptSettings
+                                promptSettings = promptSettings,
+                                scope = currentScope,
+                                selectedEntries = selectedEntriesList
                             ).getOrNull()
                             ensureActive()
                             _uiState.update {

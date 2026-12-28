@@ -1587,6 +1587,7 @@ object LorebookAndCardCodec {
             put("customModules", customModsArr)
             put("enabledCustomModuleIds", JSONArray(cfg.enabledCustomModuleIds.toList()))
             put("enabledProcedural", JSONArray(cfg.enabledGenerators.map { it.name }))
+            put("enabledGenerators", JSONArray(cfg.enabledGenerators.map { it.name }))
             val toneObj = JSONObject()
             cfg.toneAxes.forEach { (k, v) -> toneObj.put(k, v) }
             put("toneAxes", toneObj)
@@ -1954,12 +1955,12 @@ object LorebookAndCardCodec {
                 jsonArrStrings(enabledCustomIdsArr).toSet()
             } else defaultCfg.enabledCustomModuleIds
 
-            val procArr = cObj.optJSONArray("enabledProcedural")
+            val procArr = cObj.optJSONArray("enabledGenerators") ?: cObj.optJSONArray("enabledProcedural")
             val procedurals = if (procArr != null) {
                 (0 until procArr.length()).mapNotNull { idx ->
                     runCatching { ProceduralSystemType.valueOf(procArr.optString(idx)) }.getOrNull()
                 }.toSet()
-            } else defaultCfg.enabledProcedural
+            } else defaultCfg.enabledGenerators
 
             val toneObj = cObj.optJSONObject("toneAxes")
             val tones = if (toneObj != null) {

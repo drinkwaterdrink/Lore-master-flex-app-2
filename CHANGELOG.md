@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.60]
+
+### Fixed
+- **Architect Scope Picker Wired to Outbound Prompt (`M-INT-02`)**: Extracted `GeminiLoreService.buildArchitectScopedContext(...)` and passed `architectScope` + `multiSelectedEntryUids` into `askArchitectCoPilot(...)` so `World index`, `Current entry`, `Current card`, and `Selected` (including Codex's `"Use as Sources (AI)"`) actually scope which full bodies are sent to the model.
+- **Forge `enabledProcedural` / `enabledGenerators` Sync (`M-FRG-03`)**: Unified Architect context and codec deserialization to read `enabledGenerators` first (falling back to `enabledProcedural` for legacy backups) so toggling procedural systems in Forge UI updates Architect immediately.
+- **HTTP Idle Timeouts & Automatic 429 / 5xx Retry (`M-AI-03`)**: Replaced `readTimeout = 0` with `connectTimeout = 15s` / `readTimeout = 120s` and added up to 2 automatic retries with exponential backoff (`1s`, `4s`) honoring `Retry-After` headers on HTTP `429 / 502 / 503 / 504`.
+- **Architect Proposal History Persistence (`M-INT-03`)**: Persisted `proposalProjectId`, `proposalRevision`, and proposal metadata (`id`, `actionType`, `title`, `summary`, targets, `isApplied`, `isRejected`) so applied/rejected diff states survive app restarts.
+- **Honest Repair Wrapper Naming (`M-AUD-04`)**: Deprecated `repairAllCriticalAndMajorIssues()` in favor of `repairAllSafeAuditIssues()`.
+- **Unit Tests**: Added `ArchitectContextTest` coverage for all 4 Architect scopes, `enabledGenerators` sync, `shouldRetryHttpCode`, and `parseRetryAfterMs`.
+
 ## [1.0.59]
 
 ### Fixed
