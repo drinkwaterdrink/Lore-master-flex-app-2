@@ -58,9 +58,18 @@ class AssetRepository(private val context: Context) {
         return storeAsset(bytes).contentHash
     }
 
+    companion object {
+        private val SHA256_HEX = Regex("^[a-fA-F0-9]{64}$")
+
+        fun isValidContentHash(contentHash: String): Boolean {
+            return SHA256_HEX.matches(contentHash.trim())
+        }
+    }
+
     fun loadAssetBytes(contentHash: String): ByteArray? {
-        if (contentHash.isBlank()) return null
-        val file = File(assetDir, "$contentHash.bin")
+        val cleanHash = contentHash.trim()
+        if (!isValidContentHash(cleanHash)) return null
+        val file = File(assetDir, "$cleanHash.bin")
         return if (file.exists() && file.isFile) {
             runCatching { file.readBytes() }.getOrNull()
         } else {
@@ -69,7 +78,9 @@ class AssetRepository(private val context: Context) {
     }
 
     fun hasAsset(contentHash: String): Boolean {
-        val file = File(assetDir, "$contentHash.bin")
+        val cleanHash = contentHash.trim()
+        if (!isValidContentHash(cleanHash)) return false
+        val file = File(assetDir, "$cleanHash.bin")
         return file.exists() && file.length() > 0
     }
 

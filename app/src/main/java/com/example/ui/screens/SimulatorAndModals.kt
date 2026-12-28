@@ -5589,6 +5589,39 @@ fun ConnectionProfilesModal(
                                     color = TextSecondary
                                 )
                             }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = editingProfile.useAutoMaxTokens,
+                                    onCheckedChange = { editingProfile = editingProfile.copy(useAutoMaxTokens = it) }
+                                )
+                                Text(
+                                    text = "Auto Output Cap (use model max — 65K–131K+ for GLM-5.4 / Kimi K3.2 / DeepSeek V4.1)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            if (!editingProfile.useAutoMaxTokens) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Max Out: ${editingProfile.maxTokens / 1024}K",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        modifier = Modifier.width(96.dp)
+                                    )
+                                    Slider(
+                                        value = editingProfile.maxTokens.coerceIn(4096, 131072).toFloat(),
+                                        onValueChange = { editingProfile = editingProfile.copy(maxTokens = (it.toInt() / 4096) * 4096) },
+                                        valueRange = 4096f..131072f,
+                                        colors = SliderDefaults.colors(thumbColor = LuminaCyan, activeTrackColor = LuminaCyan),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
 

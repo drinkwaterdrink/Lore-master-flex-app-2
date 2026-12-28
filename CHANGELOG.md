@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.59]
+
+### Fixed
+- **Modern 2026 Model Output Cap Uncap (`M-AI-11`)**: Added `ModelCapabilityRegistry` recognizing `Kimi K3.2 Flash`, `GLM-5.4`, `DeepSeek V4.1 Flash 1214`, `Gemini Helium`, `Muse Glimmer 1.5`, and `Amazon Ergo 1.0`. Replaced the hardcoded `4,096 / 8,192 / 16,384` `max_tokens` clamp with **`Auto Output Cap (Model Max)`** (`useAutoMaxTokens = true` by default, `65K–131K+` automatic ceiling, plus manual override slider up to `131K`).
+- **Google AI Studio Endpoint & Header Auth (`M-AI-01`)**: Normalized native REST endpoints by stripping any trailing `/openai` suffix and moved the API key from `?key=` query string to the `x-goog-api-key` header.
+- **Full-Book Digest for Canon Expander & Chat-to-Delta (`M-CTX-02`)**: Replaced the `entries.take(20)` blind spot with a cohesive full-book digest (`buildCohesiveFullBookDigest`, up to `28,000` chars) prioritizing matching/constant entries while keeping awareness of entries `#21+`.
+- **Lumiverse `use_group_scoring` Export Bug (`M-COD-05`)**: Stopped hardcoding `use_group_scoring = true` in `UniversalExporter`.
+- **Safe UID-Only Card↔Entry Sync (`M-CC-02`)**: Stopped matching by `comment.startsWith(card.name)` so cards like `"Finch"` cannot overwrite unrelated entries like `"Finch (the bird)"`.
+- **Forge Compile Safety (`M-FRG-01` & `M-FRG-02`)**: Stopped fabricating `"Name:/Details:/Connected:"` placeholder stubs for blank/unforged plans (skips & reports them clearly) and stopped silently overwriting shorter real manual entries by length heuristic.
+- **Asset Hash Validation (`M-SEC-04`)**: Guarded `AssetRepository.loadAssetBytes` / `hasAsset` with a strict `^[a-fA-F0-9]{64}$` SHA-256 regex.
+
+### Added
+- **Adaptive Large-Context Batching & Manual Batch Count Sliders (`M-AUD-06`)**: Added `AuditReview.batchesAdaptive` (auto-packing modern 1M-context models at `~18K` input tokens per batch so a 40K-token lorebook completes in **2–3 cohesive batches** with full-book orientation digest and per-batch checkpoint saving), plus **Audit Batches** (`Auto / 1–12`) and **Forge Batches** (`Auto / 1–12`) sliders and unified entry-range progress bars (`Entries X–Y of TOTAL · Batch B/N`).
+- **Unit Tests**: Added `ModelCapabilityAndBatchingTest` covering modern model caps, Google endpoint normalization, 40K-token adaptive & manual batching, `use_group_scoring` export fidelity, and path-traversal rejection.
+
 ## [1.0.58]
 
 ### Fixed

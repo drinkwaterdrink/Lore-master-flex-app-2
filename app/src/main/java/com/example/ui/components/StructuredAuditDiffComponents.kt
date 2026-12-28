@@ -48,6 +48,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -141,6 +143,7 @@ fun UnifiedAuditDashboard(
     crossRefMentions: List<CrossRefMention>,
     auditProfile: AuditRuntimeProfile,
     includeStyleChecks: Boolean,
+    auditBatchCountOverride: Int = 0,
     bookHealth: AuditBookHealthSummary?,
     dismissedKeys: Set<String>,
     canUndoAuditFix: Boolean,
@@ -148,6 +151,7 @@ fun UnifiedAuditDashboard(
     isBusy: Boolean,
     onSelectProfile: (AuditRuntimeProfile) -> Unit,
     onToggleStyleChecks: (Boolean) -> Unit,
+    onAuditBatchCountChange: (Int) -> Unit = {},
     onRunAiDeepAudit: () -> Unit,
     flaggedOrSelectedCount: Int = 0,
     onRunFocusedAiAudit: () -> Unit = {},
@@ -386,6 +390,46 @@ fun UnifiedAuditDashboard(
                             checkedTrackColor = palette.accentCopper
                         ),
                         modifier = Modifier.testTag("audit_style_checks_switch")
+                    )
+                }
+
+                // Adaptive / Manual Deep Audit Batch Count Slider (0 = Auto, 1..12 = Manual)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val estTotalBatches = remember(project.lorebook.entries, auditBatchCountOverride) {
+                        val elig = project.lorebook.entries.filterNot { it.disable || it.isSectionDivider() }
+                        com.example.ai.AuditReview.batchesAdaptive(
+                            entries = elig,
+                            targetTokensPerBatch = 18_000,
+                            forcedBatchCount = auditBatchCountOverride,
+                            maxEntriesPerBatch = 60
+                        ).size
+                    }
+                    Text(
+                        text = if (auditBatchCountOverride == 0) {
+                            "Audit Batches: Auto (~$estTotalBatches)"
+                        } else {
+                            "Audit Batches: $auditBatchCountOverride"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.width(136.dp)
+                    )
+                    Slider(
+                        value = auditBatchCountOverride.toFloat(),
+                        onValueChange = { onAuditBatchCountChange(kotlin.math.round(it).toInt().coerceIn(0, 12)) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.accentCopper,
+                            activeTrackColor = palette.accentCopper
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("audit_batch_count_slider")
                     )
                 }
 

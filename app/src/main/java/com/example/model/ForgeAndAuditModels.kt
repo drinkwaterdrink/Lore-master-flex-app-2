@@ -101,10 +101,12 @@ data class ConnectionProfile(
     val baseUrl: String = providerType.defaultBaseUrl,
     val modelId: String = providerType.defaultModel,
     val temperature: Float = 0.78f,
-    val maxTokens: Int = 4096,
+    val maxTokens: Int = 65536,
     val includeReasoning: Boolean = true,
     val customModels: List<String> = emptyList(),
-    val sessionOnlyApiKey: Boolean = false
+    val sessionOnlyApiKey: Boolean = false,
+    val useAutoMaxTokens: Boolean = true,
+    val isReasoningOverride: Boolean? = null
 ) {
     val provider: AiProviderType get() = providerType
     val maxOutputTokens: Int get() = maxTokens
@@ -623,6 +625,7 @@ data class ForgeConfig(
     val enforceNensNaming: Boolean = true,
     // Procedural generator parameters (PRD §13.2)
     val randomnessLevel: Int = 55, // 0..100
+    val forgeBatchCountOverride: Int = 0, // 0 = Auto, 1..12 = Manual batch count
     val contentDensity: ProceduralDensity = ProceduralDensity.STANDARD,
     val persistenceMode: ProceduralPersistence = ProceduralPersistence.STANDARD,
     val weightDistribution: ProceduralWeightMode = ProceduralWeightMode.CURATED,

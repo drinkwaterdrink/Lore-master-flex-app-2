@@ -167,7 +167,7 @@ object UniversalExporter {
                             put("group_name", entry.group)
                             put("group_override", entry.groupOverride)
                             put("group_weight", entry.groupWeight)
-                            put("use_group_scoring", entry.useGroupScoring != false)
+                            put("use_group_scoring", entry.useGroupScoring)
                             put("probability", entry.probability)
                             put("use_probability", entry.useProbability)
                             put("sticky", entry.sticky)

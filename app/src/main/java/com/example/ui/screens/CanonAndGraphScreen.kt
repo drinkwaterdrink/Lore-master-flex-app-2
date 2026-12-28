@@ -442,6 +442,7 @@ fun CanonAndGraphScreen(
                 crossRefMentions = mentions,
                 auditProfile = uiState.auditProfile,
                 includeStyleChecks = uiState.auditIncludeStyleChecks,
+                auditBatchCountOverride = uiState.auditBatchCountOverride,
                 bookHealth = uiState.auditBookHealth,
                 dismissedKeys = dismissedKeys,
                 canUndoAuditFix = uiState.canUndoAuditFix,
@@ -449,6 +450,7 @@ fun CanonAndGraphScreen(
                 isBusy = uiState.isBusy,
                 onSelectProfile = viewModel::setAuditRuntimeProfile,
                 onToggleStyleChecks = viewModel::toggleAuditStyleChecks,
+                onAuditBatchCountChange = viewModel::setAuditBatchCountOverride,
                 onRunAiDeepAudit = { viewModel.runAiDeepAuditScan() },
                 flaggedOrSelectedCount = remember(uiState.canonIssues, uiState.dismissedAuditKeys, uiState.multiSelectedEntryUids, project.lorebook.entries) {
                     val flagged = uiState.canonIssues

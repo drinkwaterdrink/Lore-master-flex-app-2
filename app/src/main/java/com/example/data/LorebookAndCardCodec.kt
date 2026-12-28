@@ -1599,6 +1599,7 @@ object LorebookAndCardCodec {
             put("autoGenerateCharacterCards", cfg.autoGenerateCharacterCards)
             put("enforceNensNaming", cfg.enforceNensNaming)
             put("randomnessLevel", cfg.randomnessLevel)
+            put("forgeBatchCountOverride", cfg.forgeBatchCountOverride)
             put("contentDensity", cfg.contentDensity.name)
             put("persistenceMode", cfg.persistenceMode.name)
             put("weightDistribution", cfg.weightDistribution.name)
@@ -2009,6 +2010,7 @@ object LorebookAndCardCodec {
                 autoGenerateCharacterCards = cObj.optBoolean("autoGenerateCharacterCards", defaultCfg.autoGenerateCharacterCards),
                 enforceNensNaming = cObj.optBoolean("enforceNensNaming", defaultCfg.enforceNensNaming),
                 randomnessLevel = cObj.optInt("randomnessLevel", defaultCfg.randomnessLevel),
+                forgeBatchCountOverride = cObj.optInt("forgeBatchCountOverride", defaultCfg.forgeBatchCountOverride).coerceIn(0, 12),
                 contentDensity = density,
                 persistenceMode = persistence,
                 weightDistribution = weightDist,

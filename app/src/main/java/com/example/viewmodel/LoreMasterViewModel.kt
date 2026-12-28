@@ -286,6 +286,7 @@ data class LoreMasterUiState(
     val organizationReview: OrganizationReview? = null,
     val auditProfile: AuditRuntimeProfile = AuditRuntimeProfile.SILLYTAVERN,
     val auditIncludeStyleChecks: Boolean = false,
+    val auditBatchCountOverride: Int = 0, // 0 = Auto, 1..12 = Manual batch count
     val auditBookHealth: AuditBookHealthSummary? = null,
     val dismissedAuditKeys: Set<String> = emptySet(),
     val canUndoAuditFix: Boolean = false,
@@ -411,10 +412,12 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         val savedAuditProfile = runCatching { AuditRuntimeProfile.valueOf(savedAuditProfileName) }
             .getOrDefault(AuditRuntimeProfile.SILLYTAVERN)
         val savedAuditStyleChecks = prefs.getBoolean("audit_include_style_checks", false)
+        val savedAuditBatchCount = prefs.getInt("audit_batch_count_override", 0).coerceIn(0, 12)
         _uiState.update {
             it.copy(
                 auditProfile = savedAuditProfile,
-                auditIncludeStyleChecks = savedAuditStyleChecks
+                auditIncludeStyleChecks = savedAuditStyleChecks,
+                auditBatchCountOverride = savedAuditBatchCount
             )
         }
         val savedDensity = prefs.getString("codex_density", "DETAILED") ?: "DETAILED"
@@ -853,9 +856,11 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             apiKey = resolvedKey,
                             modelId = o.optString("modelId", pType.defaultModel),
                             temperature = o.optDouble("temperature", 0.75).toFloat(),
-                            maxTokens = o.optInt("maxTokens", 4096),
+                            maxTokens = o.optInt("maxTokens", 65536),
                             includeReasoning = o.optBoolean("includeReasoning", true),
-                            sessionOnlyApiKey = sessionOnly
+                            sessionOnlyApiKey = sessionOnly,
+                            useAutoMaxTokens = o.optBoolean("useAutoMaxTokens", true),
+                            isReasoningOverride = if (o.has("isReasoningOverride") && !o.isNull("isReasoningOverride")) o.optBoolean("isReasoningOverride") else null
                         )
                     )
                 }
@@ -904,6 +909,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     put("maxTokens", p.maxTokens)
                     put("includeReasoning", p.includeReasoning)
                     put("sessionOnlyApiKey", p.sessionOnlyApiKey)
+                    put("useAutoMaxTokens", p.useAutoMaxTokens)
+                    if (p.isReasoningOverride != null) put("isReasoningOverride", p.isReasoningOverride)
                 }
             )
         }
@@ -3369,7 +3376,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
     fun syncCharacterCardWithLorebook(card: CharacterCardV2) {
         val active = _uiState.value.activeProject ?: return
         val entries = active.lorebook.entries.toMutableList()
-        val existingIdx = entries.indexOfFirst { it.uid == card.linkedLoreEntryUid || it.comment.startsWith(card.name, ignoreCase = true) }
+        // M-CC-02: Match strictly by linkedLoreEntryUid so name prefixes (e.g. "Finch" vs "Finch (bird)") never collide.
+        val existingIdx = card.linkedLoreEntryUid?.let { uid -> entries.indexOfFirst { it.uid == uid } } ?: -1
 
         val syncedUid: Int
         if (existingIdx >= 0) {
@@ -3932,13 +3940,24 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            val chunkSize = if (targetPlans.size > 30) 8 else 4
-            val chunks = targetPlans.chunked(chunkSize)
-            val phaseCount = chunks.size.coerceIn(1, 4)
+            val provider = _uiState.value.activeConnectionProfile
+            val cap = com.example.ai.ModelCapabilityRegistry.resolve(
+                provider.providerType,
+                provider.modelId,
+                provider.isReasoningOverride
+            )
+            val effectiveMaxOut = com.example.ai.ModelCapabilityRegistry.effectiveMaxOutputTokens(provider)
+            val autoChunkSize = if (effectiveMaxOut >= 65_536) cap.recommendedForgeBatchSize else if (targetPlans.size > 30) 8 else 4
+            val chunks = AuditReview.splitIntoBalancedBatches(
+                items = targetPlans,
+                autoChunkSize = autoChunkSize,
+                forcedBatchCount = active.forgeConfig.forgeBatchCountOverride
+            )
+            val phaseCount = chunks.size.coerceIn(1, 6)
             fun forgeSteps(activeIdx: Int): List<AiPhaseStep> =
                 (0 until phaseCount).map { idx ->
                     AiPhaseStep(
-                        label = "P${idx + 1}",
+                        label = "B${idx + 1}",
                         completed = idx < activeIdx,
                         active = idx == activeIdx
                     )
@@ -3947,30 +3966,33 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                 plans.forEach { put(it.id, it) }
             }
             var failedCount = 0
-            startBackgroundAiTask("AI Batch Forge", "Forging ${targetPlans.size} entries…")
+            var completedItems = 0
+            startBackgroundAiTask("AI Batch Forge", "Forging ${targetPlans.size} entries in ${chunks.size} batches…")
             _uiState.update {
                 it.copy(
                     isBusy = true,
                     forgeProgressFraction = 0.05f,
-                    busyStepLabel = "Forging Batch 1 (NENS v3.0 & Bracketed Lore)...",
+                    busyStepLabel = "Entries 1–${chunks.first().size} of ${targetPlans.size} · Batch 1/${chunks.size}",
                     aiTaskProgress = AiTaskProgress(
                         taskKey = "FORGE_BATCH",
                         title = "AI Batch Forge",
                         phaseIndex = 0,
                         totalPhases = phaseCount,
                         phaseSteps = forgeSteps(0),
-                        rangeLabel = "Batch 1/${chunks.size} · ${chunks.first().first().title}",
+                        rangeLabel = "Entries 1–${chunks.first().size} of ${targetPlans.size} · Batch 1/${chunks.size}",
                         progressFraction = 0.05f,
                         completedUnits = 0,
-                        totalUnits = chunks.size
+                        totalUnits = targetPlans.size
                     )
                 )
             }
             try {
                 for ((index, chunk) in chunks.withIndex()) {
+                    val startNum = completedItems + 1
+                    val endNum = completedItems + chunk.size
                     val activePhaseIdx = ((index * phaseCount) / chunks.size.coerceAtLeast(1)).coerceIn(0, phaseCount - 1)
-                    val frac = (index.toFloat() / chunks.size.toFloat()).coerceIn(0.08f, 0.95f)
-                    val label = "Batch ${index + 1}/${chunks.size} · ${chunk.first().title}"
+                    val frac = (completedItems.toFloat() / targetPlans.size.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 0.95f)
+                    val label = "Entries $startNum–$endNum of ${targetPlans.size} · Batch ${index + 1}/${chunks.size}"
                     _uiState.update {
                         it.copy(
                             forgeProgressFraction = frac,
@@ -3983,8 +4005,8 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                 phaseSteps = forgeSteps(activePhaseIdx),
                                 rangeLabel = label,
                                 progressFraction = frac,
-                                completedUnits = index,
-                                totalUnits = chunks.size
+                                completedUnits = completedItems,
+                                totalUnits = targetPlans.size
                             )
                         )
                     }
@@ -4009,6 +4031,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             }
                         }
                     )
+                    completedItems = endNum
                     val latestActive = _uiState.value.activeProject?.takeIf { it.id == active.id } ?: active
                     val latestBp = latestActive.activeBlueprint ?: bp
                     commitProjectMutation(
@@ -4177,6 +4200,7 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         val forgeCfg = active.forgeConfig
+        var skippedUnforgedCount = 0
         bp.plannedEntries.forEachIndexed { idx, plan ->
             val normPlanSubject = normalizeSubjectKey(plan.title)
             val moduleTag = ForgeModule.resolveModuleTag(plan.module, plan.customModuleName)
@@ -4197,9 +4221,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             if (existingIndex >= 0) {
-                // Enrich existing entry instead of creating a duplicate copy
+                // M-FRG-02: Preserve real manual prose — only fill blank or legacy placeholder ("Details:") bodies.
                 val existing = workingEntries[existingIndex]
-                val enrichedContent = if (plan.forgedContent.isNotBlank() && (existing.content.length < plan.forgedContent.length || existing.content.contains("Details:"))) {
+                val enrichedContent = if (plan.forgedContent.isNotBlank() && (existing.content.isBlank() || existing.content.contains("Details:"))) {
                     if (plan.forgedContent.trimStart().startsWith("----")) plan.forgedContent else "----\n${plan.forgedContent}"
                 } else {
                     existing.content
@@ -4226,11 +4250,13 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                         key = mergedKeys,
                         keysecondary = mergedSecondary
                     )
+                } else if (plan.forgedContent.isBlank()) {
+                    // M-FRG-01: Never fabricate placeholder canon ("Name:/Details:/Connected:") for failed/unforged plans.
+                    skippedUnforgedCount++
+                    return@forEachIndexed
                 } else {
                     val uid = nextUid++
-                    val rawContent = plan.forgedContent.ifBlank {
-                        "Name: ${plan.title}\nDetails: ${plan.briefDirective}\nConnected: ${plan.shouldMentionEntities.joinToString(", ")}."
-                    }
+                    val rawContent = plan.forgedContent
                     val content = if (rawContent.trimStart().startsWith("----")) rawContent else "----\n$rawContent"
                     val baseEntry = STEntry(
                         uid = uid,
@@ -4315,9 +4341,10 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
             lorebook = active.lorebook.copy(entries = finalEntries),
             characterCards = active.characterCards + newCards
         )
+        val skippedNote = if (skippedUnforgedCount > 0) " · skipped $skippedUnforgedCount unforged plan(s) (retry in Stage 3)" else ""
         commitProjectMutation(
             mergedProject,
-            "Compiled ${createdNewEntries.size} new entries (deduplicated against existing) and ${newCards.size} CHARX Cards into '${active.name}'!",
+            "Compiled ${createdNewEntries.size} new entries (deduplicated against existing) and ${newCards.size} CHARX Cards into '${active.name}'!$skippedNote",
             immediatePersist = true
         )
         _uiState.update {
@@ -4375,6 +4402,21 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(auditProfile = profile) }
         val active = _uiState.value.activeProject ?: return
         scheduleBackgroundAnalysis(active, delayMs = 0L, force = true)
+    }
+
+    fun setAuditBatchCountOverride(count: Int) {
+        val clamped = count.coerceIn(0, 12)
+        prefs.edit().putInt("audit_batch_count_override", clamped).apply()
+        _uiState.update { it.copy(auditBatchCountOverride = clamped) }
+    }
+
+    fun setForgeBatchCountOverride(count: Int) {
+        val active = _uiState.value.activeProject ?: return
+        val clamped = count.coerceIn(0, 12)
+        commitProjectMutation(
+            active.copy(forgeConfig = active.forgeConfig.copy(forgeBatchCountOverride = clamped)),
+            recordUndo = false
+        )
     }
 
     fun toggleAuditStyleChecks(enabled: Boolean) {
@@ -4684,11 +4726,30 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 )
             }
-            val primary = withContext(Dispatchers.Default) { AuditReview.batches(eligible) }
+            val modelCap = com.example.ai.ModelCapabilityRegistry.resolve(
+                provider.providerType,
+                provider.modelId,
+                provider.isReasoningOverride
+            )
+            val effectiveMaxOut = com.example.ai.ModelCapabilityRegistry.effectiveMaxOutputTokens(provider)
+            val primary = withContext(Dispatchers.Default) {
+                AuditReview.batchesAdaptive(
+                    entries = eligible,
+                    targetTokensPerBatch = if (effectiveMaxOut >= 65_536) modelCap.recommendedAuditBatchTokens else 4_500,
+                    forcedBatchCount = state.auditBatchCountOverride,
+                    maxEntriesPerBatch = if (effectiveMaxOut >= 65_536) 60 else 10
+                )
+            }
             val comparisons = withContext(Dispatchers.Default) { AuditReview.comparisons(primary) }
             val batches = primary + comparisons
-            val phases = withContext(Dispatchers.Default) { AuditReview.buildAuditPhases(primary, comparisons) }
-            val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(12000)
+            val phases = withContext(Dispatchers.Default) {
+                AuditReview.buildAuditPhases(
+                    primary = primary,
+                    comparisons = comparisons,
+                    targetTokensPerPhase = if (effectiveMaxOut >= 65_536) modelCap.recommendedAuditBatchTokens else AuditReview.PHASE_TARGET_TOKENS
+                )
+            }
+            val index = eligible.joinToString("\n") { "#${it.uid} " + JSONObject.quote(it.comment.take(90)) }.take(25_000)
             val failed = mutableSetOf<Int>()
             val findings = previous?.issues.orEmpty().toMutableList()
             val reasoningTraces = mutableListOf<String>()
@@ -4761,6 +4822,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                             completedBatches.add(canaryIndex)
                             val doneTotal = completedCount.incrementAndGet()
                             val doneInPhase = phaseDone.incrementAndGet()
+                            if (!isFocused) {
+                                saveAuditCheckpoint(active.id, profile, (pendingIndices - completedBatches).toSet(), "In progress: batch $doneTotal/$totalPending complete")
+                            }
                             GeminiLoreService.currentReasoningSnapshot().takeIf { it.isNotBlank() }?.let {
                                 reasoningTraces.add("--- Phase $phaseNum Batch 1/${batches.size} ---\n$it")
                             }
@@ -4793,6 +4857,9 @@ class LoreMasterViewModel(application: Application) : AndroidViewModel(applicati
                                         try {
                                             val batchIssues = GeminiLoreService.reviewAuditBatch(active, profile, batches[number], index, reviewPhase)
                                             completedBatches.add(number)
+                                            if (!isFocused) {
+                                                saveAuditCheckpoint(active.id, profile, (pendingIndices - completedBatches).toSet(), "In progress: ${completedBatches.size}/$totalPending complete")
+                                            }
                                             val trace = GeminiLoreService.currentReasoningSnapshot()
                                             val doneTotal = completedCount.incrementAndGet()
                                             val doneInPhase = phaseDone.incrementAndGet()

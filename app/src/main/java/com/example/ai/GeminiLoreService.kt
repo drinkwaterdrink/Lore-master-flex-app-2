@@ -531,23 +531,12 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
         }
         val modelId = profile.modelId.trim().ifBlank { profile.providerType.defaultModel }
         val effectiveTemperature = (temperatureOverride ?: profile.temperature).coerceIn(0.05f, 1.5f).toDouble()
-        val isReasoningModel = modelId.contains("r1", ignoreCase = true) ||
-            modelId.contains("reason", ignoreCase = true) ||
-            modelId.contains("think", ignoreCase = true) ||
-            profile.providerType == AiProviderType.NANOGPT
-
-        val effectiveMaxTokens = if (isReasoningModel) {
-            maxOf(profile.maxTokens, 16384)
-        } else if (expectJson) {
-            maxOf(profile.maxTokens, 8192)
-        } else {
-            maxOf(profile.maxTokens, 8192)
-        }
+        val effectiveMaxTokens = ModelCapabilityRegistry.effectiveMaxOutputTokens(profile)
 
         if (profile.providerType == AiProviderType.GOOGLE_AI_STUDIO) {
             appendReasoningStep("Dispatching request to Google AI Studio REST API ($modelId)...")
             val base = profile.baseUrl.trim().trimEnd('/').ifBlank { AiProviderType.GOOGLE_AI_STUDIO.defaultBaseUrl }
-            val endpoint = "$base/models/$modelId:generateContent?key=$apiKey"
+            val endpoint = ModelCapabilityRegistry.buildGoogleNativeEndpoint(base, modelId)
             val payload = JSONObject().apply {
                 put(
                     "contents",
@@ -569,7 +558,7 @@ SillyTavern & Lumiverse (World Books) High-Performance Lore Architecture:
                     }
                 )
             }
-            val rawResponse = postJsonHttp(endpoint, payload.toString(), emptyMap())
+            val rawResponse = postJsonHttp(endpoint, payload.toString(), mapOf("x-goog-api-key" to apiKey))
             val root = JSONObject(rawResponse)
             val text = root.optJSONArray("candidates")
                 ?.optJSONObject(0)
@@ -4336,6 +4325,43 @@ ${wizard.conflict}
         }
     }
 
+    private fun buildCohesiveFullBookDigest(
+        entries: List<STEntry>,
+        focusText: String = "",
+        maxChars: Int = 28_000,
+        bodySnippetChars: Int = 180
+    ): String {
+        val eligible = entries.filterNot { it.isSectionDivider() }
+        if (eligible.isEmpty()) return "(empty lorebook)"
+        val lowerFocus = focusText.lowercase()
+        val ranked = if (lowerFocus.isNotBlank()) {
+            eligible.sortedByDescending { entry ->
+                val hitKeys = entry.key.count { k -> k.length >= 3 && lowerFocus.contains(k.lowercase()) }
+                val hitTitle = if (entry.comment.length >= 4 && lowerFocus.contains(entry.comment.lowercase())) 2 else 0
+                hitKeys * 2 + hitTitle + if (entry.constant) 1 else 0
+            }
+        } else {
+            eligible
+        }
+        val sb = StringBuilder()
+        var detailedCount = 0
+        for (entry in ranked) {
+            val line = if (sb.length < (maxChars * 2) / 3 && detailedCount < 45) {
+                detailedCount++
+                "- [UID #${entry.uid} · ${entry.classifyType().label}] ${entry.comment} | Keys: ${entry.key.joinToString(", ")}\n  ${entry.content.replace('\n', ' ').take(bodySnippetChars)}"
+            } else {
+                "- [UID #${entry.uid} · ${entry.classifyType().label}] ${entry.comment} | Keys: ${entry.key.take(6).joinToString(", ")}"
+            }
+            if (sb.length + line.length + 1 > maxChars) {
+                sb.append("\n... (${ranked.size - detailedCount} additional entries omitted for digest budget)")
+                break
+            }
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+        }
+        return sb.toString()
+    }
+
     /**
      * PRD §8: Existing Lorebook Expander — extracts the Canon Profile and generates canon-constrained gap suggestions.
      */
@@ -4347,9 +4373,7 @@ ${wizard.conflict}
             return Result.success(synthesizeMockCanonProfile(project))
         }
         return runCatching {
-            val entryDigest = project.lorebook.entries.take(20).joinToString("\n") {
-                "- [${it.classifyType().label}] ${it.comment} (keys: ${it.key.joinToString(", ")}): ${it.content.take(160)}"
-            }
+            val entryDigest = buildCohesiveFullBookDigest(project.lorebook.entries, maxChars = 28_000, bodySnippetChars = 180)
             val schema = Schema.obj(
                 properties = mapOf(
                     "toneSummary" to Schema.string(),
@@ -4456,12 +4480,18 @@ ${wizard.conflict}
         val prompt = AuditReview.context(project, entries) +
             "\nTitle index for orientation only. Report issues only for fully supplied entries.\n$index"
         var raw = ""
+        val effectiveMaxOut = ModelCapabilityRegistry.effectiveMaxOutputTokens(activeProfile)
+        val conciseHint = if (effectiveMaxOut <= 16_384) {
+            "\nKeep internal reasoning concise (under 1,500 words) so the final JSON object always completes without truncation."
+        } else {
+            ""
+        }
         return try {
             raw = executeModelCall(
                 taskTitle = "AI review · ${profile.shortLabel}",
                 systemInstruction = AuditGuide.forPhase(profile, phase) +
                     "\nAuthor's review preferences (apply within the phase and response contract):\n" + activePromptSettings.aiAuditorPrompt +
-                    "\nKeep internal reasoning concise (under 1,500 words) so the final JSON object always completes without truncation." +
+                    conciseHint +
                     "\nReturn issues only for the current review phase. Categories are CONTRADICTION, BROAD_KEY and MISCATEGORIZED_TAG. For a misleading tag, name the likely role and explain how the body supports it. Use an empty issues array for a clean batch. Cite a verbatim body quote of 1–240 characters per entry. Contradictions require both entry IDs and quotes. Omit both secondary fields for single-entry findings. Do not issue edit commands.",
                 userPrompt = prompt,
                 firebaseModelProvider = { dnaModel },
@@ -5261,9 +5291,12 @@ ${wizard.conflict}
             return Result.success(fallback)
         }
         return runCatching {
-            val entriesDigest = project.lorebook.entries.take(20).joinToString("\n") {
-                "- [UID #${it.uid}] ${it.comment} | Keys: ${it.key.joinToString(", ")}\n  Content: ${it.content.take(200)}"
-            }
+            val entriesDigest = buildCohesiveFullBookDigest(
+                project.lorebook.entries,
+                focusText = chatLogText,
+                maxChars = 28_000,
+                bodySnippetChars = 220
+            )
             val systemPrompt = "You are the Delta Lorebook Synchronizer for SillyTavern & Lumiverse. Output ONLY a valid JSON array of delta proposals."
             val userPrompt = """
                 Compare this recent Roleplay Chat Log against the active Lorebook for '${project.name}':

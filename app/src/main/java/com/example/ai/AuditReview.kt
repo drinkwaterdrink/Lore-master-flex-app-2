@@ -193,6 +193,93 @@ internal object AuditReview {
         return result
     }
 
+    /**
+     * Splits ordered entries either into [forcedBatchCount] balanced batches (manual slider > 0)
+     * or automatically by estimated token target (for modern 1M-context / 65K-384K output models).
+     */
+    fun batchesAdaptive(
+        entries: List<STEntry>,
+        targetTokensPerBatch: Int = 18_000,
+        forcedBatchCount: Int = 0,
+        maxEntriesPerBatch: Int = 60
+    ): List<List<STEntry>> {
+        if (entries.isEmpty()) return emptyList()
+        if (forcedBatchCount > 0) {
+            val count = forcedBatchCount.coerceIn(1, entries.size)
+            val weights = entries.map { it.estimateTokens().coerceAtLeast(1) }
+            val totalWeight = weights.sum().toDouble()
+            val result = mutableListOf<MutableList<STEntry>>()
+            var cursor = 0
+            var remainingWeight = totalWeight
+            for (batchIdx in 0 until count) {
+                val remainingBatches = count - batchIdx
+                val ideal = remainingWeight / remainingBatches.toDouble()
+                val maxEnd = entries.size - remainingBatches
+                val bucket = mutableListOf<STEntry>()
+                var acc = 0.0
+                while (cursor <= maxEnd) {
+                    val w = weights[cursor].toDouble()
+                    if (bucket.isNotEmpty() && remainingBatches > 1 && acc >= ideal * 0.7 && (acc + w) > ideal * 1.15) {
+                        break
+                    }
+                    bucket.add(entries[cursor])
+                    acc += w
+                    cursor++
+                    if (remainingBatches > 1 && acc >= ideal) break
+                }
+                if (bucket.isNotEmpty()) {
+                    result.add(bucket)
+                    remainingWeight -= acc
+                }
+            }
+            if (cursor < entries.size) {
+                if (result.isEmpty()) result.add(mutableListOf())
+                result.last().addAll(entries.subList(cursor, entries.size))
+            }
+            return result
+        }
+        val safeTarget = targetTokensPerBatch.coerceAtLeast(1000)
+        val safeMaxEntries = maxEntriesPerBatch.coerceAtLeast(1)
+        val result = mutableListOf<MutableList<STEntry>>()
+        var accTokens = 0
+        for (entry in entries) {
+            val est = entry.estimateTokens().coerceAtLeast(1)
+            if (result.isEmpty() || accTokens + est > safeTarget || result.last().size >= safeMaxEntries) {
+                result.add(mutableListOf())
+                accTokens = 0
+            }
+            result.last().add(entry)
+            accTokens += est
+        }
+        return result
+    }
+
+    /**
+     * Splits Forge blueprint plans into either [forcedBatchCount] balanced batches
+     * or auto-sized chunks of [autoChunkSize].
+     */
+    fun <T> splitIntoBalancedBatches(
+        items: List<T>,
+        autoChunkSize: Int,
+        forcedBatchCount: Int
+    ): List<List<T>> {
+        if (items.isEmpty()) return emptyList()
+        if (forcedBatchCount > 0) {
+            val count = forcedBatchCount.coerceIn(1, items.size)
+            val baseSize = items.size / count
+            val remainder = items.size % count
+            val out = mutableListOf<List<T>>()
+            var cursor = 0
+            for (i in 0 until count) {
+                val sz = baseSize + if (i < remainder) 1 else 0
+                out.add(items.subList(cursor, cursor + sz))
+                cursor += sz
+            }
+            return out
+        }
+        return items.chunked(autoChunkSize.coerceAtLeast(1))
+    }
+
     fun comparisons(batches: List<List<STEntry>>): List<List<STEntry>> {
         val index = mutableMapOf<String, Pair<Int, STEntry>>()
         val result = mutableListOf<MutableList<STEntry>>()

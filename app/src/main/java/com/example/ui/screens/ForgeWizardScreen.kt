@@ -309,6 +309,8 @@ fun ForgeWizardScreen(
             2 -> ForgeStageThreeBatchForge(
                 blueprint = project.activeBlueprint,
                 progressFraction = uiState.forgeProgressFraction,
+                forgeBatchCountOverride = project.forgeConfig.forgeBatchCountOverride,
+                onForgeBatchCountChange = viewModel::setForgeBatchCountOverride,
                 isBusy = uiState.isBusy,
                 onForgeAllBatches = { viewModel.runBatchForgeAll(onlyPendingOrFailed = false) },
                 onRetryFailedBatches = { viewModel.runBatchForgeAll(onlyPendingOrFailed = true) },
@@ -2840,6 +2842,8 @@ private fun ForgeStageTwoConfigAndBlueprint(
 private fun ForgeStageThreeBatchForge(
     blueprint: ForgeBlueprint?,
     progressFraction: Float,
+    forgeBatchCountOverride: Int = 0,
+    onForgeBatchCountChange: (Int) -> Unit = {},
     isBusy: Boolean = false,
     onForgeAllBatches: () -> Unit,
     onRetryFailedBatches: () -> Unit = {},
@@ -2985,6 +2989,35 @@ private fun ForgeStageThreeBatchForge(
         )
 
         Spacer(modifier = Modifier.height(10.dp))
+
+        // Adaptive / Manual Forge Batch Count Slider (0 = Auto, 1..12 = Manual)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (forgeBatchCountOverride == 0) "Forge Batches: Auto" else "Forge Batches: $forgeBatchCountOverride",
+                style = InstrumentTypeScale.MonoBadge,
+                color = c.textSecondary,
+                modifier = Modifier.width(136.dp)
+            )
+            Slider(
+                value = forgeBatchCountOverride.toFloat(),
+                onValueChange = { onForgeBatchCountChange(kotlin.math.round(it).toInt().coerceIn(0, 12)) },
+                valueRange = 0f..12f,
+                steps = 11,
+                colors = SliderDefaults.colors(
+                    thumbColor = c.copperPrimary,
+                    activeTrackColor = c.copperPrimary
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("forge_batch_count_slider")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         if (progressFraction > 0f && progressFraction < 1f) {
             LinearProgressIndicator(
